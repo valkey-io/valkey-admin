@@ -165,11 +165,13 @@ Assistants may store headers in plain text in their config files. To keep passwo
 
 ## Read-only Valkey user
 
-Connect as a dedicated user that can read but not write. The rule grants `@read` and `@connection`, then removes `@dangerous`, which takes away commands such as `KEYS`, `CLIENT KILL` and `CLIENT LIST`. It then adds back only what the tools and the metrics collector use: `INFO` and `COMMANDLOG GET`, which are in `@dangerous`, and `MEMORY STATS`, `CLUSTER SLOTS` and `CLUSTER SLOT-STATS`, which are not in `@read`. Rules apply in order, so keep `-@dangerous` after the category grants:
+Connect as a dedicated user that can read but not write. The rule grants `@read` and `@connection`, then removes `@dangerous`, which takes away commands such as `KEYS`, `CLIENT KILL` and `CLIENT LIST`. It then adds back only what the tools and the metrics collector use: `INFO` and `COMMANDLOG GET`, which are in `@dangerous`, and `MEMORY STATS`, `CLUSTER SLOTS` and `CLUSTER SLOT-STATS`, which are not in `@read`. Rules apply in order: `reset` comes first, and `-@dangerous` comes after the category grants:
 
 ```
-ACL SETUSER mcp_readonly on >password ~* +@read +@connection -@dangerous +info +memory|stats +cluster|slots +cluster|slot-stats +commandlog|get +command|info
+ACL SETUSER mcp_readonly reset on >password ~* +@read +@connection -@dangerous +info +memory|stats +cluster|slots +cluster|slot-stats +commandlog|get +command|info
 ```
+
+The rule starts with `reset`, so it always produces the same read-only user, even when run again. If a user with that name already exists, it loses its earlier grants and passwords, and any client that logs in as it stops working. Pick a user name that nothing else uses.
 
 | Allowed | Used for |
 |---|---|
@@ -184,7 +186,7 @@ The MCP user is a separate Valkey identity, so Valkey Admin runs its own metrics
 
 - Create the user on every node. A cluster does not replicate ACL users.
 - Persist it with `ACL SAVE` when the node uses an ACL file, or `CONFIG REWRITE` when users live in `valkey.conf`. Otherwise it is lost on restart.
-- On ElastiCache, create the user in the console or with the AWS CLI. Use the rule without the user name and `>password` as its access string, and add the user to the cluster's user group. User groups need in-transit encryption, so use `valkeys://` in the target.
+- On ElastiCache, create the user in the console or with the AWS CLI. Use the rule without the user name, `reset` and `>password` as its access string, and add the user to the cluster's user group. User groups need in-transit encryption, so use `valkeys://` in the target.
 - Give the MCP server the same username and password for every target, with `VALKEY_ADMIN_MCP_USERNAME` and `VALKEY_ADMIN_MCP_PASSWORD`.
 - If `get_big_keys` fails with `NOPERM`, the error names the command; add it with `+<command>`. `get_server_info` and `get_hot_keys` do not pass the `NOPERM` message through yet and fail with a generic error, so check the user against the rule above.
 
