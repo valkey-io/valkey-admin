@@ -10,40 +10,14 @@ import { Typography } from "../ui/typography"
 import { CustomTooltip } from "../ui/tooltip"
 import { NodeErrorsBanner } from "./hotkeys/hot-keys-banners"
 import { NodeFilterDropdown } from "./hotkeys/node-filter-dropdown"
+import type { CommandLogRow, CommandLogType } from "@common/src/commandlogs"
 
 type SortOrder = typeof SORT_ORDER.ASC | typeof SORT_ORDER.DESC
 type SortField = typeof SORT_FIELD.TIMESTAMP | typeof SORT_FIELD.METRIC
 
-interface SlowLogEntry {
-  id: string
-  ts: number
-  duration_us: number
-  argv: string[]
-  addr: string
-  client: string
-}
-
-interface LargeLogEntry {
-  id: string
-  ts: number
-  size: number
-  argv: string[]
-  addr: string
-  client: string
-}
-
-interface LogGroup {
-  ts: number
-  metric: string
-  values: (SlowLogEntry | LargeLogEntry)[]
-  nodeId: string,
-}
-
-type LogType = "slow" | "large-request" | "large-reply"
-
 interface CommandLogTableProps {
-  data: LogGroup[] | null
-  logType: LogType
+  data: CommandLogRow[] | null
+  logType: CommandLogType
   nodeErrors?: { nodeId: string; error: string }[]
   isCluster?: boolean
 }
@@ -99,7 +73,6 @@ export function CommandLogTable({ data, logType, nodeErrors, isCluster }: Comman
       logGroup.values.map((entry) => ({
         ...entry,
         groupTs: logGroup.ts,
-        nodeId: entry.nodeId ?? (logGroup).nodeId,
       })),
     )
 

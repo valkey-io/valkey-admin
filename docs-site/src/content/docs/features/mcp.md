@@ -3,7 +3,7 @@ title: AI Assistants (MCP)
 description: Let AI assistants such as Claude Code and Cursor read Valkey data through Valkey Admin
 ---
 
-Valkey Admin includes a read-only [MCP](https://modelcontextprotocol.io) server. AI assistants that support MCP, such as Claude Code and Cursor, can use it to read server info, big keys and hot keys from your Valkey deployments.
+Valkey Admin includes a read-only [MCP](https://modelcontextprotocol.io) server. AI assistants that support MCP, such as Claude Code and Cursor, can use it to read server info, big keys, hot keys and command logs from your Valkey deployments.
 
 ```
 AI assistant --HTTP--> MCP server --WebSocket--> Valkey Admin server --> Valkey
@@ -20,8 +20,11 @@ The MCP server needs Web mode. It is not available in the desktop app, or in Kub
 | `get_server_info` | INFO and memory data | None | Yes | Connected node only |
 | `get_big_keys` | Largest keys by memory | `topN` (default 20), `scanLimit` per node (default 10000) | Yes | All nodes |
 | `get_hot_keys` | Most frequently accessed keys | `count` (default 20) | No | All nodes |
+| `get_command_logs` | Recent slow commands, large requests or large replies, largest first | `type` (`slow`, `large-request` or `large-reply`, default `slow`), `count` (default 20, max 100) | Yes | All nodes |
 
 `get_hot_keys` requires cluster mode, `cluster-slot-stats-enabled yes` and an LFU `maxmemory-policy` such as `allkeys-lfu`. See [Hot Slots Detection](/features/activity/#hot-slots-detection-recommended).
+
+`get_command_logs` reads `COMMANDLOG`, which needs Valkey 8.1 or later. Each node keeps its latest entries per log, so results show recent activity, not a time range. Results include the command name and argument count only, never the arguments, so key names and values stay out. See [Command Logs](/features/activity/#command-logs).
 
 `get_big_keys` adds load to each node it scans. `scanLimit` applies per node, so a three-node cluster with the default limit can scan up to about 30,000 keys.
 
@@ -112,6 +115,7 @@ Valkey Admin itself has no authentication, so keep publishing port `8080` on loo
 | `503` from `/mcp` | The MCP server is not running. The Valkey Admin server log says why: a missing token or targets, a short token or an invalid target entry |
 | `No reply from Valkey Admin for ...` | The request passed the 10-second limit. Lower `scanLimit` and try again |
 | `Hot keys use cluster slot stats, which need ...` | Apply the settings listed in the error |
+| `Command logs need Valkey 8.1 or later ...` | `get_command_logs` needs Valkey 8.1 or later. Upgrade the nodes, or use the other tools |
 | `Metrics server not started` | Metrics are still starting. Try again in a few seconds |
 | `NOPERM ...` | The Valkey user lacks a command the tools use. See [Read-only Valkey user](#read-only-valkey-user) |
 | `WRONGPASS ...` | Check `VALKEY_ADMIN_MCP_USERNAME` and `VALKEY_ADMIN_MCP_PASSWORD`, and that the user exists on every node |

@@ -1,7 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import * as R from "ramda"
-import { dayStr, parseSeq } from "../utils/helpers.js"
+import { dayStr, fileCreatedAt, parseSeq } from "../utils/helpers.js"
 
 const discoverMaxSeq = async (dataDir, filePrefix, day) => {
   const fileNames = await fs.promises.readdir(dataDir).catch(() => [])
@@ -22,7 +22,7 @@ const listPrefixFiles = async (dataDir, filePrefix) => {
   const withStats = await Promise.all(
     matched.map(async (fileName) => {
       const stat = await fs.promises.stat(path.join(dataDir, fileName))
-      return { fileName, birthtime: stat.birthtime, seq: parseSeq(fileName) }
+      return { fileName, birthtime: fileCreatedAt(stat), seq: parseSeq(fileName) }
     }),
   )
 

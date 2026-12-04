@@ -1,13 +1,17 @@
-import { createSlice } from "@reduxjs/toolkit"
-import { type JSONObject } from "@common/src/json-utils"
+import { createSlice, type PayloadAction } from "@reduxjs/toolkit"
 import { VALKEY } from "@common/src/constants.ts"
 import { toNodeId } from "@common/src/connection-id.ts"
 import * as R from "ramda"
 import { COMMANDLOG_TYPE } from "@common/src/constants.ts"
+import type {
+  CommandLogRow,
+  CommandLogsErrorPayload,
+  CommandLogsFulfilledPayload,
+  CommandLogsRequestPayload,
+  CommandLogType
+} from "@common/src/commandlogs.ts"
 import type { NodeError } from "@common/src/node-results.ts"
 import type { RootState } from "@/store.ts"
-
-type CommandLogType = typeof COMMANDLOG_TYPE.SLOW | typeof COMMANDLOG_TYPE.LARGE_REQUEST | typeof COMMANDLOG_TYPE.LARGE_REPLY
 
 // `targetId` is the state key: `clusterId` for a cluster aggregate or the
 // db-less `nodeId` for a standalone node.
@@ -21,44 +25,12 @@ export const selectCommandLogsNodeErrors =
     (state: RootState) =>
       R.path([VALKEY.COMMANDLOGS.name, targetId, "nodeErrors"], state) ?? []
 
-interface CommandLogSlowEntry {
-  id: string
-  ts: number
-  duration_us: number
-  argv: string[]
-  addr: string
-  client: string
-}
-
-interface CommandLogLargeEntry {
-  id: string
-  ts: number
-  size: number
-  argv: string[]
-  addr: string
-  client: string
-}
-
-interface CommandLogEntry {
-  ts: number, 
-  metric: string,
-  values: CommandLogLargeEntry[]
-}
-
 interface CommandLogState {
   // Keyed by `targetId`: `clusterId` (cluster) or `nodeId` (standalone).
   [targetId: string]: {
-    logs: {
-      slow: Array<{
-        ts: number
-        metric: string
-        values: CommandLogSlowEntry[]
-      }>
-      [COMMANDLOG_TYPE.LARGE_REPLY]: CommandLogEntry[],
-      [COMMANDLOG_TYPE.LARGE_REQUEST]: CommandLogEntry[],
-    }
+    logs: Record<CommandLogType, CommandLogRow[]>
     count: number
-    error?: JSONObject | null
+    error?: string | null
     loading?: boolean
     nodeErrors?: NodeError[]
   }
@@ -70,7 +42,7 @@ const commandLogsSlice = createSlice({
   name: "commandLogs",
   initialState: initialCommandLogsState,
   reducers: {
-    commandLogsRequested: (state, action) => {
+    commandLogsRequested: (state, action: PayloadAction<CommandLogsRequestPayload>) => {
       const { connectionId, clusterId } = action.payload
       // Standalone command logs state is node-level.
       const targetId = clusterId ?? toNodeId(connectionId)
@@ -87,10 +59,9 @@ const commandLogsSlice = createSlice({
       }
       state[targetId].loading = true
     },
-    commandLogsFulfilled: (state, action) => {
-      const { parsedResponse, nodeErrors } = action.payload
-      const targetId = action.payload.clusterId ?? action.payload.nodeId
-      const commandLogType: CommandLogType = action.payload.commandLogType
+    commandLogsFulfilled: (state, action: PayloadAction<CommandLogsFulfilledPayload>) => {
+      const { parsedResponse, nodeErrors, commandLogType } = action.payload
+      const targetId = "clusterId" in action.payload ? action.payload.clusterId : action.payload.nodeId
       const { rows, count } = parsedResponse
       if (!state[targetId]) {
         state[targetId] = {
@@ -108,7 +79,7 @@ const commandLogsSlice = createSlice({
       state[targetId].loading = false
       state[targetId].nodeErrors = nodeErrors ?? []
     },
-    commandLogsError: (state, action) => {
+    commandLogsError: (state, action: PayloadAction<CommandLogsErrorPayload>) => {
       const { error } = action.payload
       const targetId = action.payload.clusterId ?? action.payload.nodeId
       if (state[targetId]) {

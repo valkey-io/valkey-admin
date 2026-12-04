@@ -47,6 +47,20 @@ describe("ndjson-cleaner", () => {
   })
 
   describe("retention policy", () => {
+    it("keeps a fresh file whose filesystem records no creation time, as in Docker", async () => {
+      fs.promises.readdir.mockResolvedValue(["memory_20250615_0.ndjson"])
+      fs.promises.stat.mockResolvedValue({ birthtime: new Date(0), mtime: new Date("2025-06-15T11:00:00.000Z") })
+
+      const { setupNdjsonCleaner, stopNdjsonCleaner } = await import("./ndjson-cleaner.js")
+      setupNdjsonCleaner(cfg)
+
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(fs.promises.unlink).not.toHaveBeenCalled()
+
+      stopNdjsonCleaner()
+    })
+
     it("deletes only expired .ndjson files", async () => {
       // 2025-06-15 now, 30-day retention → cutoff = 2025-05-16
       // memory has old birthtime (expired), cpu has recent birthtime (kept)

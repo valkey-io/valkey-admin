@@ -43,7 +43,7 @@ Each entry in the `epics` array describes one collection stream. The fields belo
 | `name` | The epic's only identifier. It selects the collector implementation, prefixes the NDJSON files written under `DATA_DIR`, and labels the epic in logs and the orchestrator registry. One of `memory`, `cpu`, `slowlog_len`, `commandlog_slow`, `commandlog_large_request`, `commandlog_large_reply`, `monitor`. | required |
 | `poll_ms` | How often (ms) the collector runs. An integer from `1000` to `3600000`. | varies per epic |
 | `data_retention_mb` | Max disk space (MB) this epic's NDJSON files may use. Oldest files are evicted when the budget is exceeded. | `10` |
-| `data_retention_days` | Files older than this (by birthtime) are deleted during the daily cleanup sweep. | `30` |
+| `data_retention_days` | Files older than this are deleted during the daily cleanup sweep. Age is measured from the file's creation time, or from its last write where the filesystem does not record creation time, as in Docker. | `30` |
 
 Names must match `^[a-z0-9_]+$`; the metrics process refuses to start on anything else, because the name becomes part of a file path. An epic whose name is not one of the values above collects nothing and is dropped at load with an error logged.
 

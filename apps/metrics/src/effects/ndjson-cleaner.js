@@ -3,6 +3,7 @@ import path from "node:path"
 import { timer } from "rxjs"
 import { exhaustMap } from "rxjs/operators"
 import { METRICS_EVICTION_POLICY, MILLISECONDS_IN_A_DAY } from "../../../../common/src/constants.js"
+import { fileCreatedAt } from "../utils/helpers.js"
 import { createLogger } from "../utils/logger.js"
 
 const log = createLogger("ndjson-cleaner")
@@ -30,7 +31,7 @@ export const setupNdjsonCleaner = ( cfg ) => {
         // filter out files that are expired based on their epic's retention
         .then((filesWithStats) => filesWithStats.reduce((acc, { stats, fileName }) => {
           const days = retentionForFile(fileName, retentionByPrefix)
-          if (days >= 0 && stats.birthtime < Date.now() - days * MILLISECONDS_IN_A_DAY) acc.push(fileName)
+          if (days >= 0 && fileCreatedAt(stats) < Date.now() - days * MILLISECONDS_IN_A_DAY) acc.push(fileName)
           return acc
         }, []))
         // delete expired files

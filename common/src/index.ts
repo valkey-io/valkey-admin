@@ -1,5 +1,6 @@
 export * from "./bigkeys"
 export * from "./bytes-conversion"
+export * from "./commandlogs"
 export * from "./command-restrictions"
 export * from "./cache-hit-ratio"
 export * from "./node-results"
