@@ -24,6 +24,9 @@ type ParsedCommandLogs = Pick<CommandLogsResponse, "nodeId"> & { rows: Pick<Comm
 const METRICS_URI_NOT_FOUND = "Metrics server URI not found"
 const NEEDS_COMMANDLOG = "Command logs need Valkey 8.1 or later, which adds the COMMANDLOG command"
 const TRUNCATED_ARGS = /^\.\.\. \((\d+) more arguments\)$/
+// Fetch every retained entry, since the collector keeps them newest first and
+// cuts to the requested count before this tool can sort by duration or size.
+const FETCH_COUNT = 100
 
 const inputSchema = z.object({
   type: z.enum([COMMANDLOG_TYPE.SLOW, COMMANDLOG_TYPE.LARGE_REQUEST, COMMANDLOG_TYPE.LARGE_REPLY] satisfies CommandLogType[])
@@ -126,7 +129,7 @@ const fetchCommandLogs = async (admin: AdminClient, { type, count }: z.infer<typ
   const reply = await admin.request(
     VALKEY.COMMANDLOGS.commandLogsRequested,
     ({ clusterId }) => {
-      const payload: CommandLogsRequestPayload = { connectionId: admin.connectionId, clusterId, commandLogType: type, count }
+      const payload: CommandLogsRequestPayload = { connectionId: admin.connectionId, clusterId, commandLogType: type, count: FETCH_COUNT }
       return { ...payload }
     },
     [VALKEY.COMMANDLOGS.commandLogsFulfilled, VALKEY.COMMANDLOGS.commandLogsError],
