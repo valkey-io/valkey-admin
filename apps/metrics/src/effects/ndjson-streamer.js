@@ -4,7 +4,7 @@ import path from "node:path"
 import { MILLISECONDS_IN_A_DAY } from "valkey-common"
 import { getConfig } from "../config.js"
 import { EPIC_KINDS } from "../utils/constants.js"
-import { dayStr, parseSeq } from "../utils/helpers.js"
+import { dayStr, fileCreatedAt, parseSeq } from "../utils/helpers.js"
 
 // Read per call rather than at import time so a config reload is picked up.
 const dataDir = () => getConfig().server.data_dir
@@ -19,7 +19,7 @@ const filePathsFor = async (prefix, dates) => {
     allFiles.map(async (file) => {
       const filePath = path.join(dir, file)
       const stat = await fs.promises.stat(filePath)
-      return { file, filePath, birthtime: stat.birthtime, seq: parseSeq(file) }
+      return { file, filePath, birthtime: fileCreatedAt(stat), seq: parseSeq(file) }
     }),
   )
 

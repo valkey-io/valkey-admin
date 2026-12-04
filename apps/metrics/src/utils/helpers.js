@@ -3,6 +3,10 @@ import { COMMANDLOG_TYPE } from "../utils/constants.js"
 
 export const dayStr = (d) => new Date(d).toISOString().slice(0, 10).replace(/-/g, "")
 
+// Some filesystems, such as Docker's, record no creation time, so Node reports 0 (1970).
+// Fall back to the last write time there, or every data file looks expired.
+export const fileCreatedAt = (stat) => (stat.birthtime?.getTime() > 0 ? stat.birthtime : stat.mtime)
+
 export const parseSeq = (fileName) => {
   const match = fileName.match(/_(\d+)\.ndjson$/)
   return match ? Number(match[1]) : 0

@@ -96,8 +96,11 @@ The `VALKEY_*` connection variables apply only in header mode, to requests that 
 | `get_server_info` | INFO and memory data | None | Yes | Connected node only |
 | `get_big_keys` | Largest keys by memory | `topN` (default 20), `scanLimit` per node (default 10000) | Yes | All nodes |
 | `get_hot_keys` | Most frequently accessed keys | `count` (default 20) | No | All nodes |
+| `get_command_logs` | Recent slow commands, large requests or large replies, largest first | `type` (`slow`, `large-request` or `large-reply`, default `slow`), `count` (default 20, max 100) | Yes | All nodes |
 
 `get_hot_keys` requires cluster mode, `cluster-slot-stats-enabled yes` and an LFU `maxmemory-policy` such as `allkeys-lfu`.
+
+`get_command_logs` reads `COMMANDLOG`, which needs Valkey 8.1 or later. Each node keeps its latest entries per log, so results show recent activity, not a time range. Results include the command name and argument count only, never the arguments, so key names and values stay out.
 
 `get_big_keys` adds load to each node it scans. `scanLimit` applies per node, so a three-node cluster with the default limit can scan up to about 30,000 keys.
 
@@ -178,7 +181,7 @@ The rule starts with `reset`, so it always produces the same read-only user, eve
 | `@read`, `@connection` | Big keys (`SCAN`, `TYPE`, `TTL`, `MEMORY USAGE`, `OBJECT FREQ`), connecting |
 | `INFO`, `MEMORY STATS` | Server info and the dashboard data |
 | `CLUSTER SLOTS`, `CLUSTER SLOT-STATS` | Finding cluster nodes, hot keys |
-| `COMMANDLOG GET`, `COMMAND INFO` | The metrics collector |
+| `COMMANDLOG GET`, `COMMAND INFO` | The metrics collector, command logs |
 
 Writes, `FLUSHALL`, `CONFIG GET`, `CONFIG SET`, `KEYS`, `MONITOR`, `CLIENT KILL` and the other admin commands stay blocked.
 
@@ -209,6 +212,7 @@ If a cluster result is correct, `nodeId` shows keys from more than one node and 
 | `Cannot reach Valkey Admin at ...` | Start the Valkey Admin server and check `VALKEY_ADMIN_URL`. If it is running, add the MCP origin to its `VALKEY_ADMIN_ALLOWED_WS_ORIGINS`, because a rejected origin shows this same error |
 | `No reply from Valkey Admin for ...` | The request passed the 10-second limit. Lower `scanLimit` and try again |
 | `Hot keys use cluster slot stats, which need ...` | Apply the settings listed in the error |
+| `Command logs need Valkey 8.1 or later ...` | `get_command_logs` needs Valkey 8.1 or later. Upgrade the nodes, or use the other tools |
 | `Metrics server not started` | Metrics are still starting. Tools retry for a few seconds, so try again shortly |
 | `NOPERM ...` | The Valkey user lacks a command the tools use. See [Read-only Valkey user](#read-only-valkey-user) |
 

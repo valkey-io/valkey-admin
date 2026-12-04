@@ -77,6 +77,17 @@ describe("ndjson-streamer", () => {
   })
 
   describe("streamNdjson", () => {
+    it("reads today's file when the filesystem records no creation time, as in Docker", async () => {
+      fs.promises.stat.mockResolvedValue({ birthtime: new Date(0), mtime: new Date() })
+      readline.createInterface.mockReturnValue(createAsyncIterator(createNdjsonLines(3)))
+
+      const { streamNdjson } = await import("./ndjson-streamer.js")
+      const result = await streamNdjson("test_prefix")
+
+      expect(fs.createReadStream).toHaveBeenCalledTimes(1)
+      expect(result).toHaveLength(3)
+    })
+
     it("should read from yesterday and today files", async () => {
       const lines = createNdjsonLines(5)
       readline.createInterface.mockReturnValue(createAsyncIterator(lines))
