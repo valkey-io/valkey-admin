@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, mock, beforeEach } from "node:test"
 import assert from "node:assert"
-import { ConnectionError, TimeoutError, ClosingError } from "@valkey/valkey-glide"
+import { ConnectionError, TimeoutError, ClosingError, Decoder } from "@valkey/valkey-glide"
 import { VALKEY } from "valkey-common"
 import { sendValkeyRunCommand, parseCommandArgs } from "../send-command"
 
@@ -18,7 +18,7 @@ describe("sendValkeyRunCommand", () => {
 
   it("should send command and return successful response", async () => {
     const mockClient = {
-      customCommand: mock.fn(async () => "myvalue"),
+      customCommand: mock.fn(async () => Buffer.from("value: café")),
     }
 
     const payload = {
@@ -29,21 +29,21 @@ describe("sendValkeyRunCommand", () => {
     await sendValkeyRunCommand(mockClient as any, mockWs as any, payload)
 
     assert.strictEqual(mockClient.customCommand.mock.calls.length, 1)
-    assert.deepStrictEqual(mockClient.customCommand.mock.calls[0].arguments, [["GET", "mykey"]])
+    assert.deepStrictEqual(mockClient.customCommand.mock.calls[0].arguments, [["GET", "mykey"], { decoder: Decoder.Bytes }])
 
     assert.strictEqual(mockWs.send.mock.calls.length, 1)
     const sentMessage = JSON.parse(messages[0])
     assert.strictEqual(sentMessage.type, VALKEY.COMMAND.sendFulfilled)
-    assert.strictEqual(sentMessage.payload, "myvalue")
+    assert.strictEqual(sentMessage.payload, "value: café")
     assert.strictEqual(sentMessage.meta.connectionId, "conn-123")
     assert.strictEqual(sentMessage.meta.command, "GET mykey")
     assert.strictEqual(typeof sentMessage.meta.durationMs, "number")
     assert.strictEqual(sentMessage.meta.durationMs >= 0, true)
   })
 
-  it("should parse string responses with colons", async () => {
+  it("should format INFO replies", async () => {
     const mockClient = {
-      customCommand: mock.fn(async () => "valkey_version:8.0.0\nvalkey_mode:standalone"),
+      customCommand: mock.fn(async () => Buffer.from("valkey_version:8.0.0\nvalkey_mode:standalone")),
     }
 
     const payload = {
@@ -59,6 +59,90 @@ describe("sendValkeyRunCommand", () => {
       valkey_version: "8.0.0",
       valkey_mode: "standalone",
     })
+  })
+
+  it("returns a binary value from GETDEL without executing the command twice", async () => {
+    const value = Buffer.from([0x61, 0x3a, 0xff, 0x0a])
+    const mockClient = {
+      customCommand: mock.fn(async (_args: string[], options?: { decoder?: Decoder }) =>
+        options?.decoder === Decoder.Bytes ? value : new TextDecoder("utf-8", { fatal: true }).decode(value),
+      ),
+    }
+
+    await sendValkeyRunCommand(mockClient as any, mockWs, {
+      command: "GETDEL mykey",
+      connectionId: "conn-123",
+    })
+
+    assert.strictEqual(mockClient.customCommand.mock.callCount(), 1)
+    assert.strictEqual(messages.length, 1)
+    const sentMessage = JSON.parse(messages[0])
+    assert.strictEqual(sentMessage.type, VALKEY.COMMAND.sendFulfilled)
+    assert.strictEqual(sentMessage.payload, "a:\\xff\\x0a")
+  })
+
+  it("displays binary fields and values in hash replies", async () => {
+    const mockClient = {
+      customCommand: mock.fn(async () => [
+        { key: Buffer.from("first:field"), value: Buffer.from([0xff]) },
+        { key: Buffer.from([0xfe]), value: Buffer.from("normal value") },
+      ]),
+    }
+
+    await sendValkeyRunCommand(mockClient as any, mockWs, {
+      command: "HGETALL myhash",
+      connectionId: "conn-123",
+    })
+
+    assert.deepStrictEqual(JSON.parse(messages[0]).payload, [
+      { key: "first:field", value: "\\xff" },
+      { key: "\\xfe", value: "normal value" },
+    ])
+  })
+
+  it("preserves nested cluster INFO replies", async () => {
+    const mockClient = {
+      customCommand: mock.fn(async () => [
+        { key: Buffer.from("127.0.0.1:7000"), value: Buffer.from("valkey_mode:cluster") },
+      ]),
+    }
+
+    await sendValkeyRunCommand(mockClient as any, mockWs, {
+      command: "info",
+      connectionId: "conn-123",
+    })
+
+    assert.deepStrictEqual(JSON.parse(messages[0]).payload, [
+      { key: "127.0.0.1:7000", value: { valkey_mode: "cluster" } },
+    ])
+  })
+
+  it("keeps array entries and null replies", async () => {
+    const mockClient = {
+      customCommand: mock.fn(async () => [Buffer.from("text"), Buffer.from([0xff]), null]),
+    }
+
+    await sendValkeyRunCommand(mockClient as any, mockWs, {
+      command: "MGET text binary missing",
+      connectionId: "conn-123",
+    })
+
+    assert.deepStrictEqual(JSON.parse(messages[0]).payload, ["text", "\\xff", null])
+  })
+
+  it("preserves RESP3 big numbers alongside binary replies", async () => {
+    const mockClient = {
+      customCommand: mock.fn(async () => [9223372036854775808n, Buffer.from([0xff])]),
+    }
+
+    await sendValkeyRunCommand(mockClient as any, mockWs, {
+      command: "FCALL getvalues 0",
+      connectionId: "conn-123",
+    })
+
+    const sentMessage = JSON.parse(messages[0])
+    assert.strictEqual(sentMessage.type, VALKEY.COMMAND.sendFulfilled)
+    assert.deepStrictEqual(sentMessage.payload, ["9223372036854775808", "\\xff"])
   })
 
   it("should handle ResponseError in string response", async () => {
@@ -191,6 +275,7 @@ describe("sendValkeyRunCommand", () => {
     assert.strictEqual(mockWs.send.mock.calls.length, 1)
     const sentMessage = JSON.parse(messages[0])
     assert.strictEqual(sentMessage.type, VALKEY.COMMAND.sendFailed)
+    assert.strictEqual(sentMessage.payload, error.message)
     assert.strictEqual(typeof sentMessage.meta.durationMs, "number")
     assert.strictEqual(sentMessage.meta.durationMs >= 0, true)
   })
@@ -209,6 +294,7 @@ describe("sendValkeyRunCommand", () => {
 
     assert.deepStrictEqual(mockClient.customCommand.mock.calls[0].arguments, [
       ["SET", "mykey", "myvalue", "EX", "3600"],
+      { decoder: Decoder.Bytes },
     ])
   })
 })

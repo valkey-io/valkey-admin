@@ -8,7 +8,7 @@ Full documentation lives at **[valkey-admin.valkey.io](https://valkey-admin.valk
 
 - **[Dashboard](https://valkey-admin.valkey.io/features/dashboard/)** — Real-time metrics for memory, CPU, connected clients, hit ratio, and command throughput.
 - **[Key Browser](https://valkey-admin.valkey.io/features/key-browser/)** — Browse, search, inspect, and edit keys across all data types (String, Hash, List, Set, Sorted Set, Stream, JSON).
-- **[Send Command](https://valkey-admin.valkey.io/features/send-command/)** — Execute Valkey commands with response formatting and command history.
+- **[Send Command](https://valkey-admin.valkey.io/features/send-command/)** — Execute Valkey commands, view text and escaped binary replies, and revisit command history.
 - **[Cluster Topology](https://valkey-admin.valkey.io/features/cluster-topology/)** — Visual map of shards, primaries, and replicas with per-node metrics.
 - **[Activity](https://valkey-admin.valkey.io/features/activity/)** — Hot Keys monitoring plus Command Logs (slow commands, large requests, large replies) aggregated across the cluster.
 - **[OpenTelemetry Export](https://valkey-admin.valkey.io/features/otel-export/)** — Push memory, keyspace and CPU metrics over OTLP to Prometheus and other backends. Turn it on with `METRICS_OTEL_ENABLED=true`.
