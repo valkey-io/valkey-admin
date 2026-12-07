@@ -25,6 +25,7 @@ LPUSH mylist "item1" "item2"
 ```
 
 Press `Enter` to execute. Results are displayed below the command input.
+Replies that contain invalid UTF-8 use byte escapes such as `\xff`, including values returned from commands that remove them.
 
 Use quotes for arguments that contain spaces, quotes, or special characters:
 
