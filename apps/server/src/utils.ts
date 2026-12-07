@@ -57,6 +57,19 @@ type ParsedInfo = Record<string, string>
 type ParsedFanout = Array<{ key: string; value: ParsedInfo }>
 type ParseResponseOut = ParsedInfo | ParsedFanout | unknown
 
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+
+export function decodeValkeyBytes(bytes: Uint8Array): { value: string; isBinary: boolean } {
+  try {
+    return { value: utf8Decoder.decode(bytes), isBinary: false }
+  } catch {
+    const value = bytes.reduce((text, byte) =>
+      text + (byte >= 0x20 && byte <= 0x7e ? String.fromCharCode(byte) : "\\x" + byte.toString(16).padStart(2, "0")), "",
+    )
+    return { value, isBinary: true }
+  }
+}
+
 export const parseResponse = (x: unknown): ParseResponseOut =>
   isFanout(x)
     ? parseInfoFanout(x)

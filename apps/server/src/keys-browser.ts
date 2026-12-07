@@ -14,6 +14,7 @@ import pLimit from "p-limit"
 import { VALKEY, VALKEY_CLIENT } from "valkey-common"
 import { formatBytes } from "valkey-common"
 import { buildScanCommandArgs } from "./valkey-client-commands"
+import { decodeValkeyBytes } from "./utils"
 
 // Largest value the Key Browser renders before showing a size warning; override via env.
 const keyValueSizeLimitBytes =
@@ -209,10 +210,6 @@ async function getPaginatedJsonInfo(
   }
 }
 
-// Valkey strings are binary-safe, so a value may not be valid UTF-8. Strict decoding tells
-// text apart from binary: binary is escaped for display and flagged so edits can be blocked.
-const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
-
 function decodeToStringValue(raw: GlideReturnType): { value: string; isBinary: boolean } {
   if (typeof raw === "string") return { value: raw, isBinary: false }
   if (typeof raw === "number" || typeof raw === "bigint" || typeof raw === "boolean") {
@@ -222,14 +219,7 @@ function decodeToStringValue(raw: GlideReturnType): { value: string; isBinary: b
   if (!Buffer.isBuffer(raw)) {
     throw new TypeError(`Expected a string or Buffer reply, got ${typeof raw}`)
   }
-  try {
-    return { value: utf8Decoder.decode(raw), isBinary: false }
-  } catch {
-    const escaped = raw.reduce((s, byte) =>
-      s + (byte >= 0x20 && byte <= 0x7e ? String.fromCharCode(byte) : "\\x" + byte.toString(16).padStart(2, "0")), "",
-    )
-    return { value: escaped, isBinary: true }
-  }
+  return decodeValkeyBytes(raw)
 }
 
 async function getFullKeyInfo(
