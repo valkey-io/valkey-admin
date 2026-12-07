@@ -1,5 +1,12 @@
 import { LOCAL_STORAGE } from "@common/src/constants"
-import { persistConnections } from "./valkeyEpics"
+import { configureStore } from "@reduxjs/toolkit"
+import { merge } from "rxjs"
+import { connectionEpic, persistConnections, setDataEpic } from "./valkeyEpics"
+import { action$ } from "../middleware/rxjsMiddleware/rxjsMiddleware"
+import {
+  clusterConnectFulfilled,
+  standaloneConnectFulfilled
+} from "../valkey-features/connection/connectionSlice"
 import type { ConnectionState } from "@/state/valkey-features/connection/connectionSlice"
 
 // persistConnections is the single write path to localStorage. Its security job:
@@ -54,5 +61,23 @@ describe("persistConnections", () => {
     const stored = read()
     expect(stored.bad.connectionDetails.password).toBeUndefined()
     expect(stored.good.connectionDetails.password).toBe("keepme")
+  })
+
+  it.each([
+    standaloneConnectFulfilled({ connectionId: "deleted", connectionDetails: {} }),
+    clusterConnectFulfilled({ connectionId: "deleted", connectionDetails: { clusterId: "cluster-1" } }),
+  ])("ignores a late $type after the connection was deleted", (completion) => {
+    persistConnections({ kept: conn({}) })
+    const store = configureStore({ reducer: { valkeyConnection: () => ({ connections: {} }) } })
+    const error = vi.fn()
+    const subscription = merge(connectionEpic(store), setDataEpic(store)).subscribe({ error })
+    try {
+      action$.next(completion)
+
+      expect(Object.keys(read())).toEqual(["kept"])
+      expect(error).not.toHaveBeenCalled()
+    } finally {
+      subscription.unsubscribe()
+    }
   })
 })
