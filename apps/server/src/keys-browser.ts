@@ -17,6 +17,7 @@ import { VALKEY, VALKEY_CLIENT } from "valkey-common"
 import { formatBytes } from "valkey-common"
 import { buildScanCommandArgs } from "./valkey-client-commands"
 import { ELEMENT_COUNT_COMMANDS, fetchKeyMetadataBatch, type BasicKeyMetadata } from "./key-metadata"
+import { decodeValkeyBytes } from "./utils"
 
 // Largest value the Key Browser renders before showing a size warning; override via env.
 const keyValueSizeLimitBytes =
@@ -52,12 +53,6 @@ interface EnrichedKeyInfo extends BinaryElementIndexes {
 type BinaryStreamPart = { entry: number; field: number; part: "field" | "value" }
 
 /**
- * Valkey strings are binary-safe, so a value may not be valid UTF-8. Strict decoding tells
- * text apart from binary: binary is escaped for display and flagged so edits can be blocked.
- */
-const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
-
-/**
  * Decodes a reply as UTF-8 text, falling back to `\xNN` escapes when the bytes aren't valid UTF-8.
  * Numbers and booleans are stringified; an Error reply is rethrown.
  */
@@ -70,14 +65,7 @@ function decodeToStringValue(raw: GlideReturnType): { value: string; isBinary: b
   if (!Buffer.isBuffer(raw)) {
     throw new TypeError(`Expected a string or Buffer reply, got ${typeof raw}`)
   }
-  try {
-    return { value: utf8Decoder.decode(raw), isBinary: false }
-  } catch {
-    const escaped = raw.reduce((s, byte) =>
-      s + (byte >= 0x20 && byte <= 0x7e ? String.fromCharCode(byte) : "\\x" + byte.toString(16).padStart(2, "0")), "",
-    )
-    return { value: escaped, isBinary: true }
-  }
+  return decodeValkeyBytes(raw)
 }
 
 /**
