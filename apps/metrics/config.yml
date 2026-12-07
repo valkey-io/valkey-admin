@@ -17,7 +17,8 @@ collector:
 # Each epic controls its own storage retention:
 #   data_retention_mb   – max disk space (MB) for this epic's .ndjson files.
 #                         Oldest files are evicted when the budget is exceeded.
-#   data_retention_days – files older than this (by birthtime) are deleted
+#   data_retention_days – files older than this (by creation time, or last
+#                         write time where the filesystem has none) are deleted
 #                         during the daily cleanup sweep.
 epics:
   - name: "memory"

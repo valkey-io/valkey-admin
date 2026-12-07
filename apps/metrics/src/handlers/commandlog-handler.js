@@ -11,7 +11,7 @@ const collectorNameByType = {
 const latestByTsFold = () => ({
   seed: null,
   reducer: (acc, curr) => (acc == null || curr.ts > acc.ts ? curr : acc),
-  finalize: (acc) => [acc],
+  finalize: (acc) => (acc ? [acc] : []),
 })
 
 const getCommandLogRows = async (commandlogType) => {
