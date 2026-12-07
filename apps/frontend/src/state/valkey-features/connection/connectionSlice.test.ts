@@ -386,6 +386,15 @@ describe("connectionSlice", () => {
   })
 
   describe("clusterConnectFulfilled", () => {
+    it("ignores a success reply after the connection was deleted", () => {
+      const state = connectionReducer(initialState, clusterConnectFulfilled({
+        connectionId: "deleted",
+        connectionDetails: { clusterId: "cluster-1" },
+      }))
+
+      expect(state).toBe(initialState)
+    })
+
     it("should set status to CONNECTED and store cluster info", () => {
       const previousState = {
         connections: {
@@ -963,6 +972,22 @@ describe("connectionSlice", () => {
       expect(Object.keys(state.connections).sort()).toEqual([CAPS_KEY, LOWER_KEY])
       expect(state.connections[LOWER_KEY].connectionDetails.host).toBe(LOWER)
       expect(state.connections[CAPS_KEY].connectionDetails.host).toBe(CAPS)
+    })
+
+    it("drops incomplete saved entries and preserves valid connections", async () => {
+      localStorage.setItem("VALKEY_CONNECTIONS", JSON.stringify({
+        deleted: { status: DISCONNECTED },
+        empty: { status: DISCONNECTED, connectionDetails: null },
+        "ok-6379-db0": saved("ok", "6379"),
+      }))
+      vi.resetModules()
+      const { default: reducer } = await import("./connectionSlice")
+      const state = reducer(undefined, { type: "@@init" })
+
+      expect(Object.keys(state.connections)).toEqual(["ok-6379-db0"])
+      expect(state.connections["ok-6379-db0"].connectionDetails.host).toBe("ok")
+      const persisted = JSON.parse(localStorage.getItem("VALKEY_CONNECTIONS") ?? "{}")
+      expect(Object.keys(persisted)).toEqual(["ok-6379-db0"])
     })
 
     it("keeps an entry whose details do not normalize", async () => {

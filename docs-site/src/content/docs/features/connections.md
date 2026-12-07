@@ -61,6 +61,8 @@ Provide a username and password. If no username is specified, the default ACL us
 
 Every command runs as the Valkey user you connected with, and the metrics you see were collected with your credentials. Valkey Admin checks your credentials with the node you name on every connect, also when another user already connected to the same node, and it reaches only the state of your Valkey user on that node. Host names are case-insensitive, and a trailing dot is ignored. The port must be a plain number from 1 to 65535 with no leading zeros. Connections saved by an earlier version with a differently spelled host are renamed when the app loads, so they keep reconnecting. If two saved connections now spell the same host (for example `My-Cache-001.abc123.0001.usw2.cache.amazonaws.com` and `my-cache-001.abc123.0001.usw2.cache.amazonaws.com`), the one already saved under the new spelling is kept as is and the other keeps its old name; edit or delete it. See [Users and Valkey identities](/configuration/server/#users-and-valkey-identities).
 
+The saved connection list ignores late replies for deleted entries. On load, the app removes incomplete entries and displays valid connections.
+
 In the web app, the browser does not keep the password across a page reload. After a reload, or in a new tab, enter the password again to reconnect. The desktop app with an OS keystore reconnects without asking. IAM, GCP IAM and passwordless connections reconnect automatically.
 
 ### AWS IAM Authentication
