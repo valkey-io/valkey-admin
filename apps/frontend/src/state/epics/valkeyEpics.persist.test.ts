@@ -1,8 +1,9 @@
 import { LOCAL_STORAGE } from "@common/src/constants"
 import { configureStore } from "@reduxjs/toolkit"
 import { merge } from "rxjs"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import { connectionEpic, persistConnections, setDataEpic } from "./valkeyEpics"
-import { action$ } from "../middleware/rxjsMiddleware/rxjsMiddleware"
+import { rxjsMiddleware } from "../middleware/rxjsMiddleware/rxjsMiddleware"
 import {
   clusterConnectFulfilled,
   standaloneConnectFulfilled
@@ -64,15 +65,18 @@ describe("persistConnections", () => {
   })
 
   it.each([
-    standaloneConnectFulfilled({ connectionId: "deleted", connectionDetails: {} }),
+    standaloneConnectFulfilled({ connectionId: "deleted", connectionDetails: conn({}).connectionDetails }),
     clusterConnectFulfilled({ connectionId: "deleted", connectionDetails: { clusterId: "cluster-1" } }),
   ])("ignores a late $type after the connection was deleted", (completion) => {
     persistConnections({ kept: conn({}) })
-    const store = configureStore({ reducer: { valkeyConnection: () => ({ connections: {} }) } })
+    const store = configureStore({
+      reducer: { valkeyConnection: () => ({ connections: {} }) },
+      middleware: (getDefaultMiddleware) => getDefaultMiddleware().concat(rxjsMiddleware),
+    })
     const error = vi.fn()
     const subscription = merge(connectionEpic(store), setDataEpic(store)).subscribe({ error })
     try {
-      action$.next(completion)
+      store.dispatch(completion)
 
       expect(Object.keys(read())).toEqual(["kept"])
       expect(error).not.toHaveBeenCalled()
