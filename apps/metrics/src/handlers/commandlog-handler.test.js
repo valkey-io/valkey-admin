@@ -24,7 +24,7 @@ describe("getCommandLogs", () => {
 
   it("returns no rows instead of failing when no entries have been saved yet", async () => {
     const Streamer = await import("../effects/ndjson-streamer.js")
-    Streamer.commandlog_slow.mockResolvedValue([null])
+    Streamer.commandlog_slow.mockImplementation(async (fold) => fold.finalize(fold.seed))
     const { getCommandLogs } = await import("./commandlog-handler.js")
     const res = makeRes()
 
