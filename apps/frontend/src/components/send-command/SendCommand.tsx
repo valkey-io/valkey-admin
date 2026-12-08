@@ -5,7 +5,7 @@ import { useParams } from "react-router"
 import { toast } from "sonner"
 import { truncateText } from "@common/src/truncate-text"
 import { formatExecutionTime } from "@common/src/time-utils"
-import { findBlockedCommand, findConfirmCommand, parseCommandArgs } from "@common/src/command-restrictions"
+import { findBlockedCommand, findConfirmCommand, safeParseCommandArgs } from "@common/src/command-restrictions"
 import type { JSONObject } from "@common/src/json-utils.ts"
 import { matchCommands, type MatchResult, type ValkeyCommand } from "@/components/send-command/valkey-command-matching"
 import { CommandAutocomplete } from "@/components/send-command/CommandAutocomplete"
@@ -78,15 +78,19 @@ export function SendCommand() {
 
   const onSubmit = (command?: string) => {
     const cmd = command || text
-    const parsedArgs = parseCommandArgs(cmd)
+    const parsed = safeParseCommandArgs(cmd)
+    if (!parsed.ok) {
+      toast.error(`${parsed.error}: check for unbalanced quotes or text right after a closing quote.`)
+      return
+    }
 
-    const blocked = findBlockedCommand(parsedArgs)
+    const blocked = findBlockedCommand(parsed.args)
     if (blocked) {
       toast.error(`Command blocked: ${blocked.reason}`)
       return
     }
 
-    const confirm = findConfirmCommand(parsedArgs)
+    const confirm = findConfirmCommand(parsed.args)
     if (confirm) {
       setPendingConfirm({ command: cmd, reason: confirm.reason })
       return

@@ -3,7 +3,7 @@ import { describe, it, mock, beforeEach } from "node:test"
 import assert from "node:assert"
 import { ConnectionError, TimeoutError, ClosingError } from "@valkey/valkey-glide"
 import { VALKEY } from "valkey-common"
-import { sendValkeyRunCommand, parseCommandArgs } from "../send-command"
+import { sendValkeyRunCommand, parseCommandArgs, toCommandArgs } from "../send-command"
 
 describe("sendValkeyRunCommand", () => {
   let mockWs: any
@@ -255,5 +255,22 @@ describe("parseCommandArgs", () => {
       parseCommandArgs("MSET key1 val1 key2 val2"),
       ["MSET", "key1", "val1", "key2", "val2"],
     )
+  })
+})
+
+describe("toCommandArgs", () => {
+  it("sends valid UTF-8 arguments as strings", () => {
+    assert.deepStrictEqual(toCommandArgs("SET k \"a\\nb café\""), ["SET", "k", "a\nb café"])
+  })
+
+  it("sends arguments with raw bytes as Buffers", () => {
+    const args = toCommandArgs("SET k \"\\xff\\x00\"")
+    assert.deepStrictEqual(args.slice(0, 2), ["SET", "k"])
+    assert.ok(Buffer.isBuffer(args[2]))
+    assert.deepStrictEqual(Array.from(args[2] as Buffer), [0xff, 0x00])
+  })
+
+  it("keeps a leading UTF-8 BOM", () => {
+    assert.deepStrictEqual(toCommandArgs("SET k \"\\xef\\xbb\\xbfx\"")[2], "\ufeffx")
   })
 })

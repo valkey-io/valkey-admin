@@ -43,3 +43,47 @@ describe("Send Command connection-state restrictions", () => {
     }
   }
 })
+
+describe("Send Command argument parsing", () => {
+  const run = async (command: string) => {
+    const client = Object.create(GlideClient.prototype) as GlideClient
+    const calls: unknown[] = []
+    client.customCommand = async (args) => { calls.push(args); return 1 }
+    const messages: string[] = []
+    const connectionId = "test-connection"
+    const deps: Deps = {
+      ws: { send: (message: string) => messages.push(message) } as unknown as WebSocket,
+      connectionId,
+      clients: new Map([[connectionId, { client }]]),
+      metricsServerMap: new Map(),
+      connectedNodesByCluster: new Map(),
+      clusterNodesRegistry: new Map(),
+      ownerKey: "password~default",
+      ownerState: createOwnerState("password~default"),
+      binding: createSocketBinding(),
+    }
+    await sendRequested(deps)({
+      type: VALKEY.COMMAND.sendRequested,
+      payload: { connectionId, command },
+      meta: undefined,
+    })
+    return { calls, messages }
+  }
+
+  for (const command of ["DEL user:o'neil", "RPUSH q it's", "GET \"a\"b"]) {
+    it(`rejects ${command} before executing it`, async () => {
+      const { calls, messages } = await run(command)
+      assert.equal(calls.length, 0)
+      assert.equal(messages.length, 1)
+      const reply = JSON.parse(messages[0])
+      assert.equal(reply.type, VALKEY.COMMAND.sendFailed)
+      assert.equal(reply.payload, "Invalid argument(s)")
+      assert.equal(reply.meta.command, command)
+    })
+  }
+
+  it("sends escapes the way valkey-cli does", async () => {
+    const { calls } = await run("SET k \"a\\nb\" 'C:\\tmp'")
+    assert.deepEqual(calls, [["SET", "k", "a\nb", "C:\\tmp"]])
+  })
+})

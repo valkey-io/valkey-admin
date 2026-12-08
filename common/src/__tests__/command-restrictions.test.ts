@@ -1,6 +1,13 @@
 import { describe, it } from "node:test"
 import assert from "node:assert"
-import { findBlockedCommand, findConfirmCommand, parseCommandArgs } from "../command-restrictions"
+import {
+  InvalidCommandArgsError,
+  findBlockedCommand,
+  findConfirmCommand,
+  parseCommandArgBytes,
+  parseCommandArgs,
+  safeParseCommandArgs
+} from "../command-restrictions"
 
 describe("command restrictions", () => {
   describe("findBlockedCommand", () => {
@@ -86,6 +93,79 @@ describe("command restrictions", () => {
 
     it("does not confirm normal commands", () => {
       assert.strictEqual(findConfirmCommand(parseCommandArgs("GET mykey")), undefined)
+    })
+  })
+
+  describe("parseCommandArgs matches valkey-cli (sdssplitargs)", () => {
+    const cases: [string, string[]][] = [
+      ["GET mykey", ["GET", "mykey"]],
+      ["  GET \t mykey \n", ["GET", "mykey"]],
+      ["GET \"my key\"", ["GET", "my key"]],
+      ["SET 'my key' 'my value'", ["SET", "my key", "my value"]],
+      ["SET k \"a\\nb\"", ["SET", "k", "a\nb"]],
+      ["SET k \"\\r\\t\\b\\a\"", ["SET", "k", "\r\t\b\x07"]],
+      ["SET k \"\\x41\\x7a\"", ["SET", "k", "Az"]],
+      ["SET k \"\\xZZ\"", ["SET", "k", "xZZ"]],
+      ["SET k \"say \\\"hi\\\"\"", ["SET", "k", "say \"hi\""]],
+      ["SET k \"back\\\\slash\"", ["SET", "k", "back\\slash"]],
+      ["SET p 'C:\\tmp'", ["SET", "p", "C:\\tmp"]],
+      ["SET k 'it\\'s'", ["SET", "k", "it's"]],
+      ["SET k 'a\\nb'", ["SET", "k", "a\\nb"]],
+      ["SET k \"\"", ["SET", "k", ""]],
+      ["SET k ''", ["SET", "k", ""]],
+      ["SET k\"ey 1\" v", ["SET", "key 1", "v"]],
+      ["SET k'ey 1' v", ["SET", "key 1", "v"]],
+      ["SET k \"it's\"", ["SET", "k", "it's"]],
+      ["SET k 'say \"hi\"'", ["SET", "k", "say \"hi\""]],
+      ["SET k a\\nb", ["SET", "k", "a\\nb"]],
+      ["SET k café", ["SET", "k", "café"]],
+      ["SET k a\u00a0b", ["SET", "k", "a\u00a0b"]],
+      ["", []],
+      ["   ", []],
+    ]
+    for (const [input, expected] of cases) {
+      it(`parses ${JSON.stringify(input)}`, () => {
+        assert.deepStrictEqual(parseCommandArgs(input), expected)
+      })
+    }
+
+    const invalid = [
+      "DEL user:o'neil",
+      "RPUSH q it's",
+      "GET \"unterminated",
+      "GET 'unterminated",
+      "GET \"a\"b",
+      "GET 'a'b",
+      "GET \"a\"\"b\"",
+      "SET k \"ends with backslash\\",
+      "SET k 'it\\'",
+    ]
+    for (const input of invalid) {
+      it(`rejects ${JSON.stringify(input)} like valkey-cli`, () => {
+        assert.throws(() => parseCommandArgs(input), (err: unknown) =>
+          err instanceof InvalidCommandArgsError && err.message === "Invalid argument(s)")
+      })
+    }
+
+    it("keeps raw bytes from \\x escapes", () => {
+      assert.deepStrictEqual(
+        parseCommandArgBytes("SET k \"\\xff\\x00\\xef\\xbb\\xbf\"").map((b) => Array.from(b)),
+        [[0x53, 0x45, 0x54], [0x6b], [0xff, 0x00, 0xef, 0xbb, 0xbf]],
+      )
+    })
+
+    it("encodes typed non-ASCII text as UTF-8", () => {
+      assert.deepStrictEqual(Array.from(parseCommandArgBytes("é")[0]), [0xc3, 0xa9])
+    })
+  })
+
+  describe("safeParseCommandArgs", () => {
+    it("returns the arguments for valid input", () => {
+      assert.deepStrictEqual(safeParseCommandArgs("GET \"my key\""), { ok: true, args: ["GET", "my key"] })
+    })
+
+    it("returns an error instead of throwing for invalid input", () => {
+      assert.deepStrictEqual(safeParseCommandArgs("DEL user:o'neil"), { ok: false, error: "Invalid argument(s)" })
     })
   })
 })
