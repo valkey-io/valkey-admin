@@ -44,7 +44,10 @@ export const parseCommandArgBytes = (command: string): Uint8Array[] => {
 
     const bytes: number[] = []
     const pushText = (c: string) => {
-      for (const b of encoder.encode(c)) bytes.push(b)
+      // ASCII is its own UTF-8 byte, so skip the encoder (and its allocation) for it.
+      const code = c.charCodeAt(0)
+      if (code < 0x80) bytes.push(code)
+      else for (const b of encoder.encode(c)) bytes.push(b)
     }
     let inDouble = false
     let inSingle = false

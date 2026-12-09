@@ -32,9 +32,11 @@ Use quotes for arguments that contain spaces, quotes, or special characters:
 SET "my key" "Hello World"
 DEL "user:o'neil"
 SET k 'it\'s'
-SET k "line1\nline2"     # double quotes: \n, \t, \xHH are escapes
-SET p 'C:\tmp'           # single quotes: backslashes are kept as typed
+SET k "line1\nline2"
+SET p 'C:\tmp'
 ```
+
+Inside double quotes, `\n`, `\t` and `\xHH` are escapes, so `"line1\nline2"` is stored as two lines. Inside single quotes, backslashes are kept as typed, so `SET p` stores `C:\tmp`.
 
 If the quotes are unbalanced, as in `DEL user:o'neil`, the command is rejected with `Invalid argument(s)` and nothing runs.
 
