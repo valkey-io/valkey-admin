@@ -194,7 +194,7 @@ The MCP user is a separate Valkey identity, so Valkey Admin runs its own metrics
 - Persist it with `ACL SAVE` when the node uses an ACL file, or `CONFIG REWRITE` when users live in `valkey.conf`. Otherwise it is lost on restart.
 - On ElastiCache, create the user in the console or with the AWS CLI. Use the rule without the user name, `reset` and `>password` as its access string, and add the user to the cluster's user group. User groups need in-transit encryption, so use `valkeys://` in the target.
 - Give the MCP server the same username and password for every target, with `VALKEY_ADMIN_MCP_USERNAME` and `VALKEY_ADMIN_MCP_PASSWORD`.
-- If `get_big_keys` fails with `NOPERM`, the error names the command; add it with `+<command>`. `get_server_info`, `get_hot_keys` and `get_cluster_topology` do not pass the `NOPERM` message through yet and fail with a generic error, so check the user against the rule above.
+- If `get_big_keys` fails with `NOPERM`, the error names the command; add it with `+<command>`. `get_cluster_topology` also returns the `NOPERM` message. `get_server_info` and `get_hot_keys` do not pass it through yet and fail with a generic error, so check the user against the rule above.
 
 ## Check the connection
 
@@ -213,7 +213,7 @@ If a cluster result is correct, `nodeId` shows keys from more than one node and 
 | `400 X-Valkey-* headers are not accepted ...` | Remove the `X-Valkey-*` headers from the client. With targets, the URL chooses the deployment |
 | `503` from `/mcp` | The MCP server is not running. Check the Valkey Admin server log: a missing token or targets, a short token or an invalid target entry stops it |
 | `Cannot reach Valkey Admin at ...` | Start the Valkey Admin server and check `VALKEY_ADMIN_URL`. If it is running, add the MCP origin to its `VALKEY_ADMIN_ALLOWED_WS_ORIGINS`, because a rejected origin shows this same error |
-| `No reply from Valkey Admin for ...` | The request passed the 10-second limit. For `get_big_keys`, lower `scanLimit` and try again. For `get_cluster_topology`, check the Valkey Admin server log, because it sends no reply when a node's `INFO` fails |
+| `No reply from Valkey Admin for ...` | The request passed the 10-second limit. Lower `scanLimit` and try again |
 | `Hot keys use cluster slot stats, which need ...` | Apply the settings listed in the error |
 | `Command logs need Valkey 8.1 or later ...` | `get_command_logs` needs Valkey 8.1 or later. Upgrade the nodes, or use the other tools |
 | `Metrics server not started` | Metrics are still starting. Tools retry for a few seconds, so try again shortly |
