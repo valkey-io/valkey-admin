@@ -169,19 +169,31 @@ export async function setClusterDashboardData(
 
     ws.send(JSON.stringify({ type: VALKEY.CLUSTER.setClusterData, payload }))
   } catch (err) {
-    const isConnectionError =
+    if (
       err instanceof ConnectionError || err instanceof TimeoutError || err instanceof ClosingError
-    console.error(`Failed to fetch cluster data for ${connectionId}:`, err)
-    ws.send(
-      JSON.stringify({
-        type: VALKEY.CONNECTION.connectRejected,
-        payload: {
-          connectionId,
-          errorMessage: `Failed to fetch dashboard data: ${err instanceof Error ? err.message : String(err)}`,
-          shouldRetry: isConnectionError,
-        },
-      }),
-    )
+    ) {
+      console.error(`Valkey connection error for ${connectionId}:`, err)
+      ws.send(
+        JSON.stringify({
+          type: VALKEY.CONNECTION.connectRejected,
+          payload: {
+            connectionId,
+            errorMessage: `Failed to fetch dashboard data: ${err.message}`,
+            shouldRetry: true,
+          },
+        }),
+      )
+    } else {
+      console.error(`Failed to fetch cluster data for ${connectionId}:`, err)
+      const payload: ClusterDataPayload = {
+        clusterId,
+        info: {},
+        utilization: {},
+        topologyError: `Failed to fetch cluster data: ${err instanceof Error ? err.message : String(err)}`,
+      }
+      ws.send(JSON.stringify({ type: VALKEY.CLUSTER.setClusterData, payload }))
+    }
+
   }
 
 }
