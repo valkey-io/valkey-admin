@@ -120,6 +120,12 @@ describe("command restrictions", () => {
       ["SET k a\\nb", ["SET", "k", "a\\nb"]],
       ["SET k café", ["SET", "k", "café"]],
       ["SET k a\u00a0b", ["SET", "k", "a\u00a0b"]],
+      ["GET \"a\"b", ["GET", "ab"]],
+      ["GET 'a'b", ["GET", "ab"]],
+      ["GET \"a\"\"b\"", ["GET", "ab"]],
+      ["GET \"foo\"bar'baz'zzz", ["GET", "foobarbazzzz"]],
+      ["GET \"\"key", ["GET", "key"]],
+      ["GET \"a b\"'c d' e", ["GET", "a bc d", "e"]],
       ["", []],
       ["   ", []],
     ]
@@ -134,14 +140,11 @@ describe("command restrictions", () => {
       "RPUSH q it's",
       "GET \"unterminated",
       "GET 'unterminated",
-      "GET \"a\"b",
-      "GET 'a'b",
-      "GET \"a\"\"b\"",
       "SET k \"ends with backslash\\",
       "SET k 'it\\'",
     ]
     for (const input of invalid) {
-      it(`rejects ${JSON.stringify(input)} like valkey-cli`, () => {
+      it(`rejects unbalanced quotes in ${JSON.stringify(input)} like valkey-cli`, () => {
         assert.throws(() => parseCommandArgs(input), (err: unknown) =>
           err instanceof InvalidCommandArgsError && err.message === "Invalid argument(s)")
       })

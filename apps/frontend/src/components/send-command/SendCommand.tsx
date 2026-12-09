@@ -80,7 +80,7 @@ export function SendCommand() {
     const cmd = command || text
     const parsed = safeParseCommandArgs(cmd)
     if (!parsed.ok) {
-      toast.error(`${parsed.error}: check for unbalanced quotes or text right after a closing quote.`)
+      toast.error(`${parsed.error}: check for unbalanced quotes.`)
       return
     }
 

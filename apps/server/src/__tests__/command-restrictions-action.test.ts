@@ -70,7 +70,7 @@ describe("Send Command argument parsing", () => {
     return { calls, messages }
   }
 
-  for (const command of ["DEL user:o'neil", "RPUSH q it's", "GET \"a\"b"]) {
+  for (const command of ["DEL user:o'neil", "RPUSH q it's", "GET \"unterminated"]) {
     it(`rejects ${command} before executing it`, async () => {
       const { calls, messages } = await run(command)
       assert.equal(calls.length, 0)

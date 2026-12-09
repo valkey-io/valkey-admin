@@ -3,7 +3,7 @@ export type CommandRestriction = {
   reason: string
 }
 
-/** Thrown when a command string has unbalanced quotes or a closing quote followed by a non-space. */
+/** Thrown when a command string has unbalanced quotes. */
 export class InvalidCommandArgsError extends Error {
   constructor() {
     // Same message valkey-cli prints for input that sdssplitargs rejects.
@@ -26,12 +26,11 @@ const isHexDigit = (c: string | undefined) => c !== undefined && /^[0-9a-fA-F]$/
 const DOUBLE_QUOTE_ESCAPES: Record<string, number> = { n: 0x0a, r: 0x0d, t: 0x09, b: 0x08, a: 0x07 }
 
 /**
- * Splits a command string into raw argument bytes exactly like valkey-cli (sdssplitargs):
- * - A quote can open anywhere in a word: `a"b c"d` → `ab cd`.
+ * Splits a command string into raw argument bytes exactly like valkey-cli 9+ (sdssplitargs):
+ * - Quoted and unquoted text can be mixed in one argument: `a"b c"d'e'` → `ab cde` (valkey#2098).
  * - Double quotes support `\n \r \t \b \a`, `\xHH` and `\<any>` escapes.
  * - Single quotes only support `\'`; every other backslash is literal.
- * - A closing quote must be followed by whitespace or the end of input.
- * Throws InvalidCommandArgsError for unbalanced quotes or text right after a closing quote.
+ * Throws InvalidCommandArgsError for unbalanced quotes.
  */
 export const parseCommandArgBytes = (command: string): Uint8Array[] => {
   // Iterate by code point so non-ASCII text is encoded whole; every special character is ASCII.
@@ -63,9 +62,8 @@ export const parseCommandArgBytes = (command: string): Uint8Array[] => {
           else pushText(next)
           i += 2
         } else if (c === "\"") {
+          inDouble = false
           i++
-          if (input[i] !== undefined && !isSpace(input[i])) throw new InvalidCommandArgsError()
-          break
         } else {
           pushText(c)
           i++
@@ -76,9 +74,8 @@ export const parseCommandArgBytes = (command: string): Uint8Array[] => {
           bytes.push(0x27)
           i += 2
         } else if (c === "'") {
+          inSingle = false
           i++
-          if (input[i] !== undefined && !isSpace(input[i])) throw new InvalidCommandArgsError()
-          break
         } else {
           pushText(c)
           i++
