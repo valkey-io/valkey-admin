@@ -32,6 +32,7 @@ const READ_ONLY_ACTIONS = new Set<string>([
   VALKEY.BIGKEYS.bigKeysRequested,
   VALKEY.HOTKEYS.hotKeysRequested,
   VALKEY.COMMANDLOGS.commandLogsRequested,
+  VALKEY.CLUSTER.setClusterData,
 ])
 
 const CONNECT_REPLIES = [

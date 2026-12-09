@@ -1,7 +1,7 @@
 import * as R from "ramda"
-import { type ParsedClusterInfo } from "./utils"
+import { type MemoryBasis, type NodeUtilization, type ParsedClusterInfo } from "valkey-common"
 
-export type MemoryBasis = "maxmemory" | "total_system_memory" | "none"
+export type { MemoryBasis, NodeUtilization }
 
 export type InfoFields = Record<string, string>
 
@@ -10,17 +10,6 @@ export type InfoSections = Record<string, InfoFields>
 export type CpuSample = {
   ts: number
   totalCpuSeconds: number
-}
-
-export type NodeUtilization = {
-  nodeId: string
-  memory_utilization_percent: number | null
-  memory_basis: MemoryBasis
-  used_memory: number | null
-  memory_limit_bytes: number | null
-  cpu_utilization_percent: number | null
-  cpu_sample_interval_seconds: number | null
-  warnings: string[]
 }
 
 type MemoryUtilization = Pick<

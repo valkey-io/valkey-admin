@@ -6,14 +6,8 @@ import {
 
 } from "@valkey/valkey-glide"
 import * as R from "ramda"
-import { KEY_EVICTION_POLICY, KeyEvictionPolicy, sanitizeUrl } from "valkey-common"
-export type ParsedClusterInfo = {
-  [host: string]: {
-    [section: string]: {
-      [key: string]: string
-    }
-  }
-}
+import { KEY_EVICTION_POLICY, KeyEvictionPolicy, sanitizeUrl, type ParsedClusterInfo } from "valkey-common"
+export type { ParsedClusterInfo }
 
 type FanoutItem = { key: string; value: string }
 

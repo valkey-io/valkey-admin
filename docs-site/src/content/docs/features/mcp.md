@@ -3,7 +3,7 @@ title: AI Assistants (MCP)
 description: Let AI assistants such as Claude Code and Cursor read Valkey data through Valkey Admin
 ---
 
-Valkey Admin includes a read-only [MCP](https://modelcontextprotocol.io) server. AI assistants that support MCP, such as Claude Code and Cursor, can use it to read server info, big keys, hot keys and command logs from your Valkey deployments.
+Valkey Admin includes a read-only [MCP](https://modelcontextprotocol.io) server. AI assistants that support MCP, such as Claude Code and Cursor, can use it to read server info, big keys, hot keys, command logs and cluster topology from your Valkey deployments.
 
 ```
 AI assistant --HTTP--> MCP server --WebSocket--> Valkey Admin server --> Valkey
@@ -21,10 +21,13 @@ The MCP server needs Web mode. It is not available in the desktop app, or in Kub
 | `get_big_keys` | Largest keys by memory | `topN` (default 20), `scanLimit` per node (default 10000) | Yes | All nodes |
 | `get_hot_keys` | Most frequently accessed keys | `count` (default 20) | No | All nodes |
 | `get_command_logs` | Recent slow commands, large requests or large replies, largest first | `type` (`slow`, `large-request` or `large-reply`, default `slow`), `count` (default 20, max 100) | Yes | All nodes |
+| `get_cluster_topology` | Every node's address, role and primary, with memory, CPU and warnings per primary | None | No | All nodes |
 
 `get_hot_keys` requires cluster mode, `cluster-slot-stats-enabled yes` and an LFU `maxmemory-policy` such as `allkeys-lfu`. See [Hot Slots Detection](/features/activity/#hot-slots-detection-recommended).
 
 `get_command_logs` reads `COMMANDLOG`, which needs Valkey 8.1 or later. Each node keeps its latest entries per log, so results show recent activity, not a time range. Results include the command name and argument count only, never the arguments, so key names and values stay out. See [Command Logs](/features/activity/#command-logs).
+
+`get_cluster_topology` returns the same data as the [Cluster Topology](/features/cluster-topology/) view. Memory and CPU come from `INFO` on the primaries, so replicas are listed with their role and primary but no figures. CPU use compares two samples, so the first call after connecting waits about a second for the second sample.
 
 `get_big_keys` adds load to each node it scans. `scanLimit` applies per node, so a three-node cluster with the default limit can scan up to about 30,000 keys.
 
@@ -92,7 +95,7 @@ The MCP user is a separate Valkey identity, so Valkey Admin runs its own metrics
 - Create the user on every node. A cluster does not replicate ACL users.
 - Persist it with `ACL SAVE` when the node uses an ACL file, or `CONFIG REWRITE` when users live in `valkey.conf`. Otherwise it is lost on restart.
 - On ElastiCache, create the user in the console or with the AWS CLI. Use the rule without the user name, `reset` and `>password` as its access string, and add the user to the cluster's user group. User groups need in-transit encryption, so use `valkeys://` in the target.
-- If `get_big_keys` fails with `NOPERM`, the error names the command; add it with `+<command>`. `get_server_info` and `get_hot_keys` do not pass the `NOPERM` message through yet and fail with a generic error, so check the user against the rule above.
+- If `get_big_keys` fails with `NOPERM`, the error names the command; add it with `+<command>`. `get_server_info`, `get_hot_keys` and `get_cluster_topology` do not pass the `NOPERM` message through yet and fail with a generic error, so check the user against the rule above.
 
 ## Security
 
@@ -113,7 +116,7 @@ Valkey Admin itself has no authentication, so keep publishing port `8080` on loo
 | `400 X-Valkey-* headers are not accepted ...` | Remove the `X-Valkey-*` headers from the assistant. The URL chooses the deployment |
 | `404` from `/mcp` | `VALKEY_ADMIN_MCP_ENABLED` is not `true` |
 | `503` from `/mcp` | The MCP server is not running. The Valkey Admin server log says why: a missing token or targets, a short token or an invalid target entry |
-| `No reply from Valkey Admin for ...` | The request passed the 10-second limit. Lower `scanLimit` and try again |
+| `No reply from Valkey Admin for ...` | The request passed the 10-second limit. For `get_big_keys`, lower `scanLimit` and try again. For `get_cluster_topology`, check the Valkey Admin server log, because it sends no reply when a node's `INFO` fails |
 | `Hot keys use cluster slot stats, which need ...` | Apply the settings listed in the error |
 | `Command logs need Valkey 8.1 or later ...` | `get_command_logs` needs Valkey 8.1 or later. Upgrade the nodes, or use the other tools |
 | `Metrics server not started` | Metrics are still starting. Try again in a few seconds |

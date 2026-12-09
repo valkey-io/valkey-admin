@@ -1,7 +1,7 @@
 import * as R from "ramda"
 import { GlideClusterClient, ConnectionError, ClosingError, TimeoutError } from "@valkey/valkey-glide"
 import WebSocket from "ws"
-import { VALKEY, METRICS_SERVER_NOT_READY, buildUrl } from "valkey-common"
+import { VALKEY, METRICS_SERVER_NOT_READY, buildUrl, type ClusterDataPayload } from "valkey-common"
 import { type ParsedClusterInfo, parseClusterInfo } from "./utils"
 import { computeClusterUtilization, type NodeUtilization } from "./node-utilization"
 import { fetchWithTimeout } from "./actions/utils"
@@ -159,19 +159,15 @@ export async function setClusterDashboardData(
       refreshClusterNodes(clusterId, client, state),
     ])
     const clusterInfo = parseClusterInfo(rawInfo)
+    const payload: ClusterDataPayload = {
+      clusterId,
+      info: clusterInfo,
+      utilization: safeComputeClusterUtilization(clusterInfo, state.ownerKey),
+      clusterNodes,
+      topologyError,
+    }
 
-    ws.send(
-      JSON.stringify({
-        type: VALKEY.CLUSTER.setClusterData,
-        payload: {
-          clusterId,
-          info: clusterInfo,
-          utilization: safeComputeClusterUtilization(clusterInfo, state.ownerKey),
-          clusterNodes,
-          topologyError,
-        },
-      }),
-    )
+    ws.send(JSON.stringify({ type: VALKEY.CLUSTER.setClusterData, payload }))
   } catch (err) {
     if (
       err instanceof ConnectionError || err instanceof TimeoutError || err instanceof ClosingError
