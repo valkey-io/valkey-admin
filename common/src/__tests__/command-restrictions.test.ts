@@ -1,20 +1,20 @@
 import { describe, it } from "node:test"
 import assert from "node:assert"
-import {
-  InvalidCommandArgsError,
-  findBlockedCommand,
-  findConfirmCommand,
-  parseCommandArgBytes,
-  parseCommandArgs,
-  safeParseCommandArgs
-} from "../command-restrictions"
+import { findBlockedCommand, findConfirmCommand, parseCommandArgBytes, parseCommandArgs } from "../command-restrictions"
+
+// Parse a command (must be valid) and return its args (fails the test otherwise)
+const argsOf = (command: string): string[] => {
+  const parsed = parseCommandArgs(command)
+  assert.ok(parsed.ok, `expected ${JSON.stringify(command)} to parse`)
+  return parsed.args
+}
 
 describe("command restrictions", () => {
   describe("findBlockedCommand", () => {
     for (const name of ["SELECT", "AUTH", "HELLO", "RESET", "QUIT"]) {
       for (const command of [name, name.toLowerCase(), `"${name}"`, `'${name.toLowerCase()}'`]) {
         it(`blocks connection-state command ${command} without connection context`, () => {
-          const restriction = findBlockedCommand(parseCommandArgs(`  ${command}  argument  `))
+          const restriction = findBlockedCommand(argsOf(`  ${command}  argument  `))
           assert.deepStrictEqual(restriction?.pattern, [name])
           assert.match(restriction!.reason, /shared connection/)
         })
@@ -23,76 +23,76 @@ describe("command restrictions", () => {
 
     it("does not confuse arguments, prefixes or subcommands with blocked commands", () => {
       for (const command of ["GET SELECT", "SET AUTH value", "SELECTED 1", "CLIENT INFO", "PING", "CLUSTER RESET", ""]) {
-        assert.strictEqual(findBlockedCommand(parseCommandArgs(command)), undefined, command)
+        assert.strictEqual(findBlockedCommand(argsOf(command)), undefined, command)
       }
     })
 
     it("blocks FLUSHALL", () => {
-      assert.ok(findBlockedCommand(parseCommandArgs("FLUSHALL")))
+      assert.ok(findBlockedCommand(argsOf("FLUSHALL")))
     })
 
     it("blocks FLUSHALL with arguments", () => {
-      assert.ok(findBlockedCommand(parseCommandArgs("FLUSHALL ASYNC")))
+      assert.ok(findBlockedCommand(argsOf("FLUSHALL ASYNC")))
     })
 
     it("blocks quoted FLUSHALL (bypass fix)", () => {
-      assert.ok(findBlockedCommand(parseCommandArgs("\"FLUSHALL\"")))
+      assert.ok(findBlockedCommand(argsOf("\"FLUSHALL\"")))
     })
 
     it("blocks single-quoted FLUSHALL (bypass fix)", () => {
-      assert.ok(findBlockedCommand(parseCommandArgs("'FLUSHALL'")))
+      assert.ok(findBlockedCommand(argsOf("'FLUSHALL'")))
     })
 
     it("blocks SHUTDOWN regardless of quoting", () => {
-      assert.ok(findBlockedCommand(parseCommandArgs("\"SHUTDOWN\"")))
+      assert.ok(findBlockedCommand(argsOf("\"SHUTDOWN\"")))
     })
 
     it("blocks DEBUG regardless of quoting", () => {
-      assert.ok(findBlockedCommand(parseCommandArgs("\"DEBUG\" SLEEP 1")))
+      assert.ok(findBlockedCommand(argsOf("\"DEBUG\" SLEEP 1")))
     })
 
     it("does not block normal commands", () => {
-      assert.strictEqual(findBlockedCommand(parseCommandArgs("GET mykey")), undefined)
+      assert.strictEqual(findBlockedCommand(argsOf("GET mykey")), undefined)
     })
 
     it("is case-insensitive", () => {
-      assert.ok(findBlockedCommand(parseCommandArgs("flushall")))
-      assert.ok(findBlockedCommand(parseCommandArgs("\"flushdb\"")))
+      assert.ok(findBlockedCommand(argsOf("flushall")))
+      assert.ok(findBlockedCommand(argsOf("\"flushdb\"")))
     })
   })
 
   describe("findConfirmCommand", () => {
     it("does not offer confirmation for blocked connection-state commands", () => {
       for (const command of ["SELECT 1", "AUTH user secret", "HELLO 3", "RESET", "QUIT"]) {
-        assert.ok(findBlockedCommand(parseCommandArgs(command)))
-        assert.strictEqual(findConfirmCommand(parseCommandArgs(command)), undefined)
+        assert.ok(findBlockedCommand(argsOf(command)))
+        assert.strictEqual(findConfirmCommand(argsOf(command)), undefined)
       }
     })
 
     it("preserves existing confirmation rules", () => {
       for (const command of ["KEYS *", "CONFIG RESETSTAT", "CONFIG REWRITE", "SLAVEOF host 6379", "REPLICAOF host 6379", "CLUSTER RESET"]) {
-        assert.ok(findConfirmCommand(parseCommandArgs(command)), command)
+        assert.ok(findConfirmCommand(argsOf(command)), command)
       }
     })
 
     it("requires confirmation for KEYS", () => {
-      assert.ok(findConfirmCommand(parseCommandArgs("KEYS *")))
+      assert.ok(findConfirmCommand(argsOf("KEYS *")))
     })
 
     it("requires confirmation for quoted KEYS (bypass fix)", () => {
-      assert.ok(findConfirmCommand(parseCommandArgs("\"KEYS\" *")))
+      assert.ok(findConfirmCommand(argsOf("\"KEYS\" *")))
     })
 
     it("requires confirmation for CLUSTER RESET", () => {
-      assert.ok(findConfirmCommand(parseCommandArgs("CLUSTER RESET")))
+      assert.ok(findConfirmCommand(argsOf("CLUSTER RESET")))
     })
 
     it("requires confirmation for quoted CLUSTER RESET", () => {
-      assert.ok(findConfirmCommand(parseCommandArgs("\"CLUSTER\" \"RESET\"")))
+      assert.ok(findConfirmCommand(argsOf("\"CLUSTER\" \"RESET\"")))
     })
 
     it("does not confirm normal commands", () => {
-      assert.strictEqual(findConfirmCommand(parseCommandArgs("GET mykey")), undefined)
+      assert.strictEqual(findConfirmCommand(argsOf("GET mykey")), undefined)
     })
   })
 
@@ -131,7 +131,7 @@ describe("command restrictions", () => {
     ]
     for (const [input, expected] of cases) {
       it(`parses ${JSON.stringify(input)}`, () => {
-        assert.deepStrictEqual(parseCommandArgs(input), expected)
+        assert.deepStrictEqual(parseCommandArgs(input), { ok: true, args: expected })
       })
     }
 
@@ -145,8 +145,7 @@ describe("command restrictions", () => {
     ]
     for (const input of invalid) {
       it(`rejects unbalanced quotes in ${JSON.stringify(input)} like valkey-cli`, () => {
-        assert.throws(() => parseCommandArgs(input), (err: unknown) =>
-          err instanceof InvalidCommandArgsError && err.message === "Invalid argument(s)")
+        assert.deepStrictEqual(parseCommandArgs(input), { ok: false, error: "Invalid argument(s)" })
       })
     }
 
@@ -159,16 +158,6 @@ describe("command restrictions", () => {
 
     it("encodes typed non-ASCII text as UTF-8", () => {
       assert.deepStrictEqual(Array.from(parseCommandArgBytes("é")[0]), [0xc3, 0xa9])
-    })
-  })
-
-  describe("safeParseCommandArgs", () => {
-    it("returns the arguments for valid input", () => {
-      assert.deepStrictEqual(safeParseCommandArgs("GET \"my key\""), { ok: true, args: ["GET", "my key"] })
-    })
-
-    it("returns an error instead of throwing for invalid input", () => {
-      assert.deepStrictEqual(safeParseCommandArgs("DEL user:o'neil"), { ok: false, error: "Invalid argument(s)" })
     })
   })
 })

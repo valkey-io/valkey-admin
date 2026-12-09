@@ -4,7 +4,7 @@ export type CommandRestriction = {
 }
 
 /** Thrown when a command string has unbalanced quotes. */
-export class InvalidCommandArgsError extends Error {
+class InvalidCommandArgsError extends Error {
   constructor() {
     // Same message valkey-cli prints for input that sdssplitargs rejects.
     super("Invalid argument(s)")
@@ -30,7 +30,7 @@ const DOUBLE_QUOTE_ESCAPES: Record<string, number> = { n: 0x0a, r: 0x0d, t: 0x09
  * - Quoted and unquoted text can be mixed in one argument: `a"b c"d'e'` → `ab cde` (valkey#2098).
  * - Double quotes support `\n \r \t \b \a`, `\xHH` and `\<any>` escapes.
  * - Single quotes only support `\'`; every other backslash is literal.
- * Throws InvalidCommandArgsError for unbalanced quotes.
+ * Throws for unbalanced quotes; use parseCommandArgs to get an error result instead.
  */
 export const parseCommandArgBytes = (command: string): Uint8Array[] => {
   // Iterate by code point so non-ASCII text is encoded whole; every special character is ASCII.
@@ -96,17 +96,13 @@ export const parseCommandArgBytes = (command: string): Uint8Array[] => {
 /**
  * Splits a command string into arguments exactly like valkey-cli (see parseCommandArgBytes).
  * Arguments are decoded as UTF-8; use parseCommandArgBytes when the exact bytes matter.
- * Throws InvalidCommandArgsError for input that valkey-cli rejects.
+ * Returns an error result, not a throw, for input that valkey-cli rejects.
  */
-export const parseCommandArgs = (command: string): string[] =>
-  parseCommandArgBytes(command).map((bytes) => decoder.decode(bytes))
-
-/** Like parseCommandArgs, but returns invalid input as an error result instead of throwing. */
-export const safeParseCommandArgs = (command: string):
+export const parseCommandArgs = (command: string):
   | { ok: true, args: string[] }
   | { ok: false, error: string } => {
   try {
-    return { ok: true, args: parseCommandArgs(command) }
+    return { ok: true, args: parseCommandArgBytes(command).map((bytes) => decoder.decode(bytes)) }
   } catch (err) {
     if (err instanceof InvalidCommandArgsError) return { ok: false, error: err.message }
     throw err

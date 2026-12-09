@@ -5,7 +5,7 @@ import { useParams } from "react-router"
 import { toast } from "sonner"
 import { truncateText } from "@common/src/truncate-text"
 import { formatExecutionTime } from "@common/src/time-utils"
-import { findBlockedCommand, findConfirmCommand, safeParseCommandArgs } from "@common/src/command-restrictions"
+import { findBlockedCommand, findConfirmCommand, parseCommandArgs } from "@common/src/command-restrictions"
 import type { JSONObject } from "@common/src/json-utils.ts"
 import { matchCommands, type MatchResult, type ValkeyCommand } from "@/components/send-command/valkey-command-matching"
 import { CommandAutocomplete } from "@/components/send-command/CommandAutocomplete"
@@ -78,7 +78,7 @@ export function SendCommand() {
 
   const onSubmit = (command?: string) => {
     const cmd = command || text
-    const parsed = safeParseCommandArgs(cmd)
+    const parsed = parseCommandArgs(cmd)
     if (!parsed.ok) {
       toast.error(`${parsed.error}: check for unbalanced quotes.`)
       return

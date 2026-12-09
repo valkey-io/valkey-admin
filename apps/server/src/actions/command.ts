@@ -1,4 +1,4 @@
-import { VALKEY, findBlockedCommand, safeParseCommandArgs } from "valkey-common"
+import { VALKEY, findBlockedCommand, parseCommandArgs } from "valkey-common"
 import { sendValkeyRunCommand } from "../send-command"
 import { type Deps, withDeps } from "./utils"
 
@@ -20,7 +20,7 @@ export const sendRequested = withDeps<Deps, void>(
         }),
       )
 
-    const parsed = safeParseCommandArgs(payload.command)
+    const parsed = parseCommandArgs(payload.command)
     if (!parsed.ok) {
       reject(parsed.error)
       return

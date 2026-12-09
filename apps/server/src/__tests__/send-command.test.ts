@@ -215,45 +215,45 @@ describe("sendValkeyRunCommand", () => {
 
 describe("parseCommandArgs", () => {
   it("should split simple commands on whitespace", () => {
-    assert.deepStrictEqual(parseCommandArgs("GET mykey"), ["GET", "mykey"])
-    assert.deepStrictEqual(parseCommandArgs("SET key value"), ["SET", "key", "value"])
+    assert.deepStrictEqual(parseCommandArgs("GET mykey"), { ok: true, args: ["GET", "mykey"] })
+    assert.deepStrictEqual(parseCommandArgs("SET key value"), { ok: true, args: ["SET", "key", "value"] })
   })
 
   it("should handle double-quoted arguments", () => {
     assert.deepStrictEqual(
       parseCommandArgs("TYPE \"seatmap:RIPC-UJGD-KLZC-ULGG:General:IZ\""),
-      ["TYPE", "seatmap:RIPC-UJGD-KLZC-ULGG:General:IZ"],
+      { ok: true, args: ["TYPE", "seatmap:RIPC-UJGD-KLZC-ULGG:General:IZ"] },
     )
   })
 
   it("should handle keys with spaces inside quotes", () => {
-    assert.deepStrictEqual(parseCommandArgs("GET \"my key\""), ["GET", "my key"])
+    assert.deepStrictEqual(parseCommandArgs("GET \"my key\""), { ok: true, args: ["GET", "my key"] })
   })
 
   it("should handle single-quoted arguments", () => {
-    assert.deepStrictEqual(parseCommandArgs("SET 'my key' 'my value'"), ["SET", "my key", "my value"])
+    assert.deepStrictEqual(parseCommandArgs("SET 'my key' 'my value'"), { ok: true, args: ["SET", "my key", "my value"] })
   })
 
   it("should handle escaped quotes within quoted strings", () => {
     assert.deepStrictEqual(
       parseCommandArgs("SET key \"hello\\\"world\""),
-      ["SET", "key", "hello\"world"],
+      { ok: true, args: ["SET", "key", "hello\"world"] },
     )
   })
 
   it("should handle extra whitespace", () => {
-    assert.deepStrictEqual(parseCommandArgs("  GET   mykey  "), ["GET", "mykey"])
+    assert.deepStrictEqual(parseCommandArgs("  GET   mykey  "), { ok: true, args: ["GET", "mykey"] })
   })
 
   it("should return empty array for empty string", () => {
-    assert.deepStrictEqual(parseCommandArgs(""), [])
-    assert.deepStrictEqual(parseCommandArgs("   "), [])
+    assert.deepStrictEqual(parseCommandArgs(""), { ok: true, args: [] })
+    assert.deepStrictEqual(parseCommandArgs("   "), { ok: true, args: [] })
   })
 
   it("should handle commands with multiple arguments", () => {
     assert.deepStrictEqual(
       parseCommandArgs("MSET key1 val1 key2 val2"),
-      ["MSET", "key1", "val1", "key2", "val2"],
+      { ok: true, args: ["MSET", "key1", "val1", "key2", "val2"] },
     )
   })
 })
