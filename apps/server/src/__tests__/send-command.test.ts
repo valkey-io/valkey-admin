@@ -3,7 +3,7 @@ import { describe, it, mock, beforeEach } from "node:test"
 import assert from "node:assert"
 import { ConnectionError, TimeoutError, ClosingError } from "@valkey/valkey-glide"
 import { VALKEY } from "valkey-common"
-import { sendValkeyRunCommand, parseCommandArgs } from "../send-command"
+import { sendValkeyRunCommand, parseCommandArgs, toCommandArgs } from "../send-command"
 
 describe("sendValkeyRunCommand", () => {
   let mockWs: any
@@ -215,45 +215,62 @@ describe("sendValkeyRunCommand", () => {
 
 describe("parseCommandArgs", () => {
   it("should split simple commands on whitespace", () => {
-    assert.deepStrictEqual(parseCommandArgs("GET mykey"), ["GET", "mykey"])
-    assert.deepStrictEqual(parseCommandArgs("SET key value"), ["SET", "key", "value"])
+    assert.deepStrictEqual(parseCommandArgs("GET mykey"), { ok: true, args: ["GET", "mykey"] })
+    assert.deepStrictEqual(parseCommandArgs("SET key value"), { ok: true, args: ["SET", "key", "value"] })
   })
 
   it("should handle double-quoted arguments", () => {
     assert.deepStrictEqual(
       parseCommandArgs("TYPE \"seatmap:RIPC-UJGD-KLZC-ULGG:General:IZ\""),
-      ["TYPE", "seatmap:RIPC-UJGD-KLZC-ULGG:General:IZ"],
+      { ok: true, args: ["TYPE", "seatmap:RIPC-UJGD-KLZC-ULGG:General:IZ"] },
     )
   })
 
   it("should handle keys with spaces inside quotes", () => {
-    assert.deepStrictEqual(parseCommandArgs("GET \"my key\""), ["GET", "my key"])
+    assert.deepStrictEqual(parseCommandArgs("GET \"my key\""), { ok: true, args: ["GET", "my key"] })
   })
 
   it("should handle single-quoted arguments", () => {
-    assert.deepStrictEqual(parseCommandArgs("SET 'my key' 'my value'"), ["SET", "my key", "my value"])
+    assert.deepStrictEqual(parseCommandArgs("SET 'my key' 'my value'"), { ok: true, args: ["SET", "my key", "my value"] })
   })
 
   it("should handle escaped quotes within quoted strings", () => {
     assert.deepStrictEqual(
       parseCommandArgs("SET key \"hello\\\"world\""),
-      ["SET", "key", "hello\"world"],
+      { ok: true, args: ["SET", "key", "hello\"world"] },
     )
   })
 
   it("should handle extra whitespace", () => {
-    assert.deepStrictEqual(parseCommandArgs("  GET   mykey  "), ["GET", "mykey"])
+    assert.deepStrictEqual(parseCommandArgs("  GET   mykey  "), { ok: true, args: ["GET", "mykey"] })
   })
 
   it("should return empty array for empty string", () => {
-    assert.deepStrictEqual(parseCommandArgs(""), [])
-    assert.deepStrictEqual(parseCommandArgs("   "), [])
+    assert.deepStrictEqual(parseCommandArgs(""), { ok: true, args: [] })
+    assert.deepStrictEqual(parseCommandArgs("   "), { ok: true, args: [] })
   })
 
   it("should handle commands with multiple arguments", () => {
     assert.deepStrictEqual(
       parseCommandArgs("MSET key1 val1 key2 val2"),
-      ["MSET", "key1", "val1", "key2", "val2"],
+      { ok: true, args: ["MSET", "key1", "val1", "key2", "val2"] },
     )
+  })
+})
+
+describe("toCommandArgs", () => {
+  it("sends valid UTF-8 arguments as strings", () => {
+    assert.deepStrictEqual(toCommandArgs("SET k \"a\\nb café\""), ["SET", "k", "a\nb café"])
+  })
+
+  it("sends arguments with raw bytes as Buffers", () => {
+    const args = toCommandArgs("SET k \"\\xff\\x00\"")
+    assert.deepStrictEqual(args.slice(0, 2), ["SET", "k"])
+    assert.ok(Buffer.isBuffer(args[2]))
+    assert.deepStrictEqual(Array.from(args[2] as Buffer), [0xff, 0x00])
+  })
+
+  it("keeps a leading UTF-8 BOM", () => {
+    assert.deepStrictEqual(toCommandArgs("SET k \"\\xef\\xbb\\xbfx\"")[2], "\ufeffx")
   })
 })

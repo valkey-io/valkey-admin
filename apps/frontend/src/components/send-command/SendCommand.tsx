@@ -78,15 +78,19 @@ export function SendCommand() {
 
   const onSubmit = (command?: string) => {
     const cmd = command || text
-    const parsedArgs = parseCommandArgs(cmd)
+    const parsed = parseCommandArgs(cmd)
+    if (!parsed.ok) {
+      toast.error(`${parsed.error}: check for unbalanced quotes.`)
+      return
+    }
 
-    const blocked = findBlockedCommand(parsedArgs)
+    const blocked = findBlockedCommand(parsed.args)
     if (blocked) {
       toast.error(`Command blocked: ${blocked.reason}`)
       return
     }
 
-    const confirm = findConfirmCommand(parsedArgs)
+    const confirm = findConfirmCommand(parsed.args)
     if (confirm) {
       setPendingConfirm({ command: cmd, reason: confirm.reason })
       return

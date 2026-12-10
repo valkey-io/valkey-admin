@@ -26,6 +26,20 @@ LPUSH mylist "item1" "item2"
 
 Press `Enter` to execute. Results are displayed below the command input.
 
+Use quotes for arguments that contain spaces, quotes, or special characters:
+
+```
+SET "my key" "Hello World"
+DEL "user:o'neil"
+SET k 'it\'s'
+SET k "line1\nline2"
+SET p 'C:\tmp'
+```
+
+Inside double quotes, `\n`, `\t` and `\xHH` are escapes, so `"line1\nline2"` is stored as two lines. Inside single quotes, backslashes are kept as typed, so `SET p` stores `C:\tmp`.
+
+If the quotes are unbalanced, as in `DEL user:o'neil`, the command is rejected with `Invalid argument(s)` and nothing runs.
+
 ### Command Autocomplete
 
 As you type, Valkey Admin suggests matching commands from a built-in list of 396 Valkey commands. Select a suggestion to auto-complete the command name, then continue typing your arguments.
