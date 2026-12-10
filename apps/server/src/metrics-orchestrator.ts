@@ -36,6 +36,7 @@ import {
   registerGcpTokenRefresh
 } from "valkey-common"
 import { discoverCluster, belongsToCluster } from "./connection"
+import { retryBootDiscovery } from "./boot-discovery-retry"
 import { ConnectionDetails } from "./actions/connection"
 import { createOrchestratorValkeyClient } from "./valkey-client"
 import {
@@ -770,7 +771,7 @@ export async function startPreconfiguredStandaloneMetricsServer() {
   await startMetricsServer(initialConnectionDetails, nodeId)
 }
 
-export async function startPreconfiguredMetricsServers() {
+async function discoverPreconfiguredMetricsServers() {
   const client = await getInitialClient()
   if (await belongsToCluster(client)) {
     if (isWebMode) {
@@ -784,6 +785,14 @@ export async function startPreconfiguredMetricsServers() {
     }
   } else if (!isKubernetes) {
     await startPreconfiguredStandaloneMetricsServer()
+  }
+}
+
+export async function startPreconfiguredMetricsServers() {
+  if (isKubernetes) {
+    await retryBootDiscovery(discoverPreconfiguredMetricsServers)
+  } else {
+    await discoverPreconfiguredMetricsServers()
   }
 }
 
