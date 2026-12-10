@@ -1,5 +1,8 @@
-import { createAction, createSlice, current } from "@reduxjs/toolkit"
+import { createAction, createSlice, current, type PayloadAction } from "@reduxjs/toolkit"
 import * as R from "ramda"
+import type { ClusterDataPayload, MemoryBasis, NodeUtilization } from "@common/src/cluster-topology.ts"
+
+export type { MemoryBasis, NodeUtilization }
 
 export interface ReplicaNode {
   id: string;
@@ -46,19 +49,6 @@ export interface ParsedNodeInfo {
   connected_clients: string | null;
   keyspace_hits: string | null;
   keyspace_misses: string | null;
-}
-
-export type MemoryBasis = "maxmemory" | "total_system_memory" | "none"
-
-export interface NodeUtilization {
-  nodeId: string;
-  memory_utilization_percent: number | null;
-  memory_basis: MemoryBasis;
-  used_memory: number | null;
-  memory_limit_bytes: number | null;
-  cpu_utilization_percent: number | null;
-  cpu_sample_interval_seconds: number | null;
-  warnings: string[];
 }
 
 interface ClusterState {
@@ -108,7 +98,7 @@ const clusterSlice = createSlice({
     removeCluster: (state, action) => {
       delete state.clusters[action.payload.clusterId]
     },
-    setClusterData: (state, action) => {
+    setClusterData: (state, action: PayloadAction<ClusterDataPayload>) => {
       const { clusterId, info, utilization, clusterNodes, topologyError } = action.payload
 
       if (!state.clusters[clusterId]) return
@@ -116,7 +106,7 @@ const clusterSlice = createSlice({
       state.clusters[clusterId].topologyError = topologyError
 
       if (clusterNodes && !R.equals(current(state.clusters[clusterId].clusterNodes), clusterNodes)) {
-        state.clusters[clusterId].clusterNodes = clusterNodes
+        state.clusters[clusterId].clusterNodes = clusterNodes as Record<string, PrimaryNode>
       }
 
       const parseNodeInfo = R.applySpec({

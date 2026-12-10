@@ -15,6 +15,7 @@ import {
   loadConfig
 } from "./config"
 import { registerBigKeys } from "./tools/big-keys"
+import { registerClusterTopology } from "./tools/cluster-topology"
 import { registerCommandLogs } from "./tools/command-logs"
 import { registerHotKeys } from "./tools/hot-keys"
 import { registerServerInfo } from "./tools/server-info"
@@ -35,6 +36,7 @@ const main = () => {
     registerBigKeys(server, admin)
     registerHotKeys(server, admin)
     registerCommandLogs(server, admin)
+    registerClusterTopology(server, admin)
     return server
   }, { onerror })
   const handle = toNodeHandler(mcp, { onerror })
