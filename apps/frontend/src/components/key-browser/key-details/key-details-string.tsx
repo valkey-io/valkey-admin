@@ -2,6 +2,7 @@ import { useState } from "react"
 import { EditActionButtons } from "../../ui/edit-action-buttons"
 import { Textarea } from "../../ui/textarea"
 import { Typography } from "../../ui/typography"
+import { restoreLineEndings } from "./line-endings"
 import { useAppDispatch } from "@/hooks/hooks"
 import { updateKeyRequested } from "@/state/valkey-features/keys/keyBrowserSlice"
 import { cn } from "@/lib/utils"
@@ -44,7 +45,7 @@ export default function KeyDetailsString(
       connectionId: connectionId,
       key: selectedKey,
       keyType: "string",
-      value: editedValue,
+      value: restoreLineEndings(selectedKeyInfo.elements, editedValue),
     }))
     setIsEditable(false)
     setEditedValue("")
