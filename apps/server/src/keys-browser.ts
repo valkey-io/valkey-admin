@@ -1026,28 +1026,16 @@ async function updateSetKey(
   deletedSetItems?: string[],
   newSetItems?: string[],
 ) {
+  // Remove all deleted and replaced members first, then add all edited and new members.
+  const toAdd = new Set([...updates.map(({ newValue }) => newValue), ...(newSetItems ?? [])])
+  const toRemove = [...(deletedSetItems ?? []), ...updates.map(({ oldValue }) => oldValue)]
+    .filter((value) => !toAdd.has(value))
+
   if (client instanceof GlideClient) {
     const batch = new Batch(true)
 
-    // first delete items if any
-    if (deletedSetItems && deletedSetItems.length > 0) {
-      deletedSetItems.forEach((value) => {
-        batch.customCommand(["SREM", key, value])
-      })
-    }
-
-    // then update items
-    if (updates && updates.length > 0) {
-      for (const { oldValue, newValue } of updates) {
-        batch.customCommand(["SREM", key, oldValue])
-        batch.customCommand(["SADD", key, newValue])
-      }
-    }
-
-    // then add new items
-    if (newSetItems && newSetItems.length > 0) {
-      batch.customCommand(["SADD", key, ...newSetItems])
-    }
+    if (toRemove.length > 0) batch.customCommand(["SREM", key, ...toRemove])
+    if (toAdd.size > 0) batch.customCommand(["SADD", key, ...toAdd])
 
     if (ttl && ttl > 0) {
       batch.customCommand(["EXPIRE", key, ttl.toString()])
@@ -1058,23 +1046,8 @@ async function updateSetKey(
   else if (client instanceof GlideClusterClient) {
     const batch = new ClusterBatch(true)
 
-    if (deletedSetItems && deletedSetItems.length > 0) {
-      deletedSetItems.forEach((value) => {
-        batch.customCommand(["SREM", key, value])
-      })
-    }
-
-    if (updates && updates.length > 0) {
-      for (const { oldValue, newValue } of updates) {
-        batch.customCommand(["SREM", key, oldValue])
-        batch.customCommand(["SADD", key, newValue])
-      }
-    }
-
-    // then add new items
-    if (newSetItems && newSetItems.length > 0) {
-      batch.customCommand(["SADD", key, ...newSetItems])
-    }
+    if (toRemove.length > 0) batch.customCommand(["SREM", key, ...toRemove])
+    if (toAdd.size > 0) batch.customCommand(["SADD", key, ...toAdd])
 
     if (ttl && ttl > 0) {
       batch.customCommand(["EXPIRE", key, ttl.toString()])

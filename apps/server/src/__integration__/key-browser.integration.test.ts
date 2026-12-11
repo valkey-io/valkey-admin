@@ -1,4 +1,4 @@
-import { after, describe, it } from "node:test"
+import { after, before, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { buildConnectionId, VALKEY } from "valkey-common"
@@ -71,5 +71,62 @@ describe("integration / key browser", async () => {
     const delMsg = await ws.waitFor(VALKEY.KEYS.deleteKeyFulfilled, 10000)
     assert.equal(delMsg.payload?.key, testKey)
     assert.equal(delMsg.payload?.deleted, true, "deleted should be true for an existing key")
+  })
+})
+
+describe("integration / key browser / set edits", async () => {
+  const ws = await WsClient.connect(WS_URL)
+  const connectionDetails = defaultConnectionDetails()
+  const connectionId = buildConnectionId(connectionDetails.host, connectionDetails.port, 0)
+  const createdKeys: string[] = []
+
+  before(async () => {
+    ws.send({ type: VALKEY.CONNECTION.connectPending, payload: { connectionId, connectionDetails } })
+    await ws.waitFor(VALKEY.CONNECTION.clusterConnectFulfilled, 30000)
+  })
+
+  after(async () => {
+    for (const key of createdKeys) {
+      ws.send({ type: VALKEY.KEYS.deleteKeyRequested, payload: { connectionId, key } })
+    }
+    await ws.close()
+  })
+
+  const createSet = async (members: string[]) => {
+    const key = `it:${randomUUID()}:set`
+    createdKeys.push(key)
+    ws.send({ type: VALKEY.KEYS.addKeyRequested, payload: { connectionId, key, keyType: "set", values: members } })
+    await ws.waitFor(VALKEY.KEYS.addKeyFulfilled, 10000)
+    return key
+  }
+
+  // Saves the edit and returns the members the server reads back from Valkey afterwards.
+  const saveSetEdit = async (key: string, setUpdates: { oldValue: string; newValue: string }[]) => {
+    ws.send({ type: VALKEY.KEYS.updateKeyRequested, payload: { connectionId, key, keyType: "set", setUpdates } })
+    const msg = await ws.waitFor(VALKEY.KEYS.updateKeyFulfilled, 10000)
+    return [...(msg.payload?.key?.elements ?? [])].sort()
+  }
+
+  it("keeps both members when two members are swapped", async () => {
+    const key = await createSet(["a", "b"])
+
+    const members = await saveSetEdit(key, [
+      { oldValue: "a", newValue: "b" },
+      { oldValue: "b", newValue: "a" },
+    ])
+
+    assert.deepEqual(members, ["a", "b"])
+  })
+
+  it("keeps every edited member when edits chain into each other", async () => {
+    const key = await createSet(["1", "2", "3"])
+
+    const members = await saveSetEdit(key, [
+      { oldValue: "1", newValue: "2" },
+      { oldValue: "2", newValue: "3" },
+      { oldValue: "3", newValue: "4" },
+    ])
+
+    assert.deepEqual(members, ["2", "3", "4"])
   })
 })

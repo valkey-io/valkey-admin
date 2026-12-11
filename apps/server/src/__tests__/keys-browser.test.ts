@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { describe, it, mock, beforeEach } from "node:test"
+import { describe, it, mock, beforeEach, afterEach } from "node:test"
 import assert from "node:assert"
-import { ConnectionError } from "@valkey/valkey-glide"
+import { Batch, ConnectionError, GlideClient } from "@valkey/valkey-glide"
 import { VALKEY } from "valkey-common"
 import { getKeyInfo, deleteKey, addKey, getKeyInfoSingle, updateKey, getKeyElements } from "../keys-browser"
 
@@ -21,6 +21,38 @@ function createMockClient(responses: Record<string, any>) {
       return responses[key] ?? null
     }),
   }
+}
+
+// A GlideClient that passes `instanceof GlideClient` and hands each batched command to `apply`.
+// Call mock.restoreAll() in afterEach.
+function createBatchingClient(
+  apply: (command: string[]) => void,
+  read: (command: string[]) => unknown,
+): GlideClient {
+  let queued: string[][] = []
+  mock.method(Batch.prototype, "customCommand", function (this: Batch, command: string[]) {
+    queued.push(command)
+    return this
+  })
+
+  return Object.assign(Object.create(GlideClient.prototype), {
+    exec: mock.fn(async () => {
+      const commands = queued
+      queued = []
+      // Like MULTI/EXEC: run every command, then throw the first error.
+      const errors: unknown[] = []
+      for (const command of commands) {
+        try {
+          apply(command)
+        } catch (err) {
+          errors.push(err)
+        }
+      }
+      if (errors.length > 0) throw errors[0]
+      return []
+    }),
+    customCommand: mock.fn(async (command: string[]) => read(command)),
+  }) as GlideClient
 }
 
 function getMessageOfType(messages: string[], type: string) {
@@ -1118,5 +1150,91 @@ describe("getKeyElements", () => {
     assert.strictEqual(message.payload.key, "mylist")
     assert.match(message.payload.error, /WRONGTYPE/)
     assert.strictEqual(getMessageOfType(messages, VALKEY.KEYS.getKeyElementsFulfilled), undefined)
+  })
+})
+
+describe("updateKey set edits", () => {
+  let mockWs: any
+  let messages: string[]
+
+  beforeEach(() => {
+    ({ mockWs, messages } = createMockWs())
+  })
+
+  afterEach(() => {
+    mock.restoreAll()
+  })
+
+  // A GlideClient backed by an in-memory set.
+  function createSetClient(initial: string[]) {
+    const members = new Set(initial)
+
+    const client = createBatchingClient(
+      ([command, , ...values]) => {
+        if (command === "SREM") values.forEach((value) => members.delete(value))
+        if (command === "SADD") values.forEach((value) => members.add(value))
+      },
+      ([command]) => {
+        if (command === "TYPE") return "set"
+        if (command === "TTL") return -1
+        if (command === "SCARD") return members.size
+        if (command === "SSCAN") return ["0", [...members]]
+        return null
+      },
+    )
+
+    return { client, members }
+  }
+
+  const saveSet = (client: GlideClient, payload: Record<string, unknown>) =>
+    updateKey(client, mockWs, { connectionId: "conn-1", key: "s", keyType: "set", ...payload })
+
+  it("keeps both members when two members are swapped", async () => {
+    const { client, members } = createSetClient(["a", "b"])
+
+    await saveSet(client, {
+      setUpdates: [{ oldValue: "a", newValue: "b" }, { oldValue: "b", newValue: "a" }],
+    })
+
+    assert.deepStrictEqual([...members].sort(), ["a", "b"])
+    assert.ok(getMessageOfType(messages, VALKEY.KEYS.updateKeyFulfilled))
+  })
+
+  it("keeps every edited member when edits chain into each other", async () => {
+    const { client, members } = createSetClient(["1", "2", "3"])
+
+    await saveSet(client, {
+      setUpdates: [
+        { oldValue: "1", newValue: "2" },
+        { oldValue: "2", newValue: "3" },
+        { oldValue: "3", newValue: "4" },
+      ],
+    })
+
+    assert.deepStrictEqual([...members].sort(), ["2", "3", "4"])
+  })
+
+  it("keeps a member that one row deletes and another row's edit or new item adds", async () => {
+    const { client, members } = createSetClient(["a", "b", "c"])
+
+    await saveSet(client, {
+      setUpdates: [{ oldValue: "b", newValue: "a" }],
+      deletedSetItems: ["a", "c"],
+      newSetItems: ["c", "d"],
+    })
+
+    assert.deepStrictEqual([...members].sort(), ["a", "c", "d"])
+  })
+
+  it("applies deletes, edits and new items that do not overlap", async () => {
+    const { client, members } = createSetClient(["a", "b", "c"])
+
+    await saveSet(client, {
+      setUpdates: [{ oldValue: "a", newValue: "x" }],
+      deletedSetItems: ["b"],
+      newSetItems: ["y"],
+    })
+
+    assert.deepStrictEqual([...members].sort(), ["c", "x", "y"])
   })
 })
