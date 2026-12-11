@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto"
 import { WebSocket } from "ws"
 import {
   GlideClient,
@@ -15,6 +14,7 @@ import {
 import pLimit from "p-limit"
 import { VALKEY, VALKEY_CLIENT } from "valkey-common"
 import { formatBytes } from "valkey-common"
+import { buildListUpdateCommands } from "./list-update-commands.js"
 import { buildScanCommandArgs } from "./valkey-client-commands"
 import { ELEMENT_COUNT_COMMANDS, fetchKeyMetadataBatch, type BasicKeyMetadata } from "./key-metadata"
 
@@ -1133,29 +1133,9 @@ async function updateListKey(
     }
   }
 
+  const commands = buildListUpdateCommands(key, updates, ttl, deletedListItems, newListItems)
   const batch = client instanceof GlideClusterClient ? new ClusterBatch(true) : new Batch(true)
-
-  // LSET never shifts elements, so updates and placeholders both use the indexes the client saw.
-  updates?.forEach(({ index, value }) =>
-    batch.customCommand(["LSET", key, index.toString(), value]),
-  )
-
-  if (deletedListItems && deletedListItems.length > 0) {
-    const placeholder = `__valkey-admin-deleted-${randomUUID()}__`
-    deletedListItems.forEach(({ index }) =>
-      batch.customCommand(["LSET", key, index.toString(), placeholder]),
-    )
-    batch.customCommand(["LREM", key, "0", placeholder])
-  }
-
-  // then add new items to the end of the list
-  if (newListItems && newListItems.length > 0) {
-    batch.customCommand(["RPUSH", key, ...newListItems])
-  }
-
-  if (ttl && ttl > 0) {
-    batch.customCommand(["EXPIRE", key, ttl.toString()])
-  }
+  commands.forEach((cmd) => batch.customCommand(cmd))
 
   if (client instanceof GlideClusterClient) {
     await client.exec(batch as ClusterBatch, true)
