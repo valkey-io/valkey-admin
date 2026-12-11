@@ -93,6 +93,13 @@ How long (in milliseconds) the server waits between cluster topology refresh cyc
 - **Default:** `30000`
 - **Read in:** `apps/server/src/index.ts`
 
+### `VALKEY_ADMIN_COLLECTORS_FILE`
+
+Path of the [collector file](/configuration/collectors/). The desktop app sets it to `<userData>/collectors.yml` when it is not set. The file has no effect in this version.
+
+- **Default:** unset (no collector file)
+- **Read in:** `apps/server/src/collector-file.ts`
+
 ### `ORCHESTRATOR_AUTH_WINDOW_MS`
 
 How far (in milliseconds) a signed timestamp may sit from the receiver's time before its credential is refused. The server applies it to `register` and `ping`, and each collector applies it to the requests from the server. Widen this only if collectors and the server run on hosts whose clocks cannot be kept closely in sync.

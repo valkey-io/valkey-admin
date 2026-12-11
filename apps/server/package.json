@@ -22,7 +22,9 @@
     "p-limit": "^6.1.0",
     "ramda": "^0.31.3",
     "valkey-common": "*",
-    "ws": "^8.18.3"
+    "ws": "^8.18.3",
+    "yaml": "^2.8.1",
+    "zod": "^4.3.5"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",
