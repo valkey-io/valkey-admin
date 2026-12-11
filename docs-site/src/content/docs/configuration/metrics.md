@@ -205,6 +205,8 @@ TCP port the metrics HTTP server listens on. Setting `PORT=0` lets the OS assign
 
 Directory where NDJSON metric files are written and rotated. The server passes `<base>/<owner>/<nodeId>` here when spawning children, so each child gets its own slice of disk and each Valkey identity keeps its own history. See [`DATA_DIR` on the server](/configuration/server/#data_dir).
 
+The files can hold key names and command arguments, values included (MONITOR). The collector creates this directory with mode `0700` and each data file with mode `0600`, whatever the umask. It also sets these modes on a directory or a file that exists from an older version.
+
 - **Default:** `cfg.server.data_dir` from `config.yml` (`/app/data`)
 - **Overrides:** `cfg.server.data_dir`
 

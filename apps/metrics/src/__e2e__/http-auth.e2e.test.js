@@ -91,7 +91,7 @@ describe.skipIf(!bed)("collector HTTP authentication on a real collector", () =>
       env: {
         ...env,
         PORT: "0",
-        DATA_DIR: dataDir,
+        DATA_DIR: path.join(dataDir, "node"),
         VALKEY_HOST: "127.0.0.1",
         VALKEY_PORT: String(bed.standalonePort),
         VALKEY_USERNAME: "va_collector",
@@ -128,6 +128,10 @@ describe.skipIf(!bed)("collector HTTP authentication on a real collector", () =>
       expect(lsof).toContain(`127.0.0.1:${base.port}`)
       expect(lsof).not.toMatch(new RegExp(`\\*:${base.port}`))
     }
+  })
+
+  it("creates its data directory with mode 0700", () => {
+    expect(fs.statSync(path.join(dataDir, "node")).mode & 0o777).toBe(0o700)
   })
 
   it("answers GET /health with no credential", async () => {

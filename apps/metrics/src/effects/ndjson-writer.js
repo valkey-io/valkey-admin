@@ -3,6 +3,20 @@ import path from "node:path"
 import * as R from "ramda"
 import { dayStr, fileCreatedAt, parseSeq } from "../utils/helpers.js"
 
+/** Metrics data can hold key names and command arguments. Only the collector's user can read it. */
+export const DATA_DIR_MODE = 0o700
+export const DATA_FILE_MODE = 0o600
+
+/**
+ * Create `dir` and its missing parents with mode 0700. `mkdir` applies the
+ * umask, and an existing directory keeps its mode, so `chmod` sets the mode
+ * of `dir` in both cases.
+ */
+export const ensurePrivateDir = async (dir) => {
+  await fs.promises.mkdir(dir, { recursive: true, mode: DATA_DIR_MODE })
+  await fs.promises.chmod(dir, DATA_DIR_MODE)
+}
+
 const discoverMaxSeq = async (dataDir, filePrefix, day) => {
   const fileNames = await fs.promises.readdir(dataDir).catch(() => [])
   let maxSeq = 0
@@ -34,6 +48,10 @@ const listPrefixFiles = async (dataDir, filePrefix) => {
 export const makeNdjsonWriter = ({ dataDir, filePrefix, maxFiles, maxFileSize }) => {
   let prevDay
   let seq
+  let dirReady = false
+  // Files that this writer already restricted. A file from an older version
+  // can have mode 0644, and `appendFile` keeps the mode of an existing file.
+  const privateFiles = new Set()
 
   const resolvedDir = path.resolve(dataDir)
 
@@ -91,7 +109,11 @@ export const makeNdjsonWriter = ({ dataDir, filePrefix, maxFiles, maxFileSize })
     if (R.isEmpty(rows)) return
 
     const ts = Number.isFinite(rows[0]?.ts) ? rows[0].ts : Date.now()
-    await fs.promises.mkdir(dataDir, { recursive: true })
+    if (dirReady) await fs.promises.mkdir(dataDir, { recursive: true, mode: DATA_DIR_MODE })
+    else {
+      await ensurePrivateDir(dataDir)
+      dirReady = true
+    }
 
     const { file, size } = await fileWithSizeFor(ts)
     const budget = maxFileSize - size
@@ -105,7 +127,11 @@ export const makeNdjsonWriter = ({ dataDir, filePrefix, maxFiles, maxFileSize })
       chunkSize += line.length
     }
 
-    await fs.promises.appendFile(file, chunk.join(""), "utf8")
+    await fs.promises.appendFile(file, chunk.join(""), { encoding: "utf8", mode: DATA_FILE_MODE })
+    if (!privateFiles.has(file)) {
+      await fs.promises.chmod(file, DATA_FILE_MODE)
+      privateFiles.add(file)
+    }
 
     const overflow = rows.slice(chunk.length)
     if (overflow.length > 0) {

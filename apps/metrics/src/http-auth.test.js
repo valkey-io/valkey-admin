@@ -82,7 +82,7 @@ beforeAll(async () => {
 afterAll(() => new Promise((resolve) => server.close(resolve)))
 
 describe("collector request authentication", () => {
-  it("answers GET /health with no credential and any Host (D11)", async () => {
+  it("answers GET /health with no credential and any Host", async () => {
     expect((await send({ path: "/health" })).status).toBe(200)
     expect((await send({ path: "/health", host: "10.0.0.5:3000" })).status).toBe(200)
   })

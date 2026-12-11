@@ -613,8 +613,9 @@ describe("registration with several owners on one node", () => {
   })
 
   it("refreshes only the signing collector on ping", () => {
+    const timestamp = Date.now()
     const { res, captured } = makeRes()
-    __test__.handlePing(makeReq({ nodeId: NODE_ID, timestamp: Date.now() }, signPing({}, ALICE_KEY)), res)
+    __test__.handlePing(makeReq({ nodeId: NODE_ID, timestamp }, signPing({ timestamp }, ALICE_KEY)), res)
     assert.strictEqual(captured.statusCode, 200)
     assert.ok((alice.metricsServerMap.get(NODE_ID)?.lastSeen ?? 0) > SEEDED_LAST_SEEN)
     assert.strictEqual(bob.metricsServerMap.get(NODE_ID)?.lastSeen, SEEDED_LAST_SEEN)

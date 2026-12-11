@@ -1,9 +1,9 @@
-import fs from "node:fs"
 import express from "express"
 import { ORCHESTRATOR_AUTH_KEY_ENV, ORCHESTRATOR_AUTH_WINDOW_ENV, buildUrl, resolveOrchestratorAuthWindowMs } from "valkey-common"
 import { registerGcpTokenRefresh, unregisterGcpTokenRefresh } from "valkey-common"
 import { getConfig } from "./config.js"
 import * as Streamer from "./effects/ndjson-streamer.js"
+import { ensurePrivateDir } from "./effects/ndjson-writer.js"
 import { toDisplayKey } from "./utils/valkey-bytes.js"
 import { setupCollectors, stopCollectors } from "./init-collectors.js"
 import { getCommandLogs } from "./handlers/commandlog-handler.js"
@@ -26,8 +26,7 @@ import { installRequestAuth } from "./http-auth.js"
 
 async function main() {
   const cfg = getConfig()
-  const ensureDir = (dir) => { if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true }) }
-  ensureDir(cfg.server.data_dir)
+  await ensurePrivateDir(cfg.server.data_dir)
   if (process.env.DEBUG_METRICS === "1") {
     console.log("Metrics config loaded:", JSON.stringify({
       data_dir: cfg.server.data_dir,

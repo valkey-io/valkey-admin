@@ -81,7 +81,8 @@ describe("K8s shared-key registration", () => {
       assert.strictEqual(metricsServerMap.has(NODE_ID), false, "precondition: no orchestrator-spawned entry")
 
       const { res, captured } = makeRes()
-      __test__.handleRegister(makeReq({ nodeId: NODE_ID, metricsServerUri: URI, timestamp: Date.now() }, signRegister()), res)
+      const timestamp = Date.now()
+      __test__.handleRegister(makeReq({ nodeId: NODE_ID, metricsServerUri: URI, timestamp }, signRegister({ timestamp })), res)
 
       assert.strictEqual(captured.statusCode, 200, "a known cluster node should be allowed to register")
       assert.strictEqual(metricsServerMap.get(NODE_ID)?.metricsURI, URI, "the sidecar's entry should be created on first register")
@@ -92,7 +93,8 @@ describe("K8s shared-key registration", () => {
       seedTopology("some-other-node-6379")
 
       const { res, captured } = makeRes()
-      __test__.handleRegister(makeReq({ nodeId: NODE_ID, metricsServerUri: URI, timestamp: Date.now() }, signRegister()), res)
+      const timestamp = Date.now()
+      __test__.handleRegister(makeReq({ nodeId: NODE_ID, metricsServerUri: URI, timestamp }, signRegister({ timestamp })), res)
 
       assert.strictEqual(captured.statusCode, 401, "an unknown node must be rejected even with a valid signature")
       assert.strictEqual(metricsServerMap.has(NODE_ID), false)
