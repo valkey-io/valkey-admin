@@ -950,6 +950,44 @@ async function updateHashKey(
   }
 }
 
+export function buildListUpdateCommands(
+  key: string,
+  updates: { index: number; value: string }[],
+  ttl?: number,
+  deletedListItems?: { index: number; value: string }[],
+  newListItems?: string[],
+): string[][] {
+  const commands: string[][] = []
+
+  // Run updates first while original indexes are still valid.
+  if (updates && updates.length > 0) {
+    updates.forEach(({ index, value }) => {
+      commands.push(["LSET", key, index.toString(), value])
+    })
+  }
+
+  // Delete by exact index (sorted descending) using a unique sentinel so duplicates are handled safely.
+  if (deletedListItems && deletedListItems.length > 0) {
+    const sentinel = `__valkey_admin_del_${Date.now()}_${Math.random().toString(36).slice(2)}__`
+    const sortedDeletes = [...deletedListItems].sort((a, b) => b.index - a.index)
+    sortedDeletes.forEach(({ index }) => {
+      commands.push(["LSET", key, index.toString(), sentinel])
+      commands.push(["LREM", key, "1", sentinel])
+    })
+  }
+
+  // Add new items to the end of the list.
+  if (newListItems && newListItems.length > 0) {
+    commands.push(["RPUSH", key, ...newListItems])
+  }
+
+  if (ttl && ttl > 0) {
+    commands.push(["EXPIRE", key, ttl.toString()])
+  }
+
+  return commands
+}
+
 async function updateListKey(
   client: GlideClient | GlideClusterClient,
   key: string,
@@ -958,60 +996,15 @@ async function updateListKey(
   deletedListItems?: { index: number; value: string }[],
   newListItems?: string[],
 ) {
+  const commands = buildListUpdateCommands(key, updates, ttl, deletedListItems, newListItems)
 
   if (client instanceof GlideClient) {
     const batch = new Batch(true)
-
-    // first delete items (sorted by index descending to avoid index shifting issues)
-    if (deletedListItems && deletedListItems.length > 0) {
-      const sortedDeletes = [...deletedListItems].sort((a, b) => b.index - a.index)
-      sortedDeletes.forEach(({ value }) => {
-        batch.customCommand(["LREM", key, "1", value])
-      })
-    }
-
-    // then update items
-    if (updates && updates.length > 0) {
-      updates.forEach(({ index, value }) =>
-        batch.customCommand(["LSET", key, index.toString(), value]),
-      )
-    }
-
-    // then add new items to the end of the list
-    if (newListItems && newListItems.length > 0) {
-      batch.customCommand(["RPUSH", key, ...newListItems])
-    }
-
-    if (ttl && ttl > 0) {
-      batch.customCommand(["EXPIRE", key, ttl.toString()])
-    }
-
+    commands.forEach((cmd) => batch.customCommand(cmd))
     await client.exec(batch, true)
   } else if (client instanceof GlideClusterClient) {
     const batch = new ClusterBatch(true)
-
-    if (deletedListItems && deletedListItems.length > 0) {
-      const sortedDeletes = [...deletedListItems].sort((a, b) => b.index - a.index)
-      sortedDeletes.forEach(({ value }) => {
-        batch.customCommand(["LREM", key, "1", value])
-      })
-    }
-
-    if (updates && updates.length > 0) {
-      updates.forEach(({ index, value }) =>
-        batch.customCommand(["LSET", key, index.toString(), value]),
-      )
-    }
-
-    // then add new items to the end of the list
-    if (newListItems && newListItems.length > 0) {
-      batch.customCommand(["RPUSH", key, ...newListItems])
-    }
-
-    if (ttl && ttl > 0) {
-      batch.customCommand(["EXPIRE", key, ttl.toString()])
-    }
-
+    commands.forEach((cmd) => batch.customCommand(cmd))
     await client.exec(batch, true)
   } else {
     throw new Error("Unsupported client type")
