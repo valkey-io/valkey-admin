@@ -16,6 +16,7 @@ import { connectPending, resetConnection, closeConnection } from "./actions/conn
 import { topologyDiscoveryEndpointPending } from "./actions/topology"
 import { sendRequested } from "./actions/command"
 import { setData } from "./actions/stats"
+import { resolveTrustProxy, TRUST_PROXY_ENV } from "./trust-proxy"
 import { setClusterData } from "./actions/cluster"
 import {
   addKeyRequested,
@@ -100,6 +101,10 @@ const orchestratorLimiter = rateLimit({
   legacyHeaders: false,
 })
 const app = express()
+const trustProxy = resolveTrustProxy(process.env[TRUST_PROXY_ENV])
+if (trustProxy !== false) {
+  app.set("trust proxy", trustProxy)
+}
 const port = Number(process.env.PORT) || 8080
 const server = http.createServer(app)
 // --- Serve frontend static files ---
