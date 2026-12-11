@@ -6,6 +6,8 @@ import { Loader2, WifiOff, AlertCircle, ServerOff } from "lucide-react"
 import RetryProgress from "./ui/retry-progress"
 import type { RootState } from "@/store"
 import { connectPending } from "@/state/wsconnection/wsConnectionSlice"
+import { restoreRouteRequested } from "@/state/epics/restoreRouteEpic"
+import { clusterRouteConnection } from "@/history"
 
 export function WebSocketReconnect() {
   const dispatch = useDispatch()
@@ -18,9 +20,12 @@ export function WebSocketReconnect() {
     if (status === CONNECTED) {
       const redirectTo = sessionStorage.getItem("previousLocation") || "/connect"
       sessionStorage.removeItem("previousLocation")
-      navigate(redirectTo, { replace: true })
+      // The cluster id in a stored route can be old. The connect reply knows
+      // the current one, so restoreRouteEpic navigates.
+      if (clusterRouteConnection(redirectTo)) dispatch(restoreRouteRequested({ path: redirectTo }))
+      else navigate(redirectTo, { replace: true })
     }
-  }, [status, navigate])
+  }, [status, navigate, dispatch])
 
   const handleManualReconnect = () => {
     dispatch(connectPending())

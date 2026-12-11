@@ -37,7 +37,7 @@ import { connectFulfilled as wsConnectFulfilled } from "../wsconnection/wsConnec
 import { hotKeysRequested } from "../valkey-features/hotkeys/hotKeysSlice.ts"
 import { bigKeysRequested } from "../valkey-features/bigkeys/bigKeysSlice.ts"
 import { commandLogsRequested } from "../valkey-features/commandlogs/commandLogsSlice.ts"
-import history, { wasRefreshedFrom } from "../../history.ts"
+import history, { wasRefreshedFrom, withClusterId } from "../../history.ts"
 import { setClusterData, updateClusterData, stopClusterDataPolling } from "../valkey-features/cluster/clusterSlice.ts"
 import { setConfig, updateConfig, updateConfigFulfilled } from "../valkey-features/config/configSlice.ts"
 import { cpuUsageRequested } from "../valkey-features/cpu/cpuSlice.ts"
@@ -500,7 +500,7 @@ export const setDataEpic = (store: Store) =>
       const isAutoConnect = store.getState().valkeyConnection?.connections?.[connectionId]?.autoConnect
       if (isAutoConnect) {
         if (wasRefreshedFrom(connectionId)) {
-          const refreshedFrom = history.refreshedFrom!
+          const refreshedFrom = withClusterId(history.refreshedFrom!, connectionId, clusterId)
           history.refreshedFrom = null
           history.navigate(refreshedFrom, { replace: true })
         }

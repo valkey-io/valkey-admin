@@ -110,6 +110,11 @@ export const VALKEY = {
     monitorFulfilled: "monitorFulfilled",
     monitorError: "monitorError",
   }),
+  // Replies that are not about one feature, for example an action that the
+  // server rejected before it reached a handler.
+  ERROR: makeNamespace("error", {
+    actionRejected: "actionRejected",
+  }),
 } as const
 
 // check truthyness in case process doesn't have env

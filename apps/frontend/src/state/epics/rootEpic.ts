@@ -21,6 +21,8 @@ import {
   clusterDataPollingEpic
 } from "./valkeyEpics"
 import { keyBrowserEpic } from "./keyBrowserEpic"
+import { restoreRouteEpic } from "./restoreRouteEpic"
+import { actionRejectedEpic } from "./actionRejectedEpic"
 import type { Store } from "@reduxjs/toolkit"
 
 export const registerEpics = (store: Store) => {
@@ -45,6 +47,8 @@ export const registerEpics = (store: Store) => {
     monitorEpic(),
     metricsReadinessRetryEpic(store),
     clusterDataPollingEpic(),
+    restoreRouteEpic(store),
+    actionRejectedEpic(),
   ).subscribe({
     error: (err) => console.error("Epic error:", err),
   })

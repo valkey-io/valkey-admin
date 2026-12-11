@@ -63,6 +63,16 @@ Every command runs as the Valkey user you connected with, and the metrics you se
 
 In the web app, the browser does not keep the password across a page reload. After a reload, or in a new tab, enter the password again to reconnect. The desktop app with an OS keystore reconnects without asking. IAM, GCP IAM and passwordless connections reconnect automatically.
 
+### Saved pages after a reconnect
+
+After a page reload, or after the connection to the Valkey Admin server comes back, Valkey Admin opens the page that you had open. A cluster page has the cluster id in its address (`/<clusterId>/<connectionId>/...`), and the cluster id can change between two connects. For a cluster page, Valkey Admin waits for the connect reply and opens the page with the cluster id from that reply. It opens the connection page in place of the saved page when:
+
+- the connection does not reconnect automatically,
+- the server rejects the connect, for example because the web app needs the password again, or
+- no connect reply comes in 10 seconds.
+
+When the server rejects a request on a page, for example a request for a connection that the browser tab did not open, the page shows the reason from the server.
+
 ### AWS IAM Authentication
 
 For ElastiCache clusters with IAM authentication enabled, provide:
