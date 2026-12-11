@@ -7,7 +7,7 @@ import type { McpServer } from "@modelcontextprotocol/server"
 const MAX_KEYS = 100
 
 const inputSchema = z.object({
-  keys: z.array(z.string().min(1)).min(1).max(MAX_KEYS)
+  keys: z.array(z.string()).min(1).max(MAX_KEYS)
     .describe(`Key names to inspect, up to ${MAX_KEYS}, for example from get_big_keys or get_hot_keys`),
 })
 
