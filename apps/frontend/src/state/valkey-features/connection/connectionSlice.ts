@@ -173,16 +173,21 @@ const currentConnections = R.pipe(
     : JSON.parse(s) as Record<string, ConnectionState & {
       connectionDetails: Omit<ConnectionDetails, "db"> & { db?: number };
     }>),
-  R.mapObjIndexed((conn): ConnectionState => ({
-    ...conn,
-    connectionDetails: {
-      ...conn.connectionDetails,
-      db: conn.connectionDetails.db ?? 0,
-    },
-  })),
-  (connections) => {
-    const rekeyed = rekeyNormalized(connections)
-    if (rekeyed.changed) persistConnections(rekeyed.connections)
+  (saved) => {
+    // Older builds can leave an incomplete row after a deleted connection finishes connecting.
+    const connections = R.filter((conn) => conn?.connectionDetails != null &&
+      typeof conn.connectionDetails === "object" && !Array.isArray(conn.connectionDetails), saved)
+    const normalized = R.mapObjIndexed((conn): ConnectionState => ({
+      ...conn,
+      connectionDetails: {
+        ...conn.connectionDetails,
+        db: conn.connectionDetails.db ?? 0,
+      },
+    }), connections)
+    const rekeyed = rekeyNormalized(normalized)
+    if (rekeyed.changed || Object.keys(connections).length !== Object.keys(saved).length) {
+      persistConnections(rekeyed.connections)
+    }
     return rekeyed.connections
   },
   R.mapObjIndexed((conn): ConnectionState =>
@@ -280,6 +285,7 @@ const connectionSlice = createSlice({
       const { clusterId, keyEvictionPolicy, clusterSlotStatsEnabled, jsonModuleAvailable, databasesCount } = connectionDetails
 
       const connectionState = state.connections[connectionId]
+      if (!connectionState) return
       connectionState.status = CONNECTED
       connectionState.errorMessage = null
       connectionState.connectionDetails.clusterId = clusterId
