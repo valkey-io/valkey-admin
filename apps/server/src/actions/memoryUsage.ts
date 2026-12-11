@@ -1,6 +1,6 @@
 import { type WebSocket } from "ws"
-import { VALKEY, toNodeId, buildUrl, MILLISECONDS_IN_AN_HOUR } from "valkey-common"
-import { withDeps, Deps, fetchWithTimeout, collectorFeaturesDisabled, KUBERNETES_METRICS_UNAVAILABLE } from "./utils"
+import { VALKEY, toNodeId, MILLISECONDS_IN_AN_HOUR } from "valkey-common"
+import { withDeps, Deps, collectorFeaturesDisabled, collectorFetch, collectorTargetFor, KUBERNETES_METRICS_UNAVAILABLE } from "./utils"
 
 interface MemoryMetric {
   description: string
@@ -59,7 +59,7 @@ type RequestPayload = {
 }
 
 export const memoryUsageRequested = withDeps<Deps, void>(
-  async ({ ws, metricsServerMap, action, connectedNodesByCluster }) => {
+  async ({ ws, metricsServerMap, action, connectedNodesByCluster, ownerState }) => {
     const { connectionId, clusterId, timeRange = 12 * MILLISECONDS_IN_AN_HOUR, requestId } = action.payload as unknown as RequestPayload
     if (collectorFeaturesDisabled()) {
       sendMemoryUsageError(ws, connectionId, new Error(KUBERNETES_METRICS_UNAVAILABLE), requestId)
@@ -69,9 +69,9 @@ export const memoryUsageRequested = withDeps<Deps, void>(
     const promises = connectionIds.map(async (connectionId: string) => {
       // metricsServerMap is keyed by metrics-node-id.
       // Idempotent on the cluster-fan-out path where ids already lack `-db`.
-      const metricsServerURI = metricsServerMap.get(toNodeId(connectionId))?.metricsURI
+      const target = collectorTargetFor(toNodeId(connectionId), metricsServerMap, ownerState)
 
-      if (!metricsServerURI) {
+      if (!target.uri) {
         sendMemoryUsageError(ws, connectionId, new Error("Metrics server URI not found"), requestId)
         return
       }
@@ -79,9 +79,7 @@ export const memoryUsageRequested = withDeps<Deps, void>(
       try {
         const since = Date.now() - timeRange
 
-        const url = buildUrl(metricsServerURI, "/memory", { since, maxPoints: 60 })
-
-        const response = await fetchWithTimeout(url)
+        const response = await collectorFetch(target, "GET", "/memory", { since, maxPoints: 60 })
         const parsedResponse: MemoryUsageResponse = await response.json() as MemoryUsageResponse
 
         sendMemoryUsageFulfilled(ws, connectionId, parsedResponse, requestId)

@@ -297,7 +297,7 @@ function verifyCollector(
   nodeId: string,
   credential: string | undefined,
   domain: (typeof ORCHESTRATOR_AUTH_DOMAIN)[keyof typeof ORCHESTRATOR_AUTH_DOMAIN],
-  fields: { nodeId: string; metricsServerUri?: string; timestamp: number },
+  fields: { subject: string; metricsServerUri?: string; timestamp: number },
 ): { ok: true; state: OwnerState } | { ok: false; reason: string; skewMs?: number } {
   const windowMs = resolveOrchestratorAuthWindowMs(process.env[ORCHESTRATOR_AUTH_WINDOW_ENV])
   const candidates = allOwnerStates().filter((state) => resolveCollectorKey(nodeId, state) !== undefined)
@@ -335,7 +335,7 @@ function handleRegister(req: Request, res: Response): void {
     nodeId,
     readOrchestratorAuthHeader(req),
     ORCHESTRATOR_AUTH_DOMAIN.REGISTER,
-    { nodeId, metricsServerUri, timestamp },
+    { subject: nodeId, metricsServerUri, timestamp },
   )
 
   if (!verification.ok) {
@@ -399,7 +399,7 @@ function handlePing(req: Request, res: Response): void {
     nodeId,
     readOrchestratorAuthHeader(req),
     ORCHESTRATOR_AUTH_DOMAIN.PING,
-    { nodeId, timestamp },
+    { subject: nodeId, timestamp },
   )
 
   if (!verification.ok) {

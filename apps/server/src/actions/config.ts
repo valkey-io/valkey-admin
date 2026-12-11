@@ -3,13 +3,14 @@ import {
   VALKEY,
   type AggregateReplyId,
   type NodeResultsReply,
-  toNodeId,
-  buildUrl
+  toNodeId
 } from "valkey-common"
 import {
   Deps,
   withDeps,
-  fetchWithTimeout,
+  collectorFetch,
+  collectorTargetFor,
+  type CollectorTarget,
   safeSend,
   collectorFeaturesDisabled,
   KUBERNETES_METRICS_UNAVAILABLE,
@@ -55,20 +56,15 @@ const resolveConfigRetryOverrides = (): { maxRetries?: number; delaysMs?: readon
  * as a `NodeResult` (`{ success, message }`).
  */
 async function postConfigToNode(
-  metricsServerURI: string | undefined,
+  target: CollectorTarget,
   config: unknown,
   signal?: AbortSignal,
 ): Promise<{ success: boolean; message: string }> {
-  if (!metricsServerURI) {
+  if (!target.uri) {
     return { success: false, message: "Metrics server URI not found" }
   }
   try {
-    const url = buildUrl(metricsServerURI, "/update-config")
-    const response = await fetchWithTimeout(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(config),
-    }, undefined, signal)
+    const response = await collectorFetch(target, "POST", "/update-config", {}, config, { signal })
     const parsed = await response.json() as ParsedResponse
     return { success: Boolean(parsed.success), message: parsed.message }
   } catch (error) {
@@ -103,7 +99,7 @@ export const abortConfigSessionsForSocket = (ws: WebSocket): void => {
  * reply reaches the frontend.
  */
 export const runConfigPushSession = withDeps<Deps, RetryRunResult>(
-  async ({ ws, metricsServerMap, action, clusterNodesRegistry, ownerKey }) => {
+  async ({ ws, metricsServerMap, action, clusterNodesRegistry, ownerKey, ownerState }) => {
     const { connectionId, clusterId, config } = action.payload
 
     const replyId: AggregateReplyId =
@@ -114,9 +110,10 @@ export const runConfigPushSession = withDeps<Deps, RetryRunResult>(
 
     const targetNodeIds =
       typeof clusterId === "string" ? Object.keys(clusterNodesRegistry.get(clusterId) ?? {}) : [targetId]
+    const collectors = new Map(targetNodeIds.map((nodeId) => [nodeId, collectorTargetFor(nodeId, metricsServerMap, ownerState)]))
     const targets = targetNodeIds.map((nodeId) => ({
       nodeId,
-      metricsURI: metricsServerMap.get(nodeId)?.metricsURI,
+      metricsURI: collectors.get(nodeId)?.uri,
     }))
 
     // Supersede any in-flight session for this target.
@@ -134,7 +131,7 @@ export const runConfigPushSession = withDeps<Deps, RetryRunResult>(
     try {
       const result = await runWithRetry(
         targets,
-        (t, signal) => postConfigToNode(t.metricsURI, config, signal),
+        (t, signal) => postConfigToNode(collectors.get(t.nodeId) ?? { uri: undefined, key: undefined }, config, signal),
         { ...resolveConfigRetryOverrides(), signal: controller.signal, onNodeStatusUpdate },
       )
       // A superseded session must not send a stale aggregate reply over the

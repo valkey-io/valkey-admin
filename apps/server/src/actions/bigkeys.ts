@@ -5,11 +5,10 @@ import {
   type BigKey,
   type BigKeysResponse,
   type NodeError,
-  toNodeId,
-  buildUrl
+  toNodeId
 } from "valkey-common"
 import * as R from "ramda"
-import { withDeps, Deps, collectorFeaturesDisabled, KUBERNETES_METRICS_UNAVAILABLE } from "./utils"
+import { withDeps, Deps, collectorFeaturesDisabled, collectorFetch, collectorTargetFor, KUBERNETES_METRICS_UNAVAILABLE } from "./utils"
 
 // Scan-policy defaults, always forwarded to the metrics nodes.
 // batchSize is left to the metrics layer's own default.
@@ -54,7 +53,7 @@ const sendBigKeysError = (
 }
 
 export const bigKeysRequested = withDeps<Deps, void>(
-  async ({ ws, metricsServerMap, action, clusterNodesRegistry }) => {
+  async ({ ws, metricsServerMap, action, clusterNodesRegistry, ownerState }) => {
     const { connectionId, clusterId, scanLimit, topN } = action.payload
     if (collectorFeaturesDisabled()) {
       sendBigKeysError(ws, toNodeId(connectionId), KUBERNETES_METRICS_UNAVAILABLE, clusterId)
@@ -73,18 +72,17 @@ export const bigKeysRequested = withDeps<Deps, void>(
     const nodeIds = nodes ? Object.keys(nodes) : [toNodeId(connectionId)]
 
     const promises = nodeIds.map(async (nodeId: string) => {
-      const metricsServerURI = metricsServerMap.get(nodeId)?.metricsURI
-      if (!metricsServerURI) {
+      const target = collectorTargetFor(nodeId, metricsServerMap, ownerState)
+      if (!target.uri) {
         console.warn("Metrics server not started for node: ", nodeId)
         return { nodeId, error: "Metrics server not started" } as NodeError
       }
-      const url = buildUrl(metricsServerURI, "/big-keys", {
-        scanLimit: effectiveScanLimit,
-        topN: effectiveTopN,
-      })
       try {
-        console.debug("[Big keys] Fetching from:", url)
-        const response = await fetch(url)
+        console.debug("[Big keys] Fetching /big-keys for node:", nodeId)
+        const response = await collectorFetch(target, "GET", "/big-keys", {
+          scanLimit: effectiveScanLimit,
+          topN: effectiveTopN,
+        }, undefined, { timeoutMs: null })
         if (!response.ok) {
           const errorBody = await response.json() as { error?: string }
           return { nodeId, error: errorBody.error ?? `HTTP ${response.status}` } as NodeError

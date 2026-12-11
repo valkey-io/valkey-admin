@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, mock, beforeEach, afterEach } from "node:test"
 import assert from "node:assert"
-import { VALKEY } from "valkey-common"
+import { VALKEY, ORCHESTRATOR_AUTH_HEADER } from "valkey-common"
 import { monitorRequested } from "../actions/monitorAction"
 import { updateConfig } from "../actions/config"
 import { scopedId, subscribe, _reset as resetNodeWatchers } from "../node-watchers"
@@ -14,6 +14,12 @@ function createMockResponse(body: any, ok = true, status = 200) {
     json: async () => body,
   }
 }
+
+// Every collector in these tests signs with one key. The fetch stubs answer
+// 401 to an unsigned request, as a real collector does.
+const TEST_COLLECTOR_KEY = "f".repeat(64)
+const signingOwnerState = { collectorKeys: { get: () => TEST_COLLECTOR_KEY } }
+const isSigned = (init: any) => typeof init?.headers?.[ORCHESTRATOR_AUTH_HEADER] === "string"
 
 const OWNER = "password~default"
 
@@ -49,8 +55,9 @@ describe("monitorAction", () => {
 
   function mockFetch(body: any, ok = true, status = 200) {
     const fetchCalls: string[] = []
-    globalThis.fetch = (async (url: any) => {
+    globalThis.fetch = (async (url: any, init?: any) => {
       fetchCalls.push(String(url))
+      if (!isSigned(init)) return createMockResponse({ error: "Unauthorized" }, false, 401)
       return createMockResponse(body, ok, status)
     }) as any
     return fetchCalls
@@ -62,6 +69,7 @@ describe("monitorAction", () => {
 
   const deps = () => ({ 
     ws: mockWs, metricsServerMap, connectedNodesByCluster, clients: new Map(), connectionId: "", clusterNodesRegistry, ownerKey: OWNER,
+    ownerState: signingOwnerState,
   } as any)
 
   describe("status request", () => {
@@ -473,9 +481,10 @@ describe("config/updateConfig orchestration (config session + monitorAction ride
 
   function mockFetchRouted(routes: Record<string, { body: any; ok?: boolean; status?: number }>) {
     const fetchCalls: string[] = []
-    globalThis.fetch = (async (url: any) => {
+    globalThis.fetch = (async (url: any, init?: any) => {
       const urlStr = String(url)
       fetchCalls.push(urlStr)
+      if (!isSigned(init)) return createMockResponse({ error: "Unauthorized" }, false, 401)
       for (const [pattern, resp] of Object.entries(routes)) {
         if (urlStr.includes(pattern)) {
           return createMockResponse(resp.body, resp.ok ?? true, resp.status ?? 200)
@@ -489,6 +498,7 @@ describe("config/updateConfig orchestration (config session + monitorAction ride
   const deps = () => ({
     ws: mockWs, metricsServerMap, connectedNodesByCluster, clients: new Map(), connectionId: "", clusterNodesRegistry,
     ownerKey: "password~test@h:6379",
+    ownerState: signingOwnerState,
   } as any)
 
   // Aggregate replies only: the live per-node `updateConfigNodeStatus` pushes
@@ -670,7 +680,8 @@ describe("config/updateConfig orchestration (config session + monitorAction ride
       }],
     ])
     // node-2 (9002) fails; node-1 succeeds.
-    globalThis.fetch = (async (url: any) => {
+    globalThis.fetch = (async (url: any, init?: any) => {
+      if (!isSigned(init)) return createMockResponse({ error: "Unauthorized" }, false, 401)
       const urlStr = String(url)
       if (urlStr.includes("9002")) {
         return createMockResponse({ success: false, message: "bad config", data: {} }, false, 400)

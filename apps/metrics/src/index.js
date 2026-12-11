@@ -1,6 +1,6 @@
 import fs from "node:fs"
 import express from "express"
-import { ORCHESTRATOR_AUTH_KEY_ENV, buildUrl } from "valkey-common"
+import { ORCHESTRATOR_AUTH_KEY_ENV, ORCHESTRATOR_AUTH_WINDOW_ENV, buildUrl, resolveOrchestratorAuthWindowMs } from "valkey-common"
 import { registerGcpTokenRefresh, unregisterGcpTokenRefresh } from "valkey-common"
 import { getConfig } from "./config.js"
 import * as Streamer from "./effects/ndjson-streamer.js"
@@ -21,6 +21,7 @@ import { createValkeyClient } from "./valkey-client.js"
 import { scanBigKeys } from "./analyzers/scan-big-keys.js"
 import { maybeStartOtel } from "./otel/exporter.js"
 import { createLogger } from "./utils/logger.js"
+import { installRequestAuth } from "./http-auth.js"
 
 async function main() {
   const cfg = getConfig()
@@ -52,8 +53,16 @@ async function main() {
   const otel = maybeStartOtel({ cfg, env: process.env, nodeId: ownNodeId, log: createLogger("otel") })
   await setupCollectors(client, cfg, { onInfo: otel?.onInfo })
 
+  const orchestratorKey = readOrchestratorKey()
   const app = express()
-  app.use(express.json())
+  // Every route except GET /health needs a signed request from the server.
+  // `server` is assigned below, before the first request can arrive.
+  installRequestAuth(app, {
+    key: orchestratorKey,
+    getPort: () => server.address().port,
+    windowMs: resolveOrchestratorAuthWindowMs(process.env[ORCHESTRATOR_AUTH_WINDOW_ENV]),
+    onReject: (reason) => console.warn(`Rejected collector request: ${reason}`),
+  })
 
   // public API goes here:
   app.get("/health", (req, res) => res.json({ ok: true }))
@@ -154,7 +163,7 @@ async function main() {
   const port = Number(cfg.server.port || 0)
   const backendServerHost = process.env.SERVER_HOST || "localhost"
   const backendServerPort = process.env.SERVER_PORT || "8080"
-  const metricsBindHost = process.env.METRICS_BIND_HOST ?? "0.0.0.0"
+  const metricsBindHost = process.env.METRICS_BIND_HOST ?? "127.0.0.1"
   const metricsAdvertiseHost = process.env.METRICS_ADVERTISE_HOST ?? process.env.METRICS_HOST ?? "127.0.0.1"
   const server = app.listen(port, metricsBindHost, async () => {
     const assignedPort = server.address().port
@@ -163,7 +172,6 @@ async function main() {
     const registerURI = buildUrl(backendServerBase, "/orchestrator/register")
     const pingURI = buildUrl(backendServerBase, "/orchestrator/ping")
     const metricsServerUri = `http://${metricsAdvertiseHost}:${metricsAdvertisePort}`
-    const orchestratorKey = readOrchestratorKey()
     let registerInFlight = null
 
     // Without key material every request would be rejected, so fail once

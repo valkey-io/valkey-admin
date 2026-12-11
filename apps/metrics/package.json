@@ -6,8 +6,10 @@
     "build": "vite build --config vite.config.ts",
     "start": "node src/index.js",
     "pretest": "npm run build --prefix ../../common",
-    "test": "vitest run",
-    "test:watch": "vitest"
+    "test": "vitest run --exclude 'src/__e2e__/**'",
+    "test:watch": "vitest --exclude 'src/__e2e__/**'",
+    "pretest:e2e": "npm run build --prefix ../../common && npm run build",
+    "test:e2e": "vitest run --no-file-parallelism src/__e2e__"
   },
   "dependencies": {
     "@opentelemetry/api": "~1.10.0",

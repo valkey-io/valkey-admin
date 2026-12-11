@@ -32,7 +32,7 @@ export const buildRegisterRequest = ({
   timestamp = Date.now(),
 }) => withCredential(
   createOrchestratorAuthCredential(key ?? "", ORCHESTRATOR_AUTH_DOMAIN.REGISTER, {
-    nodeId,
+    subject: nodeId,
     metricsServerUri,
     timestamp,
   }),
@@ -45,6 +45,6 @@ export const buildRegisterRequest = ({
  * credential cannot be presented as a registration.
  */
 export const buildPingRequest = ({ key, nodeId, timestamp = Date.now() }) => withCredential(
-  createOrchestratorAuthCredential(key ?? "", ORCHESTRATOR_AUTH_DOMAIN.PING, { nodeId, timestamp }),
+  createOrchestratorAuthCredential(key ?? "", ORCHESTRATOR_AUTH_DOMAIN.PING, { subject: nodeId, timestamp }),
   { nodeId, timestamp },
 )

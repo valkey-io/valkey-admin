@@ -1,10 +1,10 @@
 import * as R from "ramda"
 import { GlideClusterClient, ConnectionError, ClosingError, TimeoutError } from "@valkey/valkey-glide"
 import WebSocket from "ws"
-import { VALKEY, METRICS_SERVER_NOT_READY, buildUrl, type ClusterDataPayload } from "valkey-common"
+import { VALKEY, METRICS_SERVER_NOT_READY, type ClusterDataPayload } from "valkey-common"
 import { type ParsedClusterInfo, parseClusterInfo } from "./utils"
 import { computeClusterUtilization, type NodeUtilization } from "./node-utilization"
-import { fetchWithTimeout } from "./actions/utils"
+import { collectorFetch, type CollectorTarget } from "./actions/utils"
 import { discoverCluster } from "./connection"
 import { type ConnectionDetails } from "./actions/connection"
 import {
@@ -60,16 +60,16 @@ export const sendSetDataError = (
 
 export async function setDashboardData(
   connectionId: string,
-  metricsServerURI: string | undefined,
+  target: CollectorTarget,
   ws: WebSocket,
 ) {
-  if (!metricsServerURI) {
+  if (!target.uri) {
     sendSetDataError(ws, connectionId, new Error("Metrics server URI not found"), METRICS_SERVER_NOT_READY)
     return
   }
 
   try {
-    const response = await fetchWithTimeout(buildUrl(metricsServerURI, "/info"))
+    const response = await collectorFetch(target, "GET", "/info")
     if (!response.ok) {
       throw new Error(`Metrics server responded with ${response.status}`)
     }

@@ -145,9 +145,11 @@ Port of the Valkey Admin server.
 
 ### `METRICS_BIND_HOST`
 
-Network interface the metrics HTTP server binds to. The metrics endpoints have no auth, so keep them on loopback unless the server must reach them from another host — which is the Kubernetes sidecar case.
+Network interface the metrics HTTP server binds to. Keep it on loopback unless the server must reach the collector from another host. The Kubernetes sidecar is the only such case, and its manifests set `0.0.0.0`.
 
-- **Default:** `127.0.0.1`; `0.0.0.0` for the Kubernetes sidecar
+Every route except `GET /health` needs a signed request from the server, and a `Host` header that names a loopback address and the collector's port. See [Collector authentication](/configuration/server/#collector-authentication).
+
+- **Default:** `127.0.0.1`, both for a collector that the server spawns and for a collector that starts on its own
 
 ### `METRICS_ADVERTISE_HOST`
 
@@ -167,7 +169,7 @@ Port advertised to the server. If unset, the process advertises the actual port 
 
 ### `ORCHESTRATOR_KEY`
 
-Key material used to sign the `register` and `ping` requests. Registration is authenticated, so a collector cannot advertise itself without it.
+Key material used to sign the `register` and `ping` requests, and to verify the requests that the server sends to the collector. Registration is authenticated, so a collector cannot advertise itself without it.
 
 When the Valkey Admin server spawns this process — Electron, Web, and Docker deployments — it generates a key for this collector alone and injects it, so there is nothing to configure.
 

@@ -5,7 +5,7 @@
 // target), and the not-attempted reply.
 import { describe, it, mock, beforeEach, afterEach } from "node:test"
 import assert from "node:assert"
-import { VALKEY } from "valkey-common"
+import { VALKEY, ORCHESTRATOR_AUTH_HEADER } from "valkey-common"
 import { runConfigPushSession } from "../actions/config"
 import { ClusterNodeMap } from "../metrics-orchestrator"
 
@@ -16,6 +16,12 @@ function createMockResponse(body: any, ok = true, status = 200) {
     json: async () => body,
   }
 }
+
+// Every collector in these tests signs with one key. The fetch stubs answer
+// 401 to an unsigned request, as a real collector does.
+const TEST_COLLECTOR_KEY = "f".repeat(64)
+const signingOwnerState = { collectorKeys: { get: () => TEST_COLLECTOR_KEY } }
+const isSigned = (init: any) => typeof init?.headers?.[ORCHESTRATOR_AUTH_HEADER] === "string"
 
 describe("config actions", () => {
   let mockWs: any
@@ -50,8 +56,9 @@ describe("config actions", () => {
 
   function mockFetch(body: any, ok = true, status = 200) {
     const fetchCalls: string[] = []
-    globalThis.fetch = (async (url: any) => {
+    globalThis.fetch = (async (url: any, init?: any) => {
       fetchCalls.push(String(url))
+      if (!isSigned(init)) return createMockResponse({ error: "Unauthorized" }, false, 401)
       return createMockResponse(body, ok, status)
     }) as any
     return fetchCalls
@@ -59,6 +66,7 @@ describe("config actions", () => {
 
   const deps = () => ({
     ws: mockWs, metricsServerMap, connectedNodesByCluster, clients, connectionId: "", clusterNodesRegistry,
+    ownerState: signingOwnerState,
   } as any)
 
   const twoNodeRegistry = (): Map<string, ClusterNodeMap> => new Map([
@@ -81,7 +89,8 @@ describe("config actions", () => {
 
       // node-2 fails once, then succeeds; node-1 always succeeds.
       let node2Calls = 0
-      globalThis.fetch = (async (url: any) => {
+      globalThis.fetch = (async (url: any, init?: any) => {
+        if (!isSigned(init)) return createMockResponse({ error: "Unauthorized" }, false, 401)
         if (String(url).includes("9002")) {
           node2Calls++
           if (node2Calls === 1) {
@@ -123,7 +132,8 @@ describe("config actions", () => {
       metricsServerMap.set("node-2", { metricsURI: "http://localhost:9002" })
 
       let node2Calls = 0
-      globalThis.fetch = (async (url: any) => {
+      globalThis.fetch = (async (url: any, init?: any) => {
+        if (!isSigned(init)) return createMockResponse({ error: "Unauthorized" }, false, 401)
         if (String(url).includes("9002")) {
           node2Calls++
           return createMockResponse({ success: false, message: "down", data: {} }, false, 500)
@@ -184,7 +194,8 @@ describe("config actions", () => {
       // First session: node-2 fails (entering the 60s backoff). Second
       // session: everything succeeds.
       let phase = 1
-      globalThis.fetch = (async (url: any) => {
+      globalThis.fetch = (async (url: any, init?: any) => {
+        if (!isSigned(init)) return createMockResponse({ error: "Unauthorized" }, false, 401)
         if (phase === 1 && String(url).includes("9002")) {
           return createMockResponse({ success: false, message: "down", data: {} }, false, 500)
         }
