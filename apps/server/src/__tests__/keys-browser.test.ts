@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, mock, beforeEach } from "node:test"
 import assert from "node:assert"
-import { ConnectionError } from "@valkey/valkey-glide"
+import { Batch, ClusterBatch, ConnectionError, GlideClient, GlideClusterClient } from "@valkey/valkey-glide"
 import { VALKEY } from "valkey-common"
 import { getKeyInfo, deleteKey, addKey, getKeyInfoSingle, updateKey, getKeyElements } from "../keys-browser"
 
@@ -612,6 +612,62 @@ describe("updateKey", () => {
       const sentMessage = JSON.parse(messages[0])
       assert.strictEqual(sentMessage.type, VALKEY.KEYS.updateKeyFulfilled)
     })
+  })
+
+  describe("set keys", () => {
+    const clients = [
+      { name: "standalone", ClientClass: GlideClient, BatchClass: Batch },
+      { name: "cluster", ClientClass: GlideClusterClient, BatchClass: ClusterBatch },
+    ]
+    const cases = [
+      {
+        name: "keeps both members of a swap",
+        updates: [{ oldValue: "a", newValue: "b" }, { oldValue: "b", newValue: "a" }],
+        commands: [["SADD", "myset", "b", "a"]],
+      },
+      {
+        name: "keeps the intermediate members in a chain",
+        updates: [{ oldValue: "1", newValue: "2" }, { oldValue: "2", newValue: "3" }, { oldValue: "3", newValue: "4" }],
+        commands: [["SADD", "myset", "2", "3", "4"], ["SREM", "myset", "1"]],
+      },
+      {
+        name: "keeps re-added members and adds before removing",
+        updates: [{ oldValue: "before", newValue: "after" }],
+        deleted: ["kept", "dropped"],
+        added: ["kept"],
+        commands: [["SADD", "myset", "kept", "after"], ["SREM", "myset", "dropped", "before"]],
+      },
+    ]
+
+    for (const { name, ClientClass, BatchClass } of clients) {
+      for (const testCase of cases) {
+        it(`${name}: ${testCase.name}`, async (t) => {
+          const commands: string[][] = []
+          t.mock.method(BatchClass.prototype, "customCommand", (args: string[]) => commands.push(args))
+          const mockClient = Object.assign(Object.create(ClientClass.prototype), {
+            ...createMockClient({ TYPE: "set", TTL: 80, MEMORY: 50, SCARD: 1, SSCAN: ["0", []] }),
+            exec: mock.fn(async (batch: unknown, raiseOnError: boolean) => {
+              assert.ok(batch instanceof BatchClass)
+              assert.strictEqual(raiseOnError, true)
+              return []
+            }),
+          })
+
+          await updateKey(mockClient, mockWs, {
+            connectionId: "conn-123",
+            key: "myset",
+            keyType: "set",
+            setUpdates: testCase.updates,
+            deletedSetItems: testCase.deleted,
+            newSetItems: testCase.added,
+          })
+
+          assert.deepStrictEqual(commands, testCase.commands)
+          assert.strictEqual(mockClient.exec.mock.callCount(), 1)
+          assert.ok(getMessageOfType(messages, VALKEY.KEYS.updateKeyFulfilled))
+        })
+      }
+    }
   })
 
   describe("error handling", () => {

@@ -65,6 +65,7 @@ Hash, list, set and sorted set keys load their first 50 elements when opened. Us
 
 - **Update Value**: Modify existing key values
 - **Add Fields**: Insert new hash fields or list elements
+- **Edit Set Members**: Add, replace, or remove members in one save. A member entered in multiple rows is stored once.
 
 ## Key Details Panel
 
