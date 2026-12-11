@@ -1,14 +1,14 @@
-import * as R from "ramda"
 import { useState } from "react"
 import { LayoutDashboard, Terminal, PowerIcon, Loader2, Server } from "lucide-react"
 import { useNavigate } from "react-router"
 import { useSelector } from "react-redux"
-import { CONNECTED, CONNECTING, ERROR, MAX_CONNECTIONS } from "@common/src/constants.ts"
+import { CONNECTED, CONNECTING, ERROR } from "@common/src/constants.ts"
 import { buildNormalizedConnectionId } from "@common/src/connection-id.ts"
 import { calculateHitRatio } from "@common/src/cache-hit-ratio.ts"
 import { formatBytes } from "@common/src/bytes-conversion.ts"
 import { TooltipProvider } from "@radix-ui/react-tooltip"
 import { toast } from "sonner"
+import { getNodeHealthStatus } from "./node-health"
 import { Badge } from "../ui/badge"
 import { CustomTooltip } from "../ui/tooltip"
 import { Button } from "../ui/button"
@@ -22,7 +22,7 @@ import { getNodeUtilizationLevel, hasMemoryLimit, type UtilizationLevel } from "
 import { connectPending, type ConnectionDetails } from "@/state/valkey-features/connection/connectionSlice.ts"
 import { useAppDispatch } from "@/hooks/hooks"
 import {
-  selectIsAtConnectionLimit, selectClusterPassword, selectClusterDb
+  selectClusterDb
 } from "@/state/valkey-features/connection/connectionSelectors"
 import { secureStorage, PASSWORD_NOT_STORED_WARNING } from "@/utils/secureStorage.ts"
 import { cn } from "@/lib/utils"
@@ -76,12 +76,6 @@ export function ClusterNodeRow({
   const isConnecting = connectionStatus === CONNECTING
   const isError = connectionStatus === ERROR
 
-  const isDisabled = useSelector(selectIsAtConnectionLimit)
-
-  // Look up a stored password from an existing connection in the same cluster,
-  // together with its isPasswordEncrypted marking.
-  const clusterPassword = useSelector(selectClusterPassword(clusterId))
-
   const [showPasswordModal, setShowPasswordModal] = useState(false)
 
   const baseDetails: ConnectionDetails = {
@@ -92,49 +86,6 @@ export function ClusterNodeRow({
     caCertPath: primaryConfig.caCertPath,
     endpointType: "node",
     db: clusterDb,
-  }
-
-  const handleNodeConnect = () => {
-    if (isConnected || isConnecting) return
-
-    if (primaryConfig.authType === "iam") {
-      // IAM: all fields available from cluster state, no password needed
-      dispatch(connectPending({
-        connectionId,
-        connectionDetails: {
-          ...baseDetails,
-          username: primaryConfig.username ?? "",
-          authType: "iam",
-          awsRegion: primaryConfig.awsRegion,
-          awsReplicationGroupId: primaryConfig.awsReplicationGroupId,
-        },
-      }))
-    } else if (primaryConfig.authType === "gcp-iam") {
-      // GCP IAM: tokens are minted from ambient credentials, no password needed
-      dispatch(connectPending({
-        connectionId,
-        connectionDetails: {
-          ...baseDetails,
-          username: primaryConfig.username ?? "",
-          authType: "gcp-iam",
-        },
-      }))
-    } else if (R.isNotNil(clusterPassword)) {
-      // Reuse the sibling connection's stored password, carrying its
-      // isPasswordEncrypted marking so an unencrypted one is still never persisted.
-      dispatch(connectPending({
-        connectionId,
-        connectionDetails: {
-          ...baseDetails,
-          username: primaryConfig.username ?? "",
-          password: clusterPassword.password,
-        },
-        isPasswordEncrypted: clusterPassword.isPasswordEncrypted,
-      }))
-    } else {
-      // No stored password — prompt for password
-      setShowPasswordModal(true)
-    }
   }
 
   const handlePasswordSubmit = async (password: string) => {
@@ -170,11 +121,12 @@ export function ClusterNodeRow({
     ? calculateHitRatio(Number(nodeData.keyspace_hits) || 0, Number(nodeData.keyspace_misses) || 0)
     : "—"
 
-  const powerIconTooltip = isConnected   ? "Connected"
-    : isConnecting ? "Connecting..."
-      : isError      ? "Connection failed — click to retry"
-        : isDisabled   ? `Max connections of ${MAX_CONNECTIONS} reached`
-          :                "Not Connected"
+  const nodeHealth = getNodeHealthStatus({
+    isConnected,
+    isConnecting,
+    isError,
+    hasNodeData: Boolean(nodeData),
+  })
 
   return (
     <tr
@@ -246,22 +198,21 @@ export function ClusterNodeRow({
         {role === "primary" && (
           <TooltipProvider>
             <div className="flex items-center justify-center gap-2">
-              <CustomTooltip content={powerIconTooltip}>
+              <CustomTooltip content={nodeHealth.label}>
                 {isConnecting ? (
                   <Loader2
-                    className="animate-spin text-gray-500"
+                    className="animate-spin text-yellow-500"
                     size={21}
                   />
                 ) : (
                   <PowerIcon
+                    aria-label={nodeHealth.label}
                     className={cn(
                       "rounded-full p-0.5 border-2",
-                      isConnected && "text-green-500 border-green-500",
-                      isError && "text-red-500 cursor-pointer border-red-500",
-                      !isConnected && !isError && isDisabled && "text-gray-300 border-gray-300 cursor-not-allowed",
-                      !isConnected && !isError && !isDisabled && "text-gray-400 border-gray-400 cursor-pointer",
+                      nodeHealth.color === "green" && "text-green-500 border-green-500",
+                      nodeHealth.color === "red" && "text-red-500 border-red-500",
+                      nodeHealth.color === "yellow" && "text-yellow-500 border-yellow-500",
                     )}
-                    onClick={isDisabled ? undefined : handleNodeConnect}
                     size={21}
                   />
                 )}
@@ -270,7 +221,6 @@ export function ClusterNodeRow({
                 <Button
                   aria-label="Dashboard"
                   className="h-8 w-8 p-0"
-                  disabled={!isConnected}
                   onClick={() => navigate(`/${clusterId}/${connectionId}/dashboard`)}
                   size="sm"
                   variant="ghost"
@@ -282,7 +232,6 @@ export function ClusterNodeRow({
                 <Button
                   aria-label="Command"
                   className="h-8 w-8 p-0"
-                  disabled={!isConnected}
                   onClick={() => navigate(`/${clusterId}/${connectionId}/sendcommand`)}
                   size="sm"
                   variant="ghost"
