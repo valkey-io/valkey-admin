@@ -1,5 +1,6 @@
-import { VALKEY } from "valkey-common"
+import { VALKEY, type KeyMetadataRequestPayload } from "valkey-common"
 import { addKey, deleteKey, getKeyElements, getKeyInfoSingle, getKeys, updateKey } from "../keys-browser"
+import { getKeyMetadata } from "../key-metadata"
 import { type Deps, withDeps } from "./utils"
 
 type GetKeysPayload = {
@@ -77,6 +78,26 @@ export const getKeyElementsRequested = withDeps<Deps, void>(
           payload: {
             connectionId,
             key: payload.key,
+            error: "Invalid connection Id",
+          },
+        }),
+      )
+    }
+  },
+)
+
+export const getKeyMetadataRequested = withDeps<Deps, void>(
+  async ({ ws, clients, connectionId, action }) => {
+    const connection = clients.get(connectionId)
+
+    if (connection) {
+      await getKeyMetadata(connection.client, ws, action.payload as unknown as KeyMetadataRequestPayload)
+    } else {
+      ws.send(
+        JSON.stringify({
+          type: VALKEY.KEYS.getKeyMetadataFailed,
+          payload: {
+            connectionId,
             error: "Invalid connection Id",
           },
         }),
