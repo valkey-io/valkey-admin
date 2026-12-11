@@ -1,6 +1,6 @@
 import * as R from "ramda"
 import { Heap } from "heap-js"
-import { Batch } from "@valkey/valkey-glide"
+import { Batch, Decoder } from "@valkey/valkey-glide"
 import { VALKEY_CLIENT } from "../../../../common/src/constants.js"
 import { decodeMonitorArg, toValkeyKey } from "../effects/monitor-args.js"
 import { getHotSlots } from "./get-hot-slots.js"
@@ -113,8 +113,12 @@ export const calculateHotKeysFromHotSlots = async (client, { count = 50 } = {}) 
     let cursorToSlot = slotId
 
     do {
-      const [nextCursor, scannedKeys] = await client.customCommand(["SCAN", cursor.toString(), "COUNT", "1"])
-      cursor = nextCursor
+      // Bytes, so a key that is not valid UTF-8 does not fail the scan.
+      const [nextCursor, scannedKeys] = await client.customCommand(
+        ["SCAN", cursor.toString(), "COUNT", "1"],
+        { decoder: Decoder.Bytes },
+      )
+      cursor = Number(nextCursor.toString())
       keys.push(...scannedKeys)
       cursorToSlot = Number(cursor) & 0x3FFF
 
@@ -153,5 +157,7 @@ export const calculateHotKeysFromHotSlots = async (client, { count = 50 } = {}) 
     }
   }
 
-  return heap.toArray().map(({ key, freq, slotId }) => [key, freq, slotId])
+  // A key stays bytes, so the TTL and MEMORY USAGE lookups that follow use the
+  // exact key. The HTTP route turns it into display text.
+  return heap.toArray().map(({ key, freq, slotId }) => [toValkeyKey(key), freq, slotId])
 }

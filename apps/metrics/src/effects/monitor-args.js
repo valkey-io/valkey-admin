@@ -59,6 +59,7 @@ export const toValkeyKey = (bytes) => {
  * the same rule as the key browser (`apps/server/src/keys-browser.ts`).
  */
 export const toDisplayKey = (key) => {
+  if (key == null) return ""
   if (typeof key === "string") return key
   const text = toValkeyKey(key)
   if (typeof text === "string") return text
@@ -66,3 +67,6 @@ export const toDisplayKey = (key) => {
     out + (byte >= 0x20 && byte <= 0x7e ? String.fromCharCode(byte) : `\\x${byte.toString(16).padStart(2, "0")}`), "")
 }
 
+/** Display text of one value of a `Decoder.Bytes` reply: a `Buffer`, a number or a string. */
+export const toDisplayText = (value) =>
+  Buffer.isBuffer(value) ? toDisplayKey(value) : String(value)

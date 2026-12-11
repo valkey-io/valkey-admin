@@ -12,7 +12,12 @@ export const parseSeq = (fileName) => {
   return match ? Number(match[1]) : 0
 }
 
-export const parseCommandLogs = (entries, commandLogType) =>
+/**
+ * @param {Function} [toText] - turns one reply value into text. The fetchers
+ *   read `COMMANDLOG GET` as bytes and pass `toDisplayText`, so an argument
+ *   that is not UTF-8 shows with `\x` escapes.
+ */
+export const parseCommandLogs = (entries, commandLogType, toText = String) =>
   entries.map(([
     id,
     tsSec,
@@ -21,14 +26,14 @@ export const parseCommandLogs = (entries, commandLogType) =>
     addr = "unknown",
     name = "unknown",
   ] = []) => ({
-    id: String(id),
+    id: toText(id),
     ts: Number(tsSec) * 1000,
     ...(commandLogType === COMMANDLOG_TYPE.SLOW
       ? { duration_us: Number(metricValue) }
       : { size: Number(metricValue) }),
-    argv: Array.isArray(argv) ? argv.map(String) : [],
-    addr: String(addr),
-    client: String(name),
+    argv: Array.isArray(argv) ? argv.map(toText) : [],
+    addr: toText(addr),
+    client: toText(name),
   }))
 
 // Min–max downsampling reduces a time series to at most `maxPoints` by splitting the time range into equal buckets

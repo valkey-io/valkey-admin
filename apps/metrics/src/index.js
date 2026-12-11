@@ -4,6 +4,7 @@ import { ORCHESTRATOR_AUTH_KEY_ENV, ORCHESTRATOR_AUTH_WINDOW_ENV, buildUrl, reso
 import { registerGcpTokenRefresh, unregisterGcpTokenRefresh } from "valkey-common"
 import { getConfig } from "./config.js"
 import * as Streamer from "./effects/ndjson-streamer.js"
+import { toDisplayKey } from "./effects/monitor-args.js"
 import { setupCollectors, stopCollectors } from "./init-collectors.js"
 import { getCommandLogs } from "./handlers/commandlog-handler.js"
 import { getDashboardInfo } from "./handlers/info-handler.js"
@@ -128,7 +129,8 @@ async function main() {
 
   app.get("/hot-keys", async (req, res) => {
     if (req.query.useHotSlots === "true") {
-      const hotKeys = await calculateHotKeysFromHotSlots(client, { count: Number(req.query.count) || 50 }).then(enrichHotKeys(client))
+      const hotKeys = (await calculateHotKeysFromHotSlots(client, { count: Number(req.query.count) || 50 }).then(enrichHotKeys(client)))
+        .map(([key, ...rest]) => [toDisplayKey(key), ...rest])
       return res.json({ hotKeys, nodeId: ownNodeId, lastCollectedAt: Date.now() })
     }
     else useMonitor(res, client, ownNodeId, Number(req.query.count) || 50)

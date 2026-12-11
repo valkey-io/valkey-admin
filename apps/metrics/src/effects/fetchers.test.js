@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 vi.mock("@valkey/valkey-glide", () => ({
   InfoOptions: {},
+  Decoder: { Bytes: 0, String: 1 },
 }))
 
 import { createMockValkeyClient } from "../__tests__/test-helpers.js"
@@ -284,6 +285,21 @@ maxmemory_policy:noeviction`
   })
 
   describe("commandlog_slow", () => {
+    it("turns a bytes reply into text, with \\x escapes for bytes that are not UTF-8", async () => {
+      client.customCommand.mockResolvedValue([
+        [7, 1672531200, 150, [Buffer.from("SET"), Buffer.from([0xff, 0xfe]), Buffer.from("é")],
+          Buffer.from("127.0.0.1:5000"), Buffer.from("cli")],
+      ])
+      const [row] = await fetcher.commandlog_slow()
+      expect(row.values[0]).toMatchObject({
+        id: "7",
+        duration_us: 150,
+        argv: ["SET", "\\xff\\xfe", "é"],
+        addr: "127.0.0.1:5000",
+        client: "cli",
+      })
+    })
+
     it("should parse slow command log entries", async () => {
       const mockEntries = [
         [1, 1672531200, 1500, ["GET", "mykey"], "127.0.0.1:6379", "client1"],
@@ -306,7 +322,7 @@ maxmemory_policy:noeviction`
         "GET",
         "50",
         "slow",
-      ])
+      ], { decoder: 0 })
       expect(result).toHaveLength(1)
       expect(result[0].ts).toBe(Date.now())
       expect(result[0].metric).toBe("commandlog_slow")
@@ -320,6 +336,7 @@ maxmemory_policy:noeviction`
 
       expect(client.customCommand).toHaveBeenCalledWith(
         expect.arrayContaining(["slow"]),
+        { decoder: 0 },
       )
     })
 
