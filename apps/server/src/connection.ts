@@ -1,8 +1,7 @@
 import { GlideClient, GlideClusterClient, InfoOptions, ServerCredentials, ServiceType } from "@valkey/valkey-glide"
-import * as R from "ramda"
 import WebSocket from "ws"
 import { VALKEY } from "valkey-common"
-import { isValidDatabaseIndex, normalizeEndpoint, sanitizeUrl, toNodeId, buildUrl, type Endpoint } from "valkey-common"
+import { isValidDatabaseIndex, isValkeyNodeId, normalizeEndpoint, sanitizeUrl, toNodeId, buildUrl, type Endpoint } from "valkey-common"
 import {
   assertIamTransport, mintGcpAccessToken, registerGcpTokenRefresh, signElastiCacheIamToken, unregisterGcpTokenRefresh
 } from "valkey-common"
@@ -677,25 +676,59 @@ function sendStandaloneConnectFulfilled(ws: WebSocket, payload: StandaloneConnec
   ws.send(JSON.stringify({ type: VALKEY.CONNECTION.standaloneConnectFulfilled, payload }))
 }
 
+/** One node entry of a `CLUSTER SLOTS` slot range: host, port and node id. */
+const readSlotNode = (raw: unknown): { host: string; port: number; id: string } => {
+  if (!Array.isArray(raw)) throw new Error("CLUSTER SLOTS node is not an array")
+  const [host, port, id] = raw
+  if (typeof host !== "string" || !Number.isInteger(port) || !isValkeyNodeId(id)) {
+    throw new Error("CLUSTER SLOTS node has an invalid host, port or node id")
+  }
+  return { host, port, id }
+}
+
+/**
+ * Read the cluster topology from `CLUSTER SLOTS`.
+ *
+ * Every node id must be 40 hex characters (`isValkeyNodeId`). One invalid
+ * entry rejects the whole reply, so no Valkey string becomes a key before
+ * it is checked.
+ *
+ * @returns the primaries keyed by `<host>-<port>` with their node id and
+ * replicas, the id of the first primary, and the set of all node ids.
+ */
 export async function discoverCluster(
   client: Pick<GlideClient | GlideClusterClient | AuthProbe, "customCommand">,
   payload: { connectionDetails: NodeInfo, connectionId?: string;},
 )  {
   try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const response = await client.customCommand(["CLUSTER", "SLOTS"]) as any[][]
-    // First primary node's ID
-    const clusterId = R.path([0, 2, 2], response)
+    const response = await client.customCommand(["CLUSTER", "SLOTS"])
+    if (!Array.isArray(response) || response.length === 0) throw new Error("Empty CLUSTER SLOTS reply")
 
-    const discoveredClusterNodes = response.reduce((acc, slotRange) => {
-      const [, , ...nodes] = slotRange
-      const [primaryHost, primaryPort] = nodes[0]
-      const primaryKey = sanitizeUrl(`${primaryHost}-${primaryPort}`)
+    const nodeIds = new Set<string>()
+    const discoveredClusterNodes: Record<string, {
+      id: string;
+      host: string;
+      port: number;
+      username?: string,
+      tls: boolean,
+      verifyTlsCertificate: boolean,
+      replicas: { id: string; host: string; port: number }[];
+    }> = {}
+    let clusterId: string | undefined
 
-      if (!acc[primaryKey]) {
-        acc[primaryKey] = {
-          host: primaryHost,
-          port: primaryPort,
+    for (const slotRange of response) {
+      if (!Array.isArray(slotRange) || slotRange.length < 3) throw new Error("CLUSTER SLOTS range has no node")
+      const [, , ...rawNodes] = slotRange
+      const [primary, ...replicas] = rawNodes.map(readSlotNode)
+      clusterId ??= primary.id
+      nodeIds.add(primary.id)
+      const primaryKey = sanitizeUrl(`${primary.host}-${primary.port}`)
+
+      if (!Object.hasOwn(discoveredClusterNodes, primaryKey)) {
+        discoveredClusterNodes[primaryKey] = {
+          id: primary.id,
+          host: primary.host,
+          port: primary.port,
           username: payload.connectionDetails.username,
           ...(payload.connectionDetails.authType === "iam" && {
             authType: "iam" as const,
@@ -711,29 +744,15 @@ export async function discoverCluster(
         }
       }
       // add replicas under their primary
-      nodes.slice(1).forEach(([host, port, id]) => {
-        const replica = { id, host, port }
+      replicas.forEach(({ host, port, id }) => {
+        nodeIds.add(id)
+        const known = discoveredClusterNodes[primaryKey].replicas
         // avoid duplicates
-        if (!acc[primaryKey].replicas.some((r) => r.id === id)) {
-          acc[primaryKey].replicas.push(replica)
-        }
+        if (!known.some((r) => r.id === id)) known.push({ id, host, port })
       })
+    }
 
-      if (Object.keys(acc).length < 1) {
-        throw new Error("Unable to discover cluster")
-      }
-
-      return acc
-    }, {} as Record<string, {
-      host: string;
-      port: number;
-      username?: string,
-      tls: boolean,
-      verifyTlsCertificate: boolean,
-      replicas: { id: string; host: string; port: number }[];
-    }>)
-
-    return { discoveredClusterNodes, clusterId }
+    return { discoveredClusterNodes, clusterId, nodeIds }
   } catch (err) {
     console.error("Error discovering cluster:", err)
     throw new Error("Failed to discover cluster") 

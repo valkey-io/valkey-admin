@@ -37,10 +37,16 @@ const DEFAULT_PAYLOAD = {
   connectionId: "",
 }
 
+// Valkey node ids are 40 lower-case hex characters.
+const NODE_1 = "1".repeat(40)
+const NODE_2 = "2".repeat(40)
+const NODE_3 = "3".repeat(40)
+const REPLICA_1 = "a".repeat(40)
+
 const SLOTS_RESPONSE = [
-  [0, 5460, ["192.168.1.1", 6379, "node-1"], ["192.168.1.2", 6379, "replica-1"]],
-  [5461, 10922, ["192.168.1.3", 6379, "node-2"]],
-  [10923, 16383, ["192.168.1.4", 6379, "node-3"]],
+  [0, 5460, ["192.168.1.1", 6379, NODE_1], ["192.168.1.2", 6379, REPLICA_1]],
+  [5461, 10922, ["192.168.1.3", 6379, NODE_2]],
+  [10923, 16383, ["192.168.1.4", 6379, NODE_3]],
 ] as const
 
 type StandaloneOverrides = {
@@ -598,6 +604,45 @@ describe("connectToValkey", () => {
       if (prior !== undefined) process.env.VALKEY_CA_CERT_PATH = prior
     }
   })
+
+  it("returns the validated node id of each primary and replica", async () => {
+    const client = { customCommand: async () => SLOTS_RESPONSE } as any
+    const { discoveredClusterNodes, clusterId, nodeIds } = await discoverCluster(client, {
+      connectionDetails: DEFAULT_PAYLOAD.connectionDetails,
+    })
+    assert.strictEqual(clusterId, NODE_1)
+    assert.strictEqual(discoveredClusterNodes["192-168-1-1-6379"].id, NODE_1)
+    assert.strictEqual(discoveredClusterNodes["192-168-1-3-6379"].id, NODE_2)
+    assert.strictEqual(discoveredClusterNodes["192-168-1-4-6379"].id, NODE_3)
+    assert.deepStrictEqual(discoveredClusterNodes["192-168-1-1-6379"].replicas, [
+      { id: REPLICA_1, host: "192.168.1.2", port: 6379 },
+    ])
+    assert.deepStrictEqual([...nodeIds].sort(), [NODE_1, NODE_2, NODE_3, REPLICA_1].sort())
+  })
+
+  for (const [name, badId, position] of [
+    ["a primary node id of __proto__", "__proto__", "primary"],
+    ["a primary node id with 39 hex characters", "1".repeat(39), "primary"],
+    ["an upper-case primary node id", "A".repeat(40), "primary"],
+    ["a replica node id of __proto__", "__proto__", "replica"],
+    ["a missing replica node id", undefined, "replica"],
+  ] as const) {
+    it(`rejects a CLUSTER SLOTS reply with ${name}`, async () => {
+      const reply = position === "primary"
+        ? [[0, 16383, ["192.168.1.1", 6379, badId]]]
+        : [[0, 16383, ["192.168.1.1", 6379, NODE_1], ["192.168.1.2", 6379, badId]]]
+      const client = { customCommand: async () => reply } as any
+      const errors = mock.method(console, "error", () => {})
+      try {
+        await assert.rejects(
+          discoverCluster(client, { connectionDetails: DEFAULT_PAYLOAD.connectionDetails }),
+          /Failed to discover cluster/,
+        )
+      } finally {
+        errors.mock.restore()
+      }
+    })
+  }
 
   it("does not copy caCertPath into discovered cluster node maps", async () => {
     const client = buildStandaloneMock({ clusterEnabled: "1" }) as any
