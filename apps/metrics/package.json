@@ -9,7 +9,7 @@
     "test": "vitest run --exclude 'src/__e2e__/**'",
     "test:watch": "vitest --exclude 'src/__e2e__/**'",
     "pretest:e2e": "npm run build --prefix ../../common && npm run build",
-    "test:e2e": "vitest run --no-file-parallelism src/__e2e__"
+    "test:e2e": "vitest run --config vitest.e2e.config.mjs"
   },
   "dependencies": {
     "@opentelemetry/api": "~1.10.0",

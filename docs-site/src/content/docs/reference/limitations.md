@@ -34,4 +34,5 @@ See [OpenTelemetry Export: Limitations](/features/otel-export/#limitations). In 
 - **Kubernetes metrics.** The collector-backed features (dashboard history, hot keys, big keys, command logs, Monitor) are not available in Kubernetes in this release.
 
 - **Metrics servers are per-primary only.** Each primary node gets its own metrics collector; replica nodes are not independently monitored.
+- **Hot keys from MONITOR and keys with `" `.** A key that contains a quote followed by a space is counted under a wrong name, because the MONITOR client splits the line at that point. Hot keys from hot slots are not affected.
 - **Key browser sample size.** The key browser scans up to approximately 1,000 keys across the cluster. Keys beyond this limit are not listed but can still be found using the search function, which uses SCAN with a MATCH pattern (the same mechanism, just filtered).

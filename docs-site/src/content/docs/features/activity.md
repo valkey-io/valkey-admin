@@ -55,6 +55,8 @@ This creates a repeating cycle: capture for *duration*, pause for *interval*, ca
 
 In both modes, hot keys are aggregated across all monitored nodes and sorted by access count.
 
+Valkey Admin counts each key under its exact bytes, so a key with a space or a newline counts as one key. A key that is not valid UTF-8 shows with `\x` escapes for the bytes that are not printable, as in the key browser. A key that contains a quote followed by a space (`" `) is counted under a wrong name, because the MONITOR client splits the line at that point.
+
 If some nodes are unreachable when monitoring starts, the reachable nodes still start (and apply any changed settings); monitoring is reported as running, and the failed nodes are listed in a separate partial-data warning.
 
 :::caution
