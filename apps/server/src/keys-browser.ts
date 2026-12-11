@@ -1026,37 +1026,25 @@ async function updateSetKey(
   deletedSetItems?: string[],
   newSetItems?: string[],
 ) {
-  // Remove all deleted and replaced members first, then add all edited and new members.
+  // Add all edited and new members first, then remove all deleted and replaced members.
+  // Adding first keeps the set from emptying, which would delete the key and its TTL.
   const toAdd = new Set([...updates.map(({ newValue }) => newValue), ...(newSetItems ?? [])])
   const toRemove = [...(deletedSetItems ?? []), ...updates.map(({ oldValue }) => oldValue)]
     .filter((value) => !toAdd.has(value))
 
-  if (client instanceof GlideClient) {
-    const batch = new Batch(true)
+  const BatchClass = client instanceof GlideClusterClient ? ClusterBatch : Batch
+  const batch = new BatchClass(true)
 
-    if (toRemove.length > 0) batch.customCommand(["SREM", key, ...toRemove])
-    if (toAdd.size > 0) batch.customCommand(["SADD", key, ...toAdd])
+  if (toAdd.size > 0) batch.customCommand(["SADD", key, ...toAdd])
+  if (toRemove.length > 0) batch.customCommand(["SREM", key, ...toRemove])
 
-    if (ttl && ttl > 0) {
-      batch.customCommand(["EXPIRE", key, ttl.toString()])
-    }
-
-    await client.exec(batch, true)
+  if (ttl && ttl > 0) {
+    batch.customCommand(["EXPIRE", key, ttl.toString()])
   }
-  else if (client instanceof GlideClusterClient) {
-    const batch = new ClusterBatch(true)
 
-    if (toRemove.length > 0) batch.customCommand(["SREM", key, ...toRemove])
-    if (toAdd.size > 0) batch.customCommand(["SADD", key, ...toAdd])
-
-    if (ttl && ttl > 0) {
-      batch.customCommand(["EXPIRE", key, ttl.toString()])
-    }
-
-    await client.exec(batch, true)
-  } else {
-    throw new Error("Unsupported client type")
-  }
+  // Each client's exec only accepts its own batch type.
+  if (client instanceof GlideClusterClient) await client.exec(batch as ClusterBatch, true)
+  else await client.exec(batch as Batch, true)
 }
 
 async function updateZSetKey(

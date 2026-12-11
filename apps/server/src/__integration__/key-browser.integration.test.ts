@@ -92,25 +92,25 @@ describe("integration / key browser / set edits", async () => {
     await ws.close()
   })
 
-  const createSet = async (members: string[]) => {
+  const createSet = async (members: string[], ttl?: number) => {
     const key = `it:${randomUUID()}:set`
     createdKeys.push(key)
-    ws.send({ type: VALKEY.KEYS.addKeyRequested, payload: { connectionId, key, keyType: "set", values: members } })
+    ws.send({ type: VALKEY.KEYS.addKeyRequested, payload: { connectionId, key, keyType: "set", values: members, ttl } })
     await ws.waitFor(VALKEY.KEYS.addKeyFulfilled, 10000)
     return key
   }
 
-  // Saves the edit and returns the members the server reads back from Valkey afterwards.
+  // Saves the edit and returns the members and TTL the server reads back from Valkey afterwards.
   const saveSetEdit = async (key: string, setUpdates: { oldValue: string; newValue: string }[]) => {
     ws.send({ type: VALKEY.KEYS.updateKeyRequested, payload: { connectionId, key, keyType: "set", setUpdates } })
     const msg = await ws.waitFor(VALKEY.KEYS.updateKeyFulfilled, 10000)
-    return [...(msg.payload?.key?.elements ?? [])].sort()
+    return { members: [...(msg.payload?.key?.elements ?? [])].sort(), ttl: msg.payload?.key?.ttl as number }
   }
 
   it("keeps both members when two members are swapped", async () => {
     const key = await createSet(["a", "b"])
 
-    const members = await saveSetEdit(key, [
+    const { members } = await saveSetEdit(key, [
       { oldValue: "a", newValue: "b" },
       { oldValue: "b", newValue: "a" },
     ])
@@ -121,12 +121,21 @@ describe("integration / key browser / set edits", async () => {
   it("keeps every edited member when edits chain into each other", async () => {
     const key = await createSet(["1", "2", "3"])
 
-    const members = await saveSetEdit(key, [
+    const { members } = await saveSetEdit(key, [
       { oldValue: "1", newValue: "2" },
       { oldValue: "2", newValue: "3" },
       { oldValue: "3", newValue: "4" },
     ])
 
     assert.deepEqual(members, ["2", "3", "4"])
+  })
+
+  it("keeps the TTL when the only member is replaced", async () => {
+    const key = await createSet(["a"], 3600)
+
+    const { members, ttl } = await saveSetEdit(key, [{ oldValue: "a", newValue: "b" }])
+
+    assert.deepEqual(members, ["b"])
+    assert.ok(ttl > 0, `expected the key to keep its TTL, got ${ttl}`)
   })
 })
