@@ -50,10 +50,12 @@ const renderRow = (status: string, role: "primary" | "replica" = "primary") => {
 describe("ClusterNodeRow", () => {
   beforeEach(() => mockNavigate.mockClear())
 
-  it("has no Connect button and no password prompt", () => {
+  it("renders a read-only health indicator with no Connect button and no password prompt", () => {
     const { dispatched } = renderRow(CONNECTED)
     expect(screen.queryByText("Not Connected")).toBeNull()
-    expect(document.querySelector("svg.lucide-power")).toBeNull()
+    const powerIcon = document.querySelector("svg.lucide-power")
+    expect(powerIcon).not.toBeNull()
+    fireEvent.click(powerIcon!)
     expect(screen.queryByRole("dialog")).toBeNull()
     expect(dispatched).toEqual([])
   })

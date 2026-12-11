@@ -1,10 +1,11 @@
-import { LayoutDashboard, Terminal, Server } from "lucide-react"
+import { LayoutDashboard, Terminal, PowerIcon, Loader2, Server } from "lucide-react"
 import { useNavigate, useParams } from "react-router"
 import { useSelector } from "react-redux"
-import { CONNECTED } from "@common/src/constants.ts"
+import { CONNECTED, CONNECTING, ERROR } from "@common/src/constants.ts"
 import { calculateHitRatio } from "@common/src/cache-hit-ratio.ts"
 import { formatBytes } from "@common/src/bytes-conversion.ts"
 import { TooltipProvider } from "@radix-ui/react-tooltip"
+import { getNodeHealthStatus } from "./node-health"
 import { Badge } from "../ui/badge"
 import { CustomTooltip } from "../ui/tooltip"
 import { Button } from "../ui/button"
@@ -49,7 +50,10 @@ export function ClusterNodeRow({
   const navigate = useNavigate()
   // `id` is the cluster connection. Node pages use its client.
   const { id: connectionId } = useParams<{ id: string }>()
-  const isConnected = useSelector(selectStatus(connectionId!)) === CONNECTED
+  const connectionStatus = useSelector(selectStatus(connectionId!))
+  const isConnected = connectionStatus === CONNECTED
+  const isConnecting = connectionStatus === CONNECTING
+  const isError = connectionStatus === ERROR
   const nodePage = (page: "dashboard" | "sendcommand") => `/${clusterId}/${connectionId}/nodes/${dataKey}/${page}`
 
   const hasLimit = hasMemoryLimit(utilization)
@@ -71,6 +75,12 @@ export function ClusterNodeRow({
     ? calculateHitRatio(Number(nodeData.keyspace_hits) || 0, Number(nodeData.keyspace_misses) || 0)
     : "—"
 
+  const nodeHealth = getNodeHealthStatus({
+    isConnected,
+    isConnecting,
+    isError,
+    hasNodeData: Boolean(nodeData),
+  })
   return (
     <tr
       className={cn(
@@ -141,6 +151,25 @@ export function ClusterNodeRow({
         {role === "primary" && (
           <TooltipProvider>
             <div className="flex items-center justify-center gap-2">
+              <CustomTooltip content={nodeHealth.label}>
+                {isConnecting ? (
+                  <Loader2
+                    className="animate-spin text-yellow-500"
+                    size={21}
+                  />
+                ) : (
+                  <PowerIcon
+                    aria-label={nodeHealth.label}
+                    className={cn(
+                      "rounded-full p-0.5 border-2",
+                      nodeHealth.color === "green" && "text-green-500 border-green-500",
+                      nodeHealth.color === "red" && "text-red-500 border-red-500",
+                      nodeHealth.color === "yellow" && "text-yellow-500 border-yellow-500",
+                    )}
+                    size={21}
+                  />
+                )}
+              </CustomTooltip>
               <CustomTooltip content="Dashboard">
                 <Button
                   aria-label="Dashboard"
