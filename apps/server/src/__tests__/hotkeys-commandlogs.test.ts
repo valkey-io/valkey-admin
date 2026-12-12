@@ -153,6 +153,37 @@ describe("hotKeysRequested reply shape", () => {
     assert.strictEqual(sent.payload.clusterSlotStatsEnabled, true)
     assert.ok(fetchCalls[0].includes("useHotSlots=true"))
   })
+  for (const [name, info, stats, expectPolicy, expectSlots, useHotSlots] of [
+    ["both reads fail", null, null, undefined, undefined, true],
+    ["INFO omits the policy", "# Memory", [["cpu-usec", 1]], undefined, true, true],
+    ["only stats fail", "maxmemory_policy:noeviction", null, "noeviction", undefined, false],
+    ["stats are confirmed disabled", null, [["key-count", 1]], undefined, false, false],
+  ] as const) {
+    it(`preserves request flags only for unavailable readings: ${name}`, async () => {
+      metricsServerMap.set("node-1", { metricsURI: "http://localhost:9001" })
+      const fetchCalls = mockFetch({ nodeId: "node-1", hotKeys: [], checkAt: 0, monitorRunning: true, lastCollectedAt: null })
+      const client = {
+        async info() {
+          if (info === null) throw new Error("unavailable")
+          return info
+        },
+        async customCommand() {
+          if (stats === null) throw new Error("unavailable")
+          return stats
+        },
+      }
+      await hotKeysRequested({ ...deps(), clients: new Map([["node-1", { client }]]) })({
+        type: VALKEY.HOTKEYS.hotKeysRequested,
+        payload: { connectionId: "node-1", clusterId: "cluster-1", lfuEnabled: true, clusterSlotStatsEnabled: true },
+      } as any)
+
+      assert.strictEqual(fetchCalls[0].includes("useHotSlots=true"), useHotSlots)
+      const { payload } = JSON.parse(messages[0])
+      assert.strictEqual(payload.keyEvictionPolicy, expectPolicy)
+      assert.strictEqual(payload.clusterSlotStatsEnabled, expectSlots)
+    })
+  }
+
 })
 
 describe("commandLogsRequested reply shape", () => {

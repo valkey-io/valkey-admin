@@ -10,7 +10,7 @@ import {
 } from "valkey-common"
 import * as R from "ramda"
 import { withDeps, Deps, collectorFeaturesDisabled, KUBERNETES_METRICS_UNAVAILABLE } from "./utils"
-import { getKeyEvictionPolicy, getClusterSlotStatsEnabled } from "../utils"
+import { readKeyEvictionPolicy, readClusterSlotStatsEnabled } from "../utils"
 
 // One node's reply from the metrics server. Its tuples have no nodeId; the merge below adds it for HotKeysResponse.
 type MetricsHotKeysResponse = {
@@ -88,13 +88,13 @@ export const hotKeysRequested = withDeps<Deps, void>(
         const isCluster = Boolean(clusterId) || client.constructor.name === "GlideClusterClient"
         if (isCluster) {
           const [evictionPolicy, slotStats] = await Promise.all([
-            getKeyEvictionPolicy(client),
-            getClusterSlotStatsEnabled(client as never),
+            readKeyEvictionPolicy(client),
+            readClusterSlotStatsEnabled(client as never),
           ])
           liveKeyEvictionPolicy = evictionPolicy
           liveClusterSlotStatsEnabled = slotStats
         } else {
-          liveKeyEvictionPolicy = await getKeyEvictionPolicy(client)
+          liveKeyEvictionPolicy = await readKeyEvictionPolicy(client)
           liveClusterSlotStatsEnabled = false
         }
       } catch (err) {

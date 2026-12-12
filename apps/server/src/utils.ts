@@ -124,31 +124,35 @@ export async function isLastConnectedClusterNode(
   return connectedNodesByCluster.get(currentClusterId!)?.length === 1
 }
 
-export async function getKeyEvictionPolicy(client: GlideClient | GlideClusterClient) {
-  let keyEvictionPolicy: KeyEvictionPolicy = KEY_EVICTION_POLICY.NO_EVICTION
+export async function readKeyEvictionPolicy(client: GlideClient | GlideClusterClient): Promise<KeyEvictionPolicy | undefined> {
   try {
-    const infoResponse = await client.info([InfoOptions.Memory])
-    // Get the info response on any node in the cluster, since eviction policy is the same across all nodes
-    const anyNode = typeof infoResponse === "string" ? infoResponse : Object.values(infoResponse)[0]
-    const parsed = parseInfo(anyNode)
-    if (parsed["maxmemory_policy"]) {
-      keyEvictionPolicy = parsed["maxmemory_policy"].toLowerCase() as KeyEvictionPolicy
-    }
-  } catch (err) {
-    console.warn("Unable to get key eviction policy: ", err)
+    const reply = await client.info([InfoOptions.Memory])
+    const info = typeof reply === "string" ? reply : Object.values(reply)[0]
+    const policy = info && parseInfo(info)["maxmemory_policy"]
+    return policy ? policy.toLowerCase() as KeyEvictionPolicy : undefined
+  } catch {
+    console.warn("Unable to read the key eviction policy.")
+    return undefined
   }
-  return keyEvictionPolicy
 }
 
-export async function getClusterSlotStatsEnabled(clusterClient: GlideClusterClient) {
+export async function getKeyEvictionPolicy(client: GlideClient | GlideClusterClient) {
+  return (await readKeyEvictionPolicy(client)) ?? KEY_EVICTION_POLICY.NO_EVICTION
+}
+
+export async function readClusterSlotStatsEnabled(clusterClient: GlideClusterClient): Promise<boolean | undefined> {
   try {
     const result = await clusterClient.customCommand(["CLUSTER", "SLOT-STATS", "ORDERBY", "KEY-COUNT", "LIMIT", "1"])
     // cpu-usec is only present when cluster-slot-stats-enabled is yes
     return JSON.stringify(result).includes("cpu-usec")
   } catch {
-    console.warn("Cluster slot-stats is not enabled.")
-    return false
+    console.warn("Unable to read cluster slot stats.")
+    return undefined
   }
+}
+
+export async function getClusterSlotStatsEnabled(clusterClient: GlideClusterClient) {
+  return (await readClusterSlotStatsEnabled(clusterClient)) ?? false
 }
 
 /**
