@@ -23,6 +23,7 @@ import {
   getKeysRequested,
   getKeyTypeRequested,
   getKeyElementsRequested,
+  getKeyMetadataRequested,
   updateKeyRequested
 } from "./actions/keys"
 import { hotKeysRequested } from "./actions/hotkeys"
@@ -317,6 +318,7 @@ wss.on("connection", (ws: AliveWebSocket) => {
     [VALKEY.KEYS.getKeysRequested]: getKeysRequested,
     [VALKEY.KEYS.getKeyTypeRequested]: getKeyTypeRequested,
     [VALKEY.KEYS.getKeyElementsRequested]: getKeyElementsRequested,
+    [VALKEY.KEYS.getKeyMetadataRequested]: getKeyMetadataRequested,
     [VALKEY.KEYS.deleteKeyRequested]: deleteKeyRequested,
     [VALKEY.KEYS.addKeyRequested]: addKeyRequested,
     [VALKEY.KEYS.updateKeyRequested]: updateKeyRequested,

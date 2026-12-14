@@ -65,6 +65,9 @@ export const VALKEY = {
     getKeyElementsRequested: "getKeyElementsRequested",
     getKeyElementsFulfilled: "getKeyElementsFulfilled",
     getKeyElementsFailed: "getKeyElementsFailed",
+    getKeyMetadataRequested: "getKeyMetadataRequested",
+    getKeyMetadataFulfilled: "getKeyMetadataFulfilled",
+    getKeyMetadataFailed: "getKeyMetadataFailed",
   } as const),
   CLUSTER: makeNamespace( "valkeyCluster", {
     addCluster: "addCluster",
