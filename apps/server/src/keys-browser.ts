@@ -14,6 +14,7 @@ import pLimit from "p-limit"
 import { VALKEY, VALKEY_CLIENT } from "valkey-common"
 import { formatBytes } from "valkey-common"
 import { buildScanCommandArgs } from "./valkey-client-commands"
+import { ELEMENT_COUNT_COMMANDS, fetchKeyMetadataBatch, type BasicKeyMetadata } from "./key-metadata"
 
 // Largest value the Key Browser renders before showing a size warning; override via env.
 const keyValueSizeLimitBytes =
@@ -32,12 +33,9 @@ interface EnrichedKeyInfo {
   cursor?: string;
 }
 
-const pagedSizeCommands = new Map([
-  ["hash", "HLEN"],
-  ["set", "SCARD"],
-  ["list", "LLEN"],
-  ["zset", "ZCARD"],
-])
+const pagedSizeCommands = new Map<string, string>(
+  Object.entries(ELEMENT_COUNT_COMMANDS).filter(([type]) => type !== "stream"),
+)
 
 interface ElementPage {
   collectionSize: number;
@@ -257,9 +255,7 @@ async function getFullKeyInfo(
   }
 }
 
-type KeyMetadata = { type: string; ttl: number; size: number | null }
-
-async function fetchSingleKeyMetadata(client: GlideClient | GlideClusterClient, key: string): Promise<KeyMetadata> {
+async function fetchSingleKeyMetadata(client: GlideClient | GlideClusterClient, key: string): Promise<BasicKeyMetadata> {
   const [type, ttl, size] = await Promise.all([
     client.customCommand(["TYPE", key]) as Promise<string>,
     client.customCommand(["TTL", key]).catch(() => -1) as Promise<number>,
@@ -268,34 +264,10 @@ async function fetchSingleKeyMetadata(client: GlideClient | GlideClusterClient, 
   return { type, ttl, size }
 }
 
-const { PIPELINE_CHUNK_SIZE } = VALKEY_CLIENT
-
-async function fetchKeyMetadataBatch(client: GlideClient | GlideClusterClient, keys: string[]): Promise<KeyMetadata[]> {
-  const BatchClass = client instanceof GlideClusterClient ? ClusterBatch : Batch
-  const results: GlideReturnType[] = []
-
-  for (let i = 0; i < keys.length; i += PIPELINE_CHUNK_SIZE) {
-    const chunk = keys.slice(i, i + PIPELINE_CHUNK_SIZE)
-    const batch = new BatchClass(false)
-    for (const key of chunk) {
-      batch.customCommand(["TYPE", key])
-      batch.customCommand(["TTL", key])
-      batch.customCommand(["MEMORY", "USAGE", key])
-    }
-    const chunkResults = await client.exec(batch) as GlideReturnType[]
-    results.push(...chunkResults)
-  }
-
-  return keys.map((_, i) => {
-    const [type, ttl, size] = results.slice(i * 3, i * 3 + 3)
-    return { type: (type ?? "unknown") as string, ttl: (ttl ?? -1) as number, size: (size ?? null) as number | null }
-  })
-}
-
 export async function getKeyInfo(
   client: GlideClient | GlideClusterClient,
   key: string,
-  metadata?: KeyMetadata,
+  metadata?: BasicKeyMetadata,
   count?: number,
 ): Promise<EnrichedKeyInfo> {
   try {
@@ -317,7 +289,7 @@ export async function getKeyInfo(
       string,
       { sizeCmd: string; elementsCmd: string[] }
     > = {
-      stream: { sizeCmd: "XLEN", elementsCmd: ["XRANGE", key] },
+      stream: { sizeCmd: ELEMENT_COUNT_COMMANDS.stream, elementsCmd: ["XRANGE", key] },
       "rejson-rl": { sizeCmd: "", elementsCmd: ["JSON.GET", key] },
       string: { sizeCmd: "", elementsCmd: ["GET", key] },
     }
@@ -463,7 +435,7 @@ export async function getKeys(
     const allKeys = client instanceof GlideClusterClient ? await scanCluster(client, payload) : await scanStandalone(client, payload)
     const keyList = [...allKeys]
 
-    const metadata = await fetchKeyMetadataBatch(client, keyList)
+    const metadata = await fetchKeyMetadataBatch(client, keyList, false)
 
     const enrichedKeys = await Promise.all(
       keyList.map((key, i) =>
