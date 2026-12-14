@@ -1,5 +1,5 @@
 import express from "express"
-import { ORCHESTRATOR_AUTH_KEY_ENV, ORCHESTRATOR_AUTH_WINDOW_ENV, buildUrl, resolveOrchestratorAuthWindowMs } from "valkey-common"
+import { ORCHESTRATOR_AUTH_KEY_ENV, ORCHESTRATOR_AUTH_WINDOW_ENV, resolveOrchestratorAuthWindowMs } from "valkey-common"
 import { registerGcpTokenRefresh, unregisterGcpTokenRefresh } from "valkey-common"
 import { getConfig } from "./config.js"
 import * as Streamer from "./effects/ndjson-streamer.js"
@@ -16,9 +16,11 @@ import cpuFold from "./analyzers/calculate-cpu-usage.js"
 import memoryFold from "./analyzers/memory-metrics.js"
 import { bigKeysQuerySchema, cpuQuerySchema, memoryQuerySchema, parseQuery } from "./api-schema.js"
 import { sanitizeUrl } from "./utils/helpers.js"
-import { buildPingRequest, buildRegisterRequest, readOrchestratorKey } from "./utils/orchestrator-auth.js"
+import { readOrchestratorKey } from "./utils/orchestrator-auth.js"
+import { registerAndPing } from "./utils/register.js"
+import { runCollector } from "./collector-main.js"
 import { setupNdjsonCleaner, stopNdjsonCleaner } from "./effects/ndjson-cleaner.js"
-import { createValkeyClient } from "./valkey-client.js"
+import { createValkeyClient, readCollectorEnv } from "./valkey-client.js"
 import { scanBigKeys } from "./analyzers/scan-big-keys.js"
 import { maybeStartOtel } from "./otel/exporter.js"
 import { createLogger } from "./utils/logger.js"
@@ -166,14 +168,12 @@ async function main() {
   const backendServerPort = process.env.SERVER_PORT || "8080"
   const metricsBindHost = process.env.METRICS_BIND_HOST ?? "127.0.0.1"
   const metricsAdvertiseHost = process.env.METRICS_ADVERTISE_HOST ?? process.env.METRICS_HOST ?? "127.0.0.1"
+  let stopPing = () => {}
   const server = app.listen(port, metricsBindHost, async () => {
     const assignedPort = server.address().port
     const metricsAdvertisePort = Number(process.env.METRICS_ADVERTISE_PORT || assignedPort)
     const backendServerBase = `http://${backendServerHost}:${backendServerPort}`
-    const registerURI = buildUrl(backendServerBase, "/orchestrator/register")
-    const pingURI = buildUrl(backendServerBase, "/orchestrator/ping")
     const metricsServerUri = `http://${metricsAdvertiseHost}:${metricsAdvertisePort}`
-    let registerInFlight = null
 
     // Without key material every request would be rejected, so fail once
     // loudly. Spawned collectors receive this from the orchestrator; an
@@ -186,90 +186,21 @@ async function main() {
       return
     }
 
-    const registerWithServer = async () => {
-      if (registerInFlight) return registerInFlight
-
-      registerInFlight = (async () => {
-        try {
-          const request = buildRegisterRequest({
-            key: orchestratorKey,
-            nodeId: ownNodeId,
-            metricsServerUri,
-          })
-          if (!request) {
-            console.error("Could not sign the register request.")
-            return false
-          }
-
-          console.debug("Sending Register request to ", registerURI)
-          const response = await fetch(registerURI, { method: "POST", ...request })
-
-          const text = await response.text()
-
-          if (!response.ok) {
-            console.error("Register failed:", response.status, text)
-            return false
-          }
-
-          console.log("Register success:", text)
-          return true
-        } catch (err) {
-          console.error("Register request failed:", err)
-          return false
-        } finally {
-          registerInFlight = null
-        }
-      })()
-
-      return registerInFlight
-    }
-
     console.debug(`listening on http://${metricsBindHost}:${assignedPort}`)
-
-    const registerWithRetry = async () => {
-      const maxAttempts = 30
-      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        const success = await registerWithServer()
-        if (success) return
-        if (attempt < maxAttempts) await new Promise((resolve) => setTimeout(resolve, 1000))
-      }
-      console.error("Failed to register with server after 30 attempts. Shutting down.")
-      shutdown()
-    }
-    await registerWithRetry()
-    // Base interval ±10% jitter
-    const pingIntervalMs = cfg.backend.ping_interval * (1 + (Math.random() * 2 - 1) * 0.1)
-    setInterval(async () => {
-      try {
-        const request = buildPingRequest({ key: orchestratorKey, nodeId: ownNodeId })
-        if (!request) {
-          console.error("Could not sign the ping request.")
-          return
-        }
-
-        const response = await fetch(pingURI, { method: "POST", ...request })
-
-        if (!response.ok) {
-          const text = await response.text()
-          console.debug("Ping failed:", response.status, text)
-          // The orchestrator answers 401 for an unknown node as well as for a
-          // bad credential, so a re-register is the recovery path for an entry
-          // that has been swept away.
-          if (response.status === 401) {
-            await registerWithServer()
-          }
-        } else {
-          console.debug(`Ping successful for node: ${ownNodeId}`)
-        }
-      } catch (err) {
-        console.debug("Ping request error:", err)
-      }
-    }, pingIntervalMs)
+    stopPing = await registerAndPing({
+      key: orchestratorKey,
+      subject: ownNodeId,
+      metricsServerUri,
+      serverBase: backendServerBase,
+      pingIntervalMs: cfg.backend.ping_interval,
+      onGiveUp: shutdown,
+    })
   })
 
   const shutdown = async () => {
     console.debug("shutting down")
     try {
+      stopPing()
       await stopNdjsonCleaner()
       await stopCollectors()
       await otel?.shutdown()
@@ -287,4 +218,22 @@ async function main() {
   process.on("SIGINT", shutdown)
   process.on("SIGTERM", shutdown)
 }
-main()
+
+// With VALKEY_ADMIN_COLLECTOR_NAME, the collector covers a whole cluster or
+// standalone node for the server's collector file. Without it, it covers the
+// one node in VALKEY_HOST and VALKEY_PORT.
+const start = () => {
+  let collector
+  try {
+    collector = readCollectorEnv(process.env)
+  } catch (err) {
+    console.error(err.message)
+    process.exit(1)
+  }
+  return collector ? runCollector(collector) : main()
+}
+
+start().catch((err) => {
+  console.error(`The collector could not start: ${err?.message ?? err}`)
+  process.exit(1)
+})

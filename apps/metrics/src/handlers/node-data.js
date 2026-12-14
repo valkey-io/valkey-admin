@@ -1,0 +1,130 @@
+import { calculateHotKeysFromHotSlots, calculateHotKeysFromMonitor } from "../analyzers/calculate-hot-keys.js"
+import cpuFold from "../analyzers/calculate-cpu-usage.js"
+import { enrichHotKeys } from "../analyzers/enrich-hot-keys.js"
+import memoryFold from "../analyzers/memory-metrics.js"
+import { scanBigKeys } from "../analyzers/scan-big-keys.js"
+import { bigKeysQuerySchema, cpuQuerySchema, memoryQuerySchema, parseQuery } from "../api-schema.js"
+import { toDisplayKey } from "../utils/valkey-bytes.js"
+import * as Streamer from "../effects/ndjson-streamer.js"
+import { COMMANDLOG_LARGE_REPLY, COMMANDLOG_LARGE_REQUEST, COMMANDLOG_SLOW, COMMANDLOG_TYPE, MONITOR } from "../utils/constants.js"
+import { getDashboardInfo } from "./info-handler.js"
+
+/**
+ * The data of one node of a collector for a cluster or a standalone node.
+ *
+ * Every function takes `{ target, query }`, where `target` is a collected
+ * node `{ nodeId, host, port }`, and returns the JSON body of the reply.
+ * The history comes from the node's own directory.
+ *
+ * @param {object} deps
+ * @param {object} deps.client - the collector's Glide client
+ * @param {boolean} deps.isCluster - send each command to the node with `routeByAddress`
+ * @param {(nodeId: string) => string} deps.nodeDir
+ * @param {(nodeId: string, epic: string) => object | undefined} deps.nodeMeta
+ * @param {() => number} deps.retentionStart - the oldest `since` to read
+ * @param {object} deps.cfg
+ */
+export const makeNodeData = ({ client, isCluster, nodeDir, nodeMeta, retentionStart, cfg }) => {
+  const routeOf = ({ host, port }) => (isCluster ? { type: "routeByAddress", host, port } : undefined)
+
+  // `since` and `until` stay inside the retention window.
+  const window = (query) => {
+    const oldest = retentionStart()
+    const since = query.since === undefined ? undefined : Math.max(query.since, oldest)
+    const until = query.until === undefined ? undefined : Math.max(query.until, oldest)
+    return { since, until }
+  }
+
+  const memory = async ({ target, query }) => {
+    const { maxPoints, ...rest } = parseQuery(memoryQuerySchema)(query)
+    const { since, until } = window(rest)
+    return Streamer.memory({ ...memoryFold({ maxPoints, since, until }), since, until, dir: nodeDir(target.nodeId) })
+  }
+
+  const cpu = async ({ target, query }) => {
+    const { maxPoints, tolerance, ...rest } = parseQuery(cpuQuerySchema)(query)
+    const { since, until } = window(rest)
+    return Streamer.cpu({ ...cpuFold({ maxPoints, tolerance, since, until }), since, until, dir: nodeDir(target.nodeId) })
+  }
+
+  const info = ({ target }) => getDashboardInfo(client, routeOf(target))
+
+  const slowlogLen = async ({ target }) => ({ rows: await Streamer.slowlog_len({ dir: nodeDir(target.nodeId) }) })
+
+  const bigKeys = async ({ target, query }) => {
+    const result = await scanBigKeys(client, { ...parseQuery(bigKeysQuerySchema)(query), route: routeOf(target) })
+    return { ...result, nodeId: target.nodeId }
+  }
+
+  const COMMANDLOG_EPIC = {
+    [COMMANDLOG_TYPE.SLOW]: [COMMANDLOG_SLOW, Streamer.commandlog_slow],
+    [COMMANDLOG_TYPE.LARGE_REQUEST]: [COMMANDLOG_LARGE_REQUEST, Streamer.commandlog_large_request],
+    [COMMANDLOG_TYPE.LARGE_REPLY]: [COMMANDLOG_LARGE_REPLY, Streamer.commandlog_large_reply],
+  }
+
+  const latestByTsFold = () => ({
+    seed: null,
+    reducer: (acc, curr) => (acc == null || curr.ts > acc.ts ? curr : acc),
+    finalize: (acc) => (acc ? [acc] : []),
+  })
+
+  const commandLog = async ({ target, query }) => {
+    const entry = Object.hasOwn(COMMANDLOG_EPIC, query.type ?? "") ? COMMANDLOG_EPIC[query.type] : undefined
+    if (!entry) throw new BadRequest("type must be slow, large-request or large-reply")
+    const [epic, stream] = entry
+    const meta = nodeMeta(target.nodeId, epic)
+    if (meta?.error && !meta.lastUpdatedAt) throw new NodeUnavailable(meta.error)
+    if (!meta?.lastUpdatedAt) return { checkAt: null, lastUpdatedAt: null, nodeId: target.nodeId }
+    const count = Number(query.count) || 100
+    const rows = (await stream({ ...latestByTsFold(), dir: nodeDir(target.nodeId) }))
+      .map((row) => ({ ...row, values: row.values?.slice(0, count) ?? [] }))
+      .filter((row) => row.values.length > 0)
+    return { count: Math.max(1, Math.min(500, count)), rows, lastUpdatedAt: meta.lastUpdatedAt, nodeId: target.nodeId }
+  }
+
+  const hotKeys = async ({ target, query }) => {
+    const count = Number(query.count) || 50
+    const route = routeOf(target)
+    if (query.useHotSlots === "true") {
+      const hotKeys = (await calculateHotKeysFromHotSlots(client, { count, route }).then(enrichHotKeys(client, { route })))
+        .map(([key, ...rest]) => [toDisplayKey(key), ...rest])
+      return { hotKeys, nodeId: target.nodeId, lastCollectedAt: Date.now() }
+    }
+    const cutoff = cfg.epics.find((e) => e.name === MONITOR)?.cutoffFrequency ?? 100
+    const rows = await Streamer.monitor({ dir: nodeDir(target.nodeId) })
+    const lastCollectedAt = rows.at(-1)?.ts ? rows.at(-1).ts * 1000 : null
+    const hotKeys = (await enrichHotKeys(client, { route })(calculateHotKeysFromMonitor({ limit: count, cutoff })(rows)))
+      .map(([key, ...rest]) => [toDisplayKey(key), ...rest])
+    return { hotKeys, nodeId: target.nodeId, lastCollectedAt, monitorRunning: false, checkAt: null, startedAt: null }
+  }
+
+  return {
+    memory,
+    cpu,
+    info,
+    "slowlog_len": slowlogLen,
+    "big-keys": bigKeys,
+    "commandlog": commandLog,
+    "hot-keys": hotKeys,
+  }
+}
+
+/** The routes that `GET /cluster/:route` serves, with one `NodeResult` for each collected node. */
+export const CLUSTER_ROUTES = ["commandlog", "hot-keys", "big-keys"]
+
+/** A query that is not valid. The route answers 400. */
+export class BadRequest extends Error {}
+
+/** A node whose data cannot be read now. The node route answers 503. */
+export class NodeUnavailable extends Error {}
+
+/**
+ * Run one node handler on every target, at the same time. A failed node
+ * gives `{ success: false, message }`, and the others are not held back.
+ */
+export const forEachNode = async (targets, handler, query) => {
+  const settled = await Promise.allSettled(targets.map((target) => handler({ target, query })))
+  return targets.map(({ nodeId }, i) => (settled[i].status === "fulfilled"
+    ? { nodeId, success: true, message: "", data: settled[i].value }
+    : { nodeId, success: false, message: settled[i].reason?.message ?? String(settled[i].reason) }))
+}

@@ -1,5 +1,6 @@
 import { makeFetcher } from "./effects/fetchers.js"
 import { makeMonitorStream, connectMonitor } from "./effects/monitor-stream.js"
+import { computeCapacity } from "./effects/capacity.js"
 import { makeNdjsonWriter } from "./effects/ndjson-writer.js"
 import { startCollector } from "./epics/collector-rx.js"
 import { MONITOR } from "./utils/constants.js"
@@ -19,17 +20,6 @@ const updateCollectorMeta = (name, patch) => {
   const next = { ...prev, ...patch }
   collectorsState[name] = next
   return next
-}
-
-const MIN_FILE_SIZE = 256 * 1024         // 256 KB
-const MAX_FILE_SIZE = 10 * 1024 * 1024  // 10 MB
-const MIN_FILES = 4
-
-const computeCapacity = (retentionMb) => {
-  const capacityBytes = retentionMb * 1024 * 1024
-  const maxFileSize = Math.min(MAX_FILE_SIZE, Math.max(MIN_FILE_SIZE, Math.floor(capacityBytes / MIN_FILES)))
-  const maxFiles = Math.max(MIN_FILES, Math.floor(capacityBytes / maxFileSize))
-  return { maxFiles, maxFileSize }
 }
 
 // Use it in endpoints to return metadata to server then to UI

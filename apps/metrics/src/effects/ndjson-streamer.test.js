@@ -77,6 +77,32 @@ describe("ndjson-streamer", () => {
   })
 
   describe("streamNdjson", () => {
+    it("reads the files of the dir option in place of the data dir", async () => {
+      readline.createInterface.mockReturnValue(createAsyncIterator(createNdjsonLines(2)))
+
+      const { streamNdjson } = await import("./ndjson-streamer.js")
+      const result = await streamNdjson("test_prefix", { dir: "/test/data/node-a" })
+
+      expect(fs.promises.readdir).toHaveBeenCalledWith("/test/data/node-a")
+      expect(fs.createReadStream.mock.calls[0][0]).toMatch(/^\/test\/data\/node-a\/test_prefix_/)
+      expect(result).toHaveLength(2)
+    })
+
+    it("returns no rows for a node dir that does not exist yet", async () => {
+      const missing = Object.assign(new Error("ENOENT"), { code: "ENOENT" })
+      fs.promises.readdir.mockRejectedValueOnce(missing)
+
+      const { memory } = await import("./ndjson-streamer.js")
+      await expect(memory({ dir: "/test/data/new-node" })).resolves.toEqual([])
+    })
+
+    it("still fails for another read error", async () => {
+      fs.promises.readdir.mockRejectedValueOnce(Object.assign(new Error("EACCES"), { code: "EACCES" }))
+
+      const { streamNdjson } = await import("./ndjson-streamer.js")
+      await expect(streamNdjson("test_prefix", { dir: "/test/data/node-a" })).rejects.toThrow("EACCES")
+    })
+
     it("reads today's file when the filesystem records no creation time, as in Docker", async () => {
       fs.promises.stat.mockResolvedValue({ birthtime: new Date(0), mtime: new Date() })
       readline.createInterface.mockReturnValue(createAsyncIterator(createNdjsonLines(3)))

@@ -1,6 +1,6 @@
 import * as R from "ramda"
 import { Heap } from "heap-js"
-import { Batch, Decoder } from "@valkey/valkey-glide"
+import { Batch, ClusterBatch, Decoder } from "@valkey/valkey-glide"
 import { VALKEY_CLIENT } from "../../../../common/src/constants.js"
 import { decodeMonitorArg } from "../effects/monitor-args.js"
 import { toValkeyKey } from "../utils/valkey-bytes.js"
@@ -104,9 +104,11 @@ export const calculateHotKeysFromMonitor = ({ limit, cutoff }) => (rows) => {
   )([...counts.values()])
 }
 
-// Must have maxmemory-policy set to lfu*
-export const calculateHotKeysFromHotSlots = async (client, { count = 50 } = {}) => {
-  const hotSlots = await getHotSlots(client)
+// Must have maxmemory-policy set to lfu*. With `route`, every command goes to
+// that node of a cluster client, and the batches are `ClusterBatch`.
+export const calculateHotKeysFromHotSlots = async (client, { count = 50, route } = {}) => {
+  const routed = route ? { route } : {}
+  const hotSlots = await getHotSlots(client, 50, route)
   const slotPromises = hotSlots.map(async (slot) => {
     const slotId = slot["slotId"]
     const keys = []
@@ -117,7 +119,7 @@ export const calculateHotKeysFromHotSlots = async (client, { count = 50 } = {}) 
       // Bytes, so a key that is not valid UTF-8 does not fail the scan.
       const [nextCursor, scannedKeys] = await client.customCommand(
         ["SCAN", cursor.toString(), "COUNT", "1"],
-        { decoder: Decoder.Bytes },
+        { decoder: Decoder.Bytes, ...routed },
       )
       cursor = Number(nextCursor.toString())
       keys.push(...scannedKeys)
@@ -136,11 +138,11 @@ export const calculateHotKeysFromHotSlots = async (client, { count = 50 } = {}) 
   const freqResults = []
   for (let i = 0; i < allKeys.length; i += PIPELINE_CHUNK_SIZE) {
     const chunk = allKeys.slice(i, i + PIPELINE_CHUNK_SIZE)
-    const batch = new Batch(false)
+    const batch = route ? new ClusterBatch(false) : new Batch(false)
     for (const { key } of chunk) {
       batch.customCommand(["OBJECT", "FREQ", key])
     }
-    const chunkResults = await client.exec(batch)
+    const chunkResults = await client.exec(batch, undefined, route ? routed : undefined)
     freqResults.push(...chunkResults)
   }
 

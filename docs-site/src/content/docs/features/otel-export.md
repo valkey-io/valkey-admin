@@ -134,6 +134,8 @@ In Prometheus, `service.instance.id` becomes the `instance` label, `service.name
 
 The collector does not set `service.namespace`. To set it, or to add other attributes, use `OTEL_RESOURCE_ATTRIBUTES`. That variable cannot change `service.name` or `service.instance.id`.
 
+A later version runs one collector for each entry of the [collector file](/configuration/collectors/). That collector exports one series set for each collected primary, and sets `service.namespace` to the collector name. The collector name replaces any `service.namespace` from `OTEL_RESOURCE_ATTRIBUTES`, so you can group the series by cluster.
+
 ## Series Count
 
 The number of series for a deployment is:

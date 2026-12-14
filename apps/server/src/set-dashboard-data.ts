@@ -155,6 +155,7 @@ export async function setClusterDashboardData(
 ) {
   try {
     const [rawInfo, { clusterNodes, topologyError }] = await Promise.all([
+      // GLIDE-2.7: use infoWithPartialResults, so one slow node does not fail the cluster dashboard.
       client.info(),
       refreshClusterNodes(clusterId, client, state),
     ])

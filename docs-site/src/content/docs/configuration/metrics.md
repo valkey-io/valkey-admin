@@ -75,6 +75,32 @@ These apply only to the epic named `monitor` and control the `MONITOR`-based hot
 | `maxCommandsPerRun` | Hard cap on commands captured per cycle. Cycle ends early when reached. | `1000000` |
 | `cutoffFrequency` | Minimum access count for a key to appear in results. | `100` |
 
+## Collector for a Cluster or a Standalone Node
+
+:::note[Not active yet]
+The server starts collectors in this mode in a later version, from the [collector file](/configuration/collectors/). In this version, no part of Valkey Admin uses it.
+:::
+
+When `VALKEY_ADMIN_COLLECTOR_NAME` is set, one collector process covers a whole cluster or one standalone node. It reads the `VALKEY_ADMIN_COLLECTOR_*` variables below in place of the `VALKEY_*` variables. The server sets them from one entry of the collector file. The collector:
+
+- Opens one client with the collector account. For a cluster seed, the client is a cluster client.
+- Reads `CLUSTER SHARDS` once for each shortest `poll_ms`, and collects the primaries that serve slots and are `online`. A failover, scale-out or scale-in needs no restart. A node that is out of the targets for 60 s is removed, and its files stay until retention deletes them. For a standalone seed, it reads `INFO server` and collects the seed only.
+- Sends one `INFO` for each epic to each collected node. With the default settings, each primary gets 2 `INFO` calls for each 5 s, and one node gets 1 `CLUSTER SHARDS`.
+- Writes the data of each node to `DATA_DIR/<nodeId>/`. `<nodeId>` is the node address, `<host>-<port>` with each other character changed to `-`.
+- Serves the data of each node under `/nodes/<nodeId>/`, and the topology at `/topology`.
+- Registers with the subject `collector:<name>`.
+
+| Variable | Value |
+|----------|-------|
+| `VALKEY_ADMIN_COLLECTOR_NAME` | The collector name from the collector file |
+| `VALKEY_ADMIN_COLLECTOR_SEED_HOST`, `VALKEY_ADMIN_COLLECTOR_SEED_PORT` | The seed node |
+| `VALKEY_ADMIN_COLLECTOR_AUTH_TYPE` | `password`, `iam` or `gcp-iam` |
+| `VALKEY_ADMIN_COLLECTOR_USERNAME`, `VALKEY_ADMIN_COLLECTOR_PASSWORD` | The collector account |
+| `VALKEY_ADMIN_COLLECTOR_AWS_REGION`, `VALKEY_ADMIN_COLLECTOR_REPLICATION_GROUP_ID` | For `iam` |
+| `VALKEY_ADMIN_COLLECTOR_TLS`, `VALKEY_ADMIN_COLLECTOR_VERIFY_CERT` | `true` or `false`. The CA comes from `VALKEY_CA_CERT_PATH`. |
+
+The client uses a request timeout of 2 s and the client name `valkey_admin_collector_<name>`.
+
 ## Connecting to Valkey
 
 Connection details come **only** from environment variables. The YAML never carries them, because in the default deployment the server injects them when it spawns a metrics child.
