@@ -1,0 +1,335 @@
+import { describe, expect, it, vi } from "vitest"
+
+vi.mock("@valkey/valkey-glide", () => {
+  class RequestError extends Error {}
+  class TimeoutError extends RequestError {}
+  class ConnectionError extends RequestError {}
+  class ClosingError extends Error {}
+  return { RequestError, TimeoutError, ConnectionError, ClosingError }
+})
+
+import { TimeoutError } from "@valkey/valkey-glide"
+
+import { PAGES, checkAccess, featuresOf } from "./check.js"
+import { parseClientList } from "./bind.js"
+import { readGetUser } from "./getuser.js"
+
+const A = { nodeId: "10-0-0-1-7001", host: "10.0.0.1", port: 7001 }
+const B = { nodeId: "10-0-0-2-7002", host: "10.0.0.2", port: 7002 }
+const NONCE = "valkey_admin_0123456789abcdef01234567"
+const HASH = "3fefba7a994c7ad58b039c08ead62750a38144233c1ff3d8b6a6fce310f7cfbe"
+
+const kv = (record) => Object.entries(record).map(([key, value]) => ({ key, value }))
+const getUserReply = ({ keys = "~*", databases = "alldbs", selectors = [], commands = "+@all" } = {}) => kv({
+  flags: ["on"], passwords: [HASH], commands, keys, channels: "&*", databases, selectors,
+})
+const clientLine = (fields) => Object.entries({
+  id: 7, addr: "127.0.0.1:5000", laddr: "127.0.0.1:7001", fd: 9, name: NONCE, age: 0, idle: 0, flags: "N", db: 0, cmd: "ping", user: "alice",
+  ...fields,
+}).map(([k, v]) => `${k}=${v}`).join(" ")
+
+class NoPerm extends Error {}
+
+/**
+ * A fake cluster client. `nodes` maps a port to the behavior of that node:
+ * `{ list, getUser, dryrun(user, args), down, dryrunNoPerm, version }`.
+ */
+const fakeClient = (nodes) => {
+  const calls = []
+  /** The ACL commands that were sent before the first reply of each port. */
+  const firstRound = new Map()
+  const answered = new Set()
+  const answer = (port, args) => {
+    const node = nodes[port]
+    if (node.down) throw new TimeoutError("timed out")
+    const [cmd, sub] = args.map(String)
+    if (cmd === "CLIENT" && sub === "LIST") {
+      if (node.clientListNoPerm) throw new NoPerm("User va_collector has no permissions to run the 'client|list' command")
+      if (args[2] === "NAME" && node.noNameFilter) throw new Error("ERR syntax error")
+      return node.list ?? ""
+    }
+    if (cmd === "ACL" && sub === "GETUSER") {
+      if (node.dryrunNoPerm) throw new NoPerm("User va_collector has no permissions to run the 'acl|getuser' command")
+      return node.getUser === undefined ? getUserReply() : node.getUser
+    }
+    if (cmd === "ACL" && sub === "DRYRUN") {
+      if (node.dryrunNoPerm) throw new NoPerm("User va_collector has no permissions to run the 'acl|dryrun' command")
+      return node.dryrun ? node.dryrun(String(args[2]), args.slice(3)) : "OK"
+    }
+    throw new Error(`unexpected ${args.join(" ")}`)
+  }
+  return {
+    calls,
+    firstRound,
+    customCommand: vi.fn(async (args, options) => {
+      const port = options.route.port
+      calls.push({ kind: "command", port, args })
+      if (String(args[0]) === "ACL" && !answered.has(port)) {
+        if (!firstRound.has(port)) firstRound.set(port, [])
+        firstRound.get(port).push(args)
+      }
+      // Every reply comes after the commands of this tick, as from a node.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      if (String(args[0]) === "ACL") answered.add(port)
+      return answer(port, args)
+    }),
+  }
+}
+
+const twoNodes = (a = {}, b = {}) => ({
+  7001: { list: clientLine({ laddr: "127.0.0.1:7001" }), ...a },
+  7002: { list: clientLine({ laddr: "127.0.0.1:7002" }), ...b },
+})
+
+const run = (client, { page = "activity", expectedUser = "alice", nonce = NONCE, targets = [A, B] } = {}) =>
+  checkAccess({ client, isCluster: true, targets, nonce, expectedUser, page })
+
+const deepKeys = (value, out = new Set()) => {
+  if (Array.isArray(value)) value.forEach((v) => deepKeys(v, out))
+  else if (value && typeof value === "object") Object.entries(value).forEach(([k, v]) => { out.add(k); deepKeys(v, out) })
+  return out
+}
+
+describe("parseClientList", () => {
+  it("reads name, user and the other fields into a Map", () => {
+    const [entry] = parseClientList(clientLine({}) + "\n")
+    expect(entry).toBeInstanceOf(Map)
+    expect(entry.get("name")).toBe(NONCE)
+    expect(entry.get("user")).toBe("alice")
+  })
+
+  it("keeps a field named __proto__ as data", () => {
+    const [entry] = parseClientList("id=1 __proto__=x user=alice name=n\n")
+    expect(entry.get("__proto__")).toBe("x")
+    expect(Object.prototype.x).toBeUndefined()
+  })
+})
+
+describe("readGetUser", () => {
+  it("keeps only keys, databases and selectors, and drops the password hashes", () => {
+    const fields = readGetUser(getUserReply({ keys: "~app:* %R~*" }))
+    expect(fields).toEqual({ keys: ["~app:*", "%R~*"], databases: "alldbs", selectors: [] })
+    expect(JSON.stringify(fields)).not.toContain(HASH)
+  })
+
+  it("is null for a user that does not exist", () => {
+    expect(readGetUser(null)).toBeNull()
+  })
+})
+
+describe("checkAccess: binding", () => {
+  it("passes when the nonce is on a node with the expected user", async () => {
+    const verdict = await run(fakeClient(twoNodes({}, { list: "" })), { page: "dashboard" })
+    expect(verdict.binding).toEqual({ bound: true, users: ["alice"] })
+    expect(verdict.features.dashboard.state).toBe("allowed")
+  })
+
+  it("is not-bound when no node has the nonce", async () => {
+    const verdict = await run(fakeClient(twoNodes({ list: "" }, { list: "" })))
+    expect(verdict.binding).toEqual({ bound: false, users: [] })
+    for (const feature of Object.values(verdict.features)) expect(feature.state).toBe("not-bound")
+  })
+
+  it("is not-bound when the nonce shows another user", async () => {
+    const verdict = await run(fakeClient(twoNodes({ list: clientLine({ user: "mallory" }) })), { page: "dashboard" })
+    expect(verdict.binding).toEqual({ bound: false, users: ["alice", "mallory"] })
+    expect(verdict.features.dashboard.state).toBe("not-bound")
+  })
+
+  it("is not-bound for two users on one nonce on one node", async () => {
+    const list = [clientLine({ user: "alice" }), clientLine({ id: 8, user: "bob" })].join("\n")
+    const verdict = await run(fakeClient(twoNodes({ list })))
+    expect(verdict.binding.bound).toBe(false)
+  })
+
+  it("does not match a client name that only starts with the nonce", async () => {
+    const verdict = await run(fakeClient(twoNodes({ list: clientLine({ name: `${NONCE}x` }) }, { list: "" })))
+    expect(verdict.binding.bound).toBe(false)
+  })
+
+  it("uses CLIENT LIST TYPE normal before Valkey 9.0, and finds the nonce in it", async () => {
+    const list = [clientLine({ name: "other", user: "bob" }), clientLine({})].join("\n")
+    const client = fakeClient(twoNodes({ list, noNameFilter: true }, { list: "", noNameFilter: true }))
+    const verdict = await run(client, { page: "dashboard" })
+    expect(verdict.binding).toEqual({ bound: true, users: ["alice"] })
+    expect(client.calls.filter((c) => c.kind === "command").map((c) => c.args.join(" "))).toEqual(expect.arrayContaining([
+      "CLIENT LIST TYPE normal",
+    ]))
+  })
+
+  it("rejects a nonce that does not have the server's form, with no command", async () => {
+    const client = fakeClient(twoNodes())
+    await expect(run(client, { nonce: "valkey_admin_x" })).rejects.toThrow(/nonce/)
+    await expect(run(client, { nonce: "a b" })).rejects.toThrow(/nonce/)
+    expect(client.customCommand).not.toHaveBeenCalled()
+  })
+
+  it.each([["__proto__"], ["constructor"]])("works for the user name %s", async (user) => {
+    const verdict = await run(fakeClient(twoNodes({ list: clientLine({ user }) }, { list: "" })), { expectedUser: user, page: "dashboard" })
+    expect(verdict.binding).toEqual({ bound: true, users: [user] })
+    expect(verdict.features.dashboard.state).toBe("allowed")
+  })
+
+  it("rejects an empty user name", async () => {
+    await expect(run(fakeClient(twoNodes()), { expectedUser: "" })).rejects.toThrow(/user/)
+  })
+})
+
+describe("checkAccess: commands", () => {
+  it("allows every feature of the page when DRYRUN is OK on every node", async () => {
+    const verdict = await run(fakeClient(twoNodes()))
+    expect(Object.keys(verdict.features).sort()).toEqual(featuresOf("activity").sort())
+    for (const [name, feature] of Object.entries(verdict.features)) expect(feature.state, name).toBe("allowed")
+    expect(verdict.nodeIds).toEqual([A.nodeId, B.nodeId])
+  })
+
+  it("denies a feature with the DRYRUN reason and the node", async () => {
+    const denial = "User alice has no permissions to run the 'commandlog|get' command"
+    const dryrun = (user, args) => (String(args[0]) === "COMMANDLOG" ? denial : "OK")
+    const verdict = await run(fakeClient(twoNodes({}, { dryrun })))
+    expect(verdict.features.commandLogs).toMatchObject({
+      state: "denied",
+      reasons: [{ nodeId: B.nodeId, reason: "User alice has no permissions to run the 'commandlog|get' command" }],
+    })
+    expect(verdict.features.hotKeysMonitor.state).toBe("allowed")
+  })
+
+  it("denies when the user does not exist on a node", async () => {
+    const client = fakeClient(twoNodes({}, { getUser: null, dryrun: () => { throw new Error("ERR User 'alice' not found") } }))
+    const verdict = await run(client)
+    expect(verdict.features.commandLogs.state).toBe("denied")
+    expect(verdict.features.commandLogs.reasons[0].nodeId).toBe(B.nodeId)
+  })
+
+  it("gives not-verified for a node that does not reply, and names it", async () => {
+    const verdict = await run(fakeClient(twoNodes({}, { down: true })))
+    expect(verdict.features.commandLogs).toMatchObject({ state: "not-verified", nodeIds: [B.nodeId] })
+  })
+
+  it("lets denied win over not-verified", async () => {
+    const dryrun = () => "User alice has no permissions to run the 'commandlog|get' command"
+    const verdict = await run(fakeClient(twoNodes({ dryrun }, { down: true })))
+    expect(verdict.features.commandLogs.state).toBe("denied")
+  })
+
+  it("keeps the state of each node in the verdict", async () => {
+    const dryrun = () => "User alice has no permissions to run the 'info' command"
+    const verdict = await run(fakeClient(twoNodes({}, { dryrun })), { page: "dashboard" })
+    expect(verdict.features.dashboard.nodes).toEqual([
+      { nodeId: A.nodeId, state: "allowed" },
+      { nodeId: B.nodeId, state: "denied", reason: "User alice has no permissions to run the 'info' command" },
+    ])
+  })
+
+  it("sends every DRYRUN command and ACL GETUSER of a node before any reply, so the check is one round", async () => {
+    const client = fakeClient(twoNodes())
+    await run(client)
+    const acl = (port) => client.calls.filter((c) => c.port === port && String(c.args[0]) === "ACL").map((c) => c.args)
+    for (const port of [7001, 7002]) {
+      expect(acl(port).filter((args) => String(args[1]) === "GETUSER")).toHaveLength(1)
+      expect(client.firstRound.get(port)).toEqual(acl(port))
+      expect(acl(port).length).toBe(1 + featuresOf("activity").reduce((n, name) => n + PAGES.activity[name].commands.length, 0))
+    }
+  })
+
+  it("is denied, not not-verified, when Valkey answers with an error", async () => {
+    const client = fakeClient(twoNodes({}, { getUser: null, dryrun: () => { throw new Error("ERR User 'alice' not found") } }))
+    const verdict = await run(client, { page: "dashboard" })
+    expect(verdict.features.dashboard.state).toBe("denied")
+  })
+
+  it("checks TTL in every feature with a key gate", () => {
+    for (const page of Object.keys(PAGES)) {
+      for (const feature of Object.values(PAGES[page])) {
+        if (feature.keyGate) expect(feature.commands.some((args) => args[0] === "TTL"), feature.name).toBe(true)
+      }
+    }
+  })
+
+  it("has no SELECT in big keys, which reads database 0", () => {
+    expect(PAGES.activity.bigKeys.commands.some((args) => args[0] === "SELECT")).toBe(false)
+  })
+})
+
+describe("checkAccess: key gate", () => {
+  const verdictFor = (getUser, dryrun) => run(fakeClient(twoNodes({ getUser, dryrun }, { getUser, dryrun })))
+
+  it.each([["~*"], ["%R~*"], ["~app:* ~*"], ["%RW~*"]])("allows big keys and hot keys from slots for keys %s", async (keys) => {
+    const verdict = await verdictFor(getUserReply({ keys }))
+    expect(verdict.features.bigKeys.state).toBe("allowed")
+    expect(verdict.features.hotKeysSlots.state).toBe("allowed")
+  })
+
+  it.each([["~app:*"], ["%W~*"], [""], ["resetkeys"]])("denies big keys for keys %j with the key gate reason", async (keys) => {
+    const verdict = await verdictFor(getUserReply({ keys }))
+    expect(verdict.features.bigKeys.state).toBe("denied")
+    expect(verdict.features.bigKeys.reasons[0].reason).toMatch(/read access to all keys/)
+    expect(verdict.features.commandLogs.state).toBe("allowed")
+  })
+
+  it("denies a user with selectors", async () => {
+    const verdict = await verdictFor(getUserReply({ selectors: [kv({ commands: "+@all", keys: "~other:*" })] }))
+    expect(verdict.features.bigKeys).toMatchObject({ state: "denied" })
+    expect(verdict.features.bigKeys.reasons[0].reason).toBe("ACL selectors are not supported for this check yet.")
+  })
+
+  it("allows big keys for databases that include database 0, and denies the rest", async () => {
+    expect((await verdictFor(getUserReply({ databases: "db=0,2" }))).features.bigKeys.state).toBe("allowed")
+    const denied = await verdictFor(getUserReply({ databases: "db=2" }))
+    expect(denied.features.bigKeys.state).toBe("denied")
+    expect(denied.features.bigKeys.reasons[0].reason).toMatch(/database 0/)
+  })
+
+  it("needs all databases for hot keys from slots", async () => {
+    const verdict = await verdictFor(getUserReply({ databases: "db=0,2" }))
+    expect(verdict.features.hotKeysSlots.state).toBe("denied")
+    expect(verdict.features.bigKeys.state).toBe("allowed")
+  })
+
+  it("lets a DRYRUN denial win over a passed key gate", async () => {
+    const dryrun = (user, args) => (String(args[0]) === "TTL" ? "User alice has no permissions to access the '\u0001' key" : "OK")
+    const verdict = await verdictFor(getUserReply({ keys: "~*" }), dryrun)
+    expect(verdict.features.bigKeys.state).toBe("denied")
+    expect(verdict.features.bigKeys.reasons[0].reason).toContain("'\u0001' key")
+  })
+
+  it("has no password hash and no passwords field anywhere in the verdict", async () => {
+    const verdict = await verdictFor(getUserReply({ keys: "~app:*" }))
+    expect(deepKeys(verdict).has("passwords")).toBe(false)
+    expect(JSON.stringify(verdict)).not.toContain(HASH)
+  })
+})
+
+describe("checkAccess: an account with no ACL DRYRUN", () => {
+  it("gives check-unavailable for big keys, hot keys from slots and MONITOR, and probe for the rest", async () => {
+    const verdict = await run(fakeClient(twoNodes({ dryrunNoPerm: true }, { dryrunNoPerm: true })))
+    expect(verdict.features.bigKeys.state).toBe("check-unavailable")
+    expect(verdict.features.hotKeysSlots.state).toBe("check-unavailable")
+    expect(verdict.features.hotKeysMonitor.state).toBe("check-unavailable")
+    expect(verdict.features.monitor.state).toBe("check-unavailable")
+    expect(verdict.features.commandLogs).toMatchObject({ state: "not-verified", probe: true })
+  })
+
+  it("gives check-unavailable when the account has no CLIENT LIST", async () => {
+    const verdict = await run(fakeClient(twoNodes({ clientListNoPerm: true }, { clientListNoPerm: true })))
+    expect(verdict.binding.bound).toBe(false)
+    for (const feature of Object.values(verdict.features)) expect(feature.state).toBe("check-unavailable")
+  })
+})
+
+describe("checkAccess: pages", () => {
+  it("rejects a page that does not exist", async () => {
+    for (const page of ["nope", "__proto__", "constructor", "toString"]) {
+      await expect(run(fakeClient(twoNodes()), { page })).rejects.toThrow(/page/)
+    }
+  })
+
+  it("checks only the commands of the node dashboard for that page", async () => {
+    const client = fakeClient(twoNodes())
+    const verdict = await run(client, { page: "nodeDashboard", targets: [A] })
+    expect(Object.keys(verdict.features)).toEqual(["nodeDashboard"])
+    const dryruns = client.calls.filter((c) => String(c.args[1]) === "DRYRUN")
+    expect(dryruns.map((c) => c.args.slice(3).map(String).join(" "))).toEqual(["INFO", "MEMORY STATS"])
+    expect(client.calls.some((c) => String(c.args[1]) === "GETUSER")).toBe(false)
+  })
+})

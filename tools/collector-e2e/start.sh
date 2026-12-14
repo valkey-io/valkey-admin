@@ -113,16 +113,17 @@ else
   PROXY_PORTS="$4 $5 $6"
   # Each node announces its proxy port, so every client connection to a node
   # goes through a proxy. The bus port stays direct.
-  i=1
-  for port in $NODE_PORTS; do
-    proxy=$(echo "$PROXY_PORTS" | cut -d' ' -f$i)
-    start_node "$port" --cluster-enabled yes --cluster-config-file nodes.conf \
+  # wait_ping uses `i` and start_node sets `port`, so the loop keeps its own names.
+  node_index=1
+  for node_port in $NODE_PORTS; do
+    proxy=$(echo "$PROXY_PORTS" | cut -d' ' -f$node_index)
+    start_node "$node_port" --cluster-enabled yes --cluster-config-file nodes.conf \
       --cluster-node-timeout 3000 --cluster-databases 4 \
-      --cluster-announce-port "$proxy" --cluster-announce-bus-port "$((port + 10000))"
-    nohup node "$DIR/latency-proxy.mjs" --listen "$proxy" --target "$port" --delay "$LATENCY_MS" \
+      --cluster-announce-port "$proxy" --cluster-announce-bus-port "$((node_port + 10000))"
+    nohup node "$DIR/latency-proxy.mjs" --listen "$proxy" --target "$node_port" --delay "$LATENCY_MS" \
       --stats "$STATE_DIR/proxy-$proxy.json" > "$STATE_DIR/proxy-$proxy.log" 2>&1 &
     echo $! > "$STATE_DIR/proxy-$proxy.pid"
-    i=$((i + 1))
+    node_index=$((node_index + 1))
   done
   hosts=""
   for port in $NODE_PORTS; do hosts="$hosts 127.0.0.1:$port"; done

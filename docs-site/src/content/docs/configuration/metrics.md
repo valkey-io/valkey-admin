@@ -89,6 +89,7 @@ When `VALKEY_ADMIN_COLLECTOR_NAME` is set, one collector process covers a whole 
 - Writes the data of each node to `DATA_DIR/<nodeId>/`. `<nodeId>` is the node address, `<host>-<port>` with each other character changed to `-`.
 - Serves the data of each node under `/nodes/<nodeId>/`, and the topology at `/topology`.
 - Runs one shared MONITOR run on all collected nodes. `POST /monitor/start` and `POST /monitor/stop` take the Valkey user name of the user who starts or stops it, and `GET /monitor` shows who started and stopped the last run, and when. Each run opens a new MONITOR connection to each node with the collector account, and repeats every `monitoringInterval` until a user stops it.
+- Runs the access check for one user connection: `POST /bind` finds the client name of the user's client on the collected nodes, and `POST /access` checks the commands of a page with `ACL DRYRUN`, and the key rules with `ACL GETUSER`. The client name is sent only in the request body. The reply has no client name and no password hash.
 - Registers with the subject `collector:<name>`.
 
 | Variable | Value |

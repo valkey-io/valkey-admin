@@ -1,0 +1,191 @@
+import { ClosingError, ConnectionError, TimeoutError } from "@valkey/valkey-glide"
+import { isValkeyUserName } from "valkey-common"
+import { bindNonce, isNoPermission } from "./bind.js"
+import { allowsDatabase, canReadAllKeys, readGetUser } from "./getuser.js"
+
+/** The probe key. The key gate decides key access, so this key only fills the key argument. */
+const PROBE_KEY = Buffer.from([0x01])
+
+const SELECTORS_REASON = "ACL selectors are not supported for this check yet."
+const ALL_KEYS_REASON = "The user needs read access to all keys (~* or %R~*) for this data."
+
+/**
+ * The features of each page, with the commands that `ACL DRYRUN` checks.
+ *
+ * `keyGate` is the database rule that the key gate needs: a database number,
+ * or "all". `noDryrun` is the state when the collector account may not run
+ * `ACL DRYRUN`: "check-unavailable", or "probe" when the server can probe
+ * the user's own client.
+ */
+const feature = (name, commands, { keyGate = null, noDryrun = "probe" } = {}) => ({ name, commands, keyGate, noDryrun })
+
+const DASHBOARD = feature("dashboard", [["INFO", "cpu"], ["INFO", "memory"], ["INFO", "keyspace"]])
+const NODE_DASHBOARD = feature("nodeDashboard", [["INFO"], ["MEMORY", "STATS"]])
+const COMMAND_LOGS = feature("commandLogs", [
+  ["COMMANDLOG", "GET", "50", "slow"], ["COMMANDLOG", "GET", "50", "large-request"], ["COMMANDLOG", "GET", "50", "large-reply"],
+])
+// Big keys read database 0 only, so there is no SELECT.
+const BIG_KEYS = feature("bigKeys", [
+  ["SCAN", "0"], ["DBSIZE"], ["MEMORY", "USAGE", PROBE_KEY], ["TYPE", PROBE_KEY], ["TTL", PROBE_KEY], ["OBJECT", "FREQ", PROBE_KEY],
+], { keyGate: 0, noDryrun: "check-unavailable" })
+const HOT_KEYS_SLOTS = feature("hotKeysSlots", [
+  ["CLUSTER", "SLOT-STATS", "ORDERBY", "CPU-USEC", "LIMIT", "1"], ["SCAN", "0"],
+  ["OBJECT", "FREQ", PROBE_KEY], ["MEMORY", "USAGE", PROBE_KEY], ["TTL", PROBE_KEY],
+], { keyGate: "all", noDryrun: "check-unavailable" })
+const HOT_KEYS_MONITOR = feature("hotKeysMonitor", [["MONITOR"], ["MEMORY", "USAGE", PROBE_KEY], ["TTL", PROBE_KEY]], {
+  noDryrun: "check-unavailable",
+})
+const MONITOR = feature("monitor", [["MONITOR"]], { noDryrun: "check-unavailable" })
+const SETTINGS = feature("settings", [["INFO"]])
+
+const byName = (...features) => Object.freeze(Object.fromEntries(features.map((f) => [f.name, f])))
+
+/** The pages that the access check knows, and their features. */
+export const PAGES = Object.freeze({
+  dashboard: byName(DASHBOARD),
+  nodeDashboard: byName(NODE_DASHBOARD),
+  activity: byName(COMMAND_LOGS, BIG_KEYS, HOT_KEYS_SLOTS, HOT_KEYS_MONITOR, MONITOR),
+  settings: byName(SETTINGS),
+})
+
+const pageOf = (page) => {
+  if (typeof page !== "string" || !Object.hasOwn(PAGES, page)) throw new TypeError("Unknown page")
+  return PAGES[page]
+}
+
+/** The feature names of a page. */
+export const featuresOf = (page) => Object.keys(pageOf(page))
+
+const routeOptions = (isCluster, { host, port }) => (isCluster ? { route: { type: "routeByAddress", host, port } } : undefined)
+
+/**
+ * Run `ACL GETUSER` and the DRYRUN commands of the page on one node, in one
+ * round trip.
+ *
+ * @returns {{ status: "ok", user: object | null, results: Map<string, (string | null)[]> }
+ *   | { status: "unreachable" | "no-dryrun", error: string }}
+ *   `results` gives, for each feature, the DRYRUN result of each command:
+ *   `null` for `OK`, else the reason.
+ */
+const checkNode = async ({ client, isCluster, target, user, features, needsGetUser }) => {
+  const commands = []
+  if (needsGetUser) commands.push(["ACL", "GETUSER", user])
+  for (const f of features) for (const args of f.commands) commands.push(["ACL", "DRYRUN", user, ...args])
+
+  // One command for each check, all sent at once. Glide 2.5.2 runs routed
+  // batches to different nodes one after another, but sends routed commands
+  // at once, so this keeps the check to one round trip on each node.
+  const options = routeOptions(isCluster, target)
+  const settled = await Promise.allSettled(commands.map((args) => client.customCommand(args, options)))
+  if (settled.every((r) => r.status === "rejected" && !isNoPermission(r.reason) && isTransportError(r.reason))) {
+    const error = settled[0].reason
+    return { status: "unreachable", error: error?.message ?? String(error) }
+  }
+  const replies = settled.map((r) => (r.status === "fulfilled" ? r.value : asError(r.reason)))
+  const getUserReply = needsGetUser ? replies.shift() : undefined
+  if (replies.some((reply) => reply instanceof Error && isNoPermission(reply))) {
+    return { status: "no-dryrun", error: "The collector account may not run ACL DRYRUN" }
+  }
+  const results = new Map()
+  let at = 0
+  for (const f of features) {
+    results.set(f.name, f.commands.map(() => {
+      const reply = replies[at++]
+      if (reply instanceof Error) return reply.message
+      return reply === "OK" ? null : String(reply)
+    }))
+  }
+  // A user that does not exist gives a DRYRUN error, so `user` is only for the key gate.
+  const parsedUser = getUserReply instanceof Error ? undefined : readGetUser(getUserReply)
+  return { status: "ok", user: parsedUser, results }
+}
+
+const asError = (reason) => (reason instanceof Error ? reason : new Error(String(reason)))
+
+/** A timeout or a connection error: the node did not answer. A Valkey error reply is an answer. */
+const isTransportError = (err) => err instanceof TimeoutError || err instanceof ConnectionError || err instanceof ClosingError
+
+/** The state of one feature on one node, from its DRYRUN results and its key gate. */
+const nodeState = (f, node) => {
+  if (node.status === "unreachable") return { state: "not-verified" }
+  if (node.status === "no-dryrun") return { state: f.noDryrun === "probe" ? "not-verified" : "check-unavailable", probe: f.noDryrun === "probe" }
+  const reason = node.results.get(f.name).find((r) => r !== null)
+  if (reason) return { state: "denied", reason }
+  if (f.keyGate !== null) {
+    if (!node.user) return { state: "denied", reason: "The user does not exist on this node." }
+    if (node.user.selectors.length > 0) return { state: "denied", reason: SELECTORS_REASON }
+    if (!canReadAllKeys(node.user)) return { state: "denied", reason: ALL_KEYS_REASON }
+    if (!allowsDatabase(node.user, f.keyGate)) {
+      return {
+        state: "denied",
+        reason: f.keyGate === "all"
+          ? "The user needs access to all databases for this data."
+          : `The user needs access to database ${f.keyGate}.`,
+      }
+    }
+  }
+  return { state: "allowed" }
+}
+
+const ORDER = ["denied", "check-unavailable", "not-verified", "allowed"]
+
+/**
+ * The verdict of one feature on every node: `allowed` only when every node
+ * passes. `denied` on any node wins over the other states.
+ */
+const combine = (perNode) => {
+  const state = ORDER.find((s) => perNode.some((n) => n.state === s)) ?? "not-verified"
+  const result = { state, nodes: perNode }
+  if (state === "denied") result.reasons = perNode.filter((n) => n.state === "denied").map(({ nodeId, reason }) => ({ nodeId, reason }))
+  if (state === "not-verified") {
+    result.nodeIds = perNode.filter((n) => n.state === "not-verified").map((n) => n.nodeId)
+    if (perNode.some((n) => n.probe)) result.probe = true
+  }
+  return result
+}
+
+/**
+ * The access check for one user connection and one page, on every target.
+ *
+ * Round 1 finds the nonce with `CLIENT LIST` (the binding). Round 2 runs
+ * `ACL GETUSER` and the DRYRUN commands of the page on every node, all sent
+ * at once. Both rounds run on all nodes at the same time.
+ *
+ * The verdict has no password hash and no nonce.
+ *
+ * @param {object} options
+ * @param {string} options.nonce - the client name of the user's client
+ * @param {string} options.expectedUser - the Valkey user of the owner, from the server
+ * @param {string} options.page - a key of `PAGES`
+ */
+export const checkAccess = async ({ client, isCluster, targets, nonce, expectedUser, page }) => {
+  const features = Object.values(pageOf(page))
+  if (!isValkeyUserName(expectedUser)) throw new TypeError("expectedUser is not a Valkey user name")
+
+  const binding = await bindNonce({ client, isCluster, targets, nonce })
+  const bound = binding.found && binding.users.length === 1 && binding.users[0] === expectedUser
+  const checkedAt = Date.now()
+  const nodeIds = targets.map((t) => t.nodeId)
+  const allIn = (state, extra = {}) => Object.fromEntries(features.map((f) => [f.name, { state, ...extra }]))
+
+  if (binding.unavailable) {
+    return { binding: { bound: false, users: [] }, nodeIds, checkedAt, features: allIn("check-unavailable") }
+  }
+  if (!bound) {
+    return { binding: { bound: false, users: binding.users }, nodeIds, checkedAt, features: allIn("not-bound") }
+  }
+
+  const needsGetUser = features.some((f) => f.keyGate !== null)
+  const results = await Promise.all(targets.map((target) =>
+    checkNode({ client, isCluster, target, user: expectedUser, features, needsGetUser })))
+
+  return {
+    binding: { bound: true, users: binding.users },
+    nodeIds,
+    checkedAt,
+    features: Object.fromEntries(features.map((f) => [
+      f.name,
+      combine(targets.map(({ nodeId }, i) => ({ nodeId, ...nodeState(f, results[i]) }))),
+    ])),
+  }
+}

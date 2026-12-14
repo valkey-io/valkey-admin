@@ -20,6 +20,8 @@ import { setupNdjsonCleaner, stopNdjsonCleaner } from "./effects/ndjson-cleaner.
 import { ensurePrivateDir, makeNdjsonWriter } from "./effects/ndjson-writer.js"
 import { BadRequest, CLUSTER_ROUTES, NodeUnavailable, forEachNode, makeNodeData } from "./handlers/node-data.js"
 import { installRequestAuth } from "./http-auth.js"
+import { bindNonce } from "./access/bind.js"
+import { checkAccess } from "./access/check.js"
 import { MonitorNotConfigured, makeMonitorController } from "./monitor/controller.js"
 import { makeNodeCollectors } from "./node-collectors.js"
 import { maybeStartNodeOtel } from "./otel/exporter.js"
@@ -167,6 +169,28 @@ export const runCollector = async (collector) => {
     log.error(err)
     return res.status(500).json({ error: err?.message ?? String(err) })
   }
+
+  // The access check. The nonce comes only in the body, never in a URL, and
+  // no reply or log line holds it.
+  app.post("/bind", async (req, res) => {
+    try {
+      const { found, users, nodeIds } = await bindNonce({ client, isCluster, targets: tracker.targets(), nonce: req.body?.nonce })
+      res.json({ found, users, nodeIds })
+    } catch (err) {
+      if (err instanceof TypeError) return res.status(400).json({ error: err.message })
+      sendError(res, err)
+    }
+  })
+
+  app.post("/access", async (req, res) => {
+    const { nonce, expectedUser, page } = req.body ?? {}
+    try {
+      res.json(await checkAccess({ client, isCluster, targets: tracker.targets(), nonce, expectedUser, page }))
+    } catch (err) {
+      if (err instanceof TypeError) return res.status(400).json({ error: err.message })
+      sendError(res, err)
+    }
+  })
 
   // The shared MONITOR run. The server names the Valkey user from the user's binding.
   const monitorReply = ({ nodes, ...state }) => ({ ...state, nodes })
