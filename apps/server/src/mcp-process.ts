@@ -26,8 +26,17 @@ const mcpPort = () => Number(process.env.VALKEY_ADMIN_MCP_PORT) || 8081
 
 const isMcpEnabled = () => process.env[MCP_ENABLED_ENV] === "true"
 
-const inheritedEnv = () =>
-  Object.fromEntries(Object.entries(process.env).filter(([name]) => !VALKEY_CREDENTIAL_ENV.has(name)))
+/** The variables that name a collector password (`passwordEnv` in the collector file). */
+let collectorSecretEnv: ReadonlySet<string> = new Set()
+
+/** Keep the collector password variables out of the MCP child. The supervisor sets them at start-up. */
+export const setCollectorSecretEnv = (names: ReadonlySet<string>) => {
+  collectorSecretEnv = names
+}
+
+/** The MCP child env: the server env with no user credential and no collector password. */
+export const mcpChildEnv = (env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv =>
+  Object.fromEntries(Object.entries(env).filter(([name]) => !VALKEY_CREDENTIAL_ENV.has(name) && !collectorSecretEnv.has(name)))
 
 const adminUrl = (bindHost: string, port: number) => {
   const host = WILDCARD_HOSTS.has(bindHost) ? "127.0.0.1" : bindHost
@@ -60,7 +69,7 @@ export const startMcpServer = (bindHost: string, port: number) => {
 
   const proc = spawn(process.execPath, [fileURLToPath(new URL("../../mcp/dist/index.js", import.meta.url))], {
     env: {
-      ...inheritedEnv(),
+      ...mcpChildEnv(),
       VALKEY_ADMIN_URL: adminUrl(bindHost, port),
       VALKEY_ADMIN_WS_TOKEN: token,
       VALKEY_ADMIN_MCP_PORT: String(mcpPort()),

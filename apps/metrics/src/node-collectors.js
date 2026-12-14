@@ -74,9 +74,20 @@ export const makeNodeCollectors = ({ cfg, fetcher, makeWriter = defaultWriter })
     },
   })
 
-  const start = () => {
-    for (const epic of epics) {
+  /**
+   * Start every epic. The first fetch is written at once, as in the one-node
+   * collector, so the pages have data before the first batch of
+   * `batch_ms`. A failed first fetch does not stop the epic.
+   */
+  const start = async () => {
+    await Promise.all(epics.map(async (epic) => {
       epicState.set(epic.name, { isRunning: true, lastUpdatedAt: null, nextCycleAt: Date.now() + epic.poll_ms })
+      try {
+        const items = await fetcher[epic.name]()
+        if (Array.isArray(items) && items.length > 0) await sinkFor(epic).appendRows(items)
+      } catch (err) {
+        console.warn(`[${epic.name}] first fetch failed: ${err?.message ?? err}`)
+      }
       stoppers.push(startCollector({
         name: epic.name,
         pollMs: epic.poll_ms,
@@ -85,7 +96,7 @@ export const makeNodeCollectors = ({ cfg, fetcher, makeWriter = defaultWriter })
         batchMs: cfg.collector.batch_ms,
         batchMax: cfg.collector.batch_max,
       }))
-    }
+    }))
   }
 
   /** Close the writers of one node. */

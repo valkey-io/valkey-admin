@@ -1,0 +1,330 @@
+/**
+ * The collector supervisor: one collector process for each entry of the
+ * collector file.
+ *
+ * Each child gets the collector name, the seed, the collector account, a new
+ * HMAC key and its own data directory. The child env is a copy of the
+ * server's env with the named secrets removed, so no child gets the password
+ * of another collector, the user credentials, the shared orchestrator key or
+ * the WebSocket and MCP tokens.
+ *
+ * States: `starting` (spawned, not registered yet), `ready` (registered),
+ * `error` (failed AUTH, or no password), `stopped`. A child that fails AUTH
+ * exits with `AUTH_FAILED_EXIT_CODE`. The supervisor then tries again every
+ * 60 s and reads the password source again, so a rotated password works with
+ * no restart. A child that exits for another reason restarts with a backoff
+ * from 1 s to 60 s. The collector's AUTH never goes through the user
+ * failed-AUTH limit. There is one log line for each state change.
+ */
+import { type ChildProcess, spawn as nodeSpawn, type SpawnOptions } from "node:child_process"
+import path from "node:path"
+import { generateOrchestratorAuthKey } from "valkey-common"
+import { readCollectorPassword, type CollectorEntry } from "./collector-file"
+
+/** The exit code of a collector whose account failed AUTH on the seed (`EX_CONFIG`). */
+export const AUTH_FAILED_EXIT_CODE = 78
+/** The interval between attempts of a collector in `error`. */
+export const AUTH_RETRY_MS = 60_000
+const BACKOFF_START_MS = 1_000
+const BACKOFF_MAX_MS = 60_000
+/** The topology interval when the settings set no `poll_ms`: the default of `config.yml`. */
+const DEFAULT_TOPOLOGY_MS = 5_000
+
+/** The prefix of the register and ping subject of a configured collector. */
+export const COLLECTOR_SUBJECT_PREFIX = "collector:"
+
+/**
+ * Variables that no collector child and no MCP child may get: the user
+ * credentials of the old env connection, the shared orchestrator key, and
+ * the WebSocket and MCP tokens.
+ */
+export const COLLECTOR_SECRET_ENV = [
+  "VALKEY_USERNAME",
+  "VALKEY_PASSWORD",
+  "ORCHESTRATOR_KEY",
+  "ELECTRON_WS_TOKEN",
+  "VALKEY_ADMIN_WS_TOKEN",
+  "VALKEY_ADMIN_MCP_TOKEN",
+  "VALKEY_ADMIN_MCP_PASSWORD",
+] as const
+
+export type CollectorState = "starting" | "ready" | "error" | "stopped"
+
+export type CollectorTopology = {
+  name: string
+  mode: "cluster" | "standalone"
+  nodes: Array<{ nodeId: string; collected: boolean; [field: string]: unknown }>
+}
+
+export type CollectorHandle = {
+  name: string
+  config: CollectorEntry
+  state: CollectorState
+  /** The loopback URI that the child registered, or "" before it registers. */
+  metricsURI: string
+  pid: number | undefined
+  lastSeen: number
+  /** The HMAC key of the current child. */
+  key: string
+  topology: CollectorTopology | undefined
+}
+
+/** The variable names to remove from a child env. */
+export const secretEnvNames = (entries: CollectorEntry[]): Set<string> => new Set<string>([
+  ...COLLECTOR_SECRET_ENV,
+  ...entries.flatMap(({ auth }) => (auth.type === "password" && auth.passwordEnv ? [auth.passwordEnv] : [])),
+])
+
+/** A copy of `env` with no variable in `secrets`. */
+export const withoutSecrets = (env: NodeJS.ProcessEnv, secrets: Set<string>): NodeJS.ProcessEnv =>
+  Object.fromEntries(Object.entries(env).filter(([name]) => !secrets.has(name)))
+
+/** The env of one collector child. */
+export const childEnvFor = ({
+  entry, password, key, dataDir, baseConfigPath, serverPort, baseEnv = process.env, secrets,
+}: {
+  entry: CollectorEntry
+  password: string | undefined
+  key: string
+  dataDir: string
+  baseConfigPath: string
+  serverPort: number
+  baseEnv?: NodeJS.ProcessEnv
+  secrets: Set<string>
+}): NodeJS.ProcessEnv => {
+  const { auth } = entry
+  return {
+    ...withoutSecrets(baseEnv, secrets),
+    PORT: "0",
+    DATA_DIR: path.join(dataDir, "collectors", entry.name),
+    CONFIG_PATH: baseConfigPath,
+    SERVER_HOST: baseEnv.SERVER_HOST ?? "localhost",
+    SERVER_PORT: String(serverPort),
+    METRICS_BIND_HOST: "127.0.0.1",
+    VALKEY_ADMIN_COLLECTOR_NAME: entry.name,
+    VALKEY_ADMIN_COLLECTOR_SEED_HOST: entry.seed.host,
+    VALKEY_ADMIN_COLLECTOR_SEED_PORT: String(entry.seed.port),
+    VALKEY_ADMIN_COLLECTOR_AUTH_TYPE: auth.type,
+    VALKEY_ADMIN_COLLECTOR_TLS: String(entry.tls.enabled),
+    VALKEY_ADMIN_COLLECTOR_VERIFY_CERT: String(entry.tls.verify),
+    ...(auth.type !== "gcp-iam" && auth.username !== undefined && { VALKEY_ADMIN_COLLECTOR_USERNAME: auth.username }),
+    ...(password !== undefined && { VALKEY_ADMIN_COLLECTOR_PASSWORD: password }),
+    ...(auth.type === "iam" && {
+      VALKEY_ADMIN_COLLECTOR_AWS_REGION: auth.region,
+      VALKEY_ADMIN_COLLECTOR_REPLICATION_GROUP_ID: auth.replicationGroupId,
+    }),
+    ...(entry.settings && { VALKEY_ADMIN_COLLECTOR_SETTINGS: JSON.stringify(entry.settings) }),
+    // The per-user collectors still export the same nodes, so the configured
+    // collectors keep OTel off until they replace the per-user collectors.
+    METRICS_OTEL_ENABLED: "false",
+    // After the copy of the server env, so the child never gets a shared key.
+    ORCHESTRATOR_KEY: key,
+  }
+}
+
+/** The shortest `poll_ms` of an entry's settings, or the config default. */
+const topologyIntervalMs = (entry: CollectorEntry): number => {
+  const intervals = Object.entries(entry.settings?.epics ?? {})
+    .filter(([name]) => name !== "monitor")
+    .map(([, fields]) => (fields as { poll_ms?: number } | undefined)?.poll_ms)
+    .filter((ms): ms is number => typeof ms === "number")
+  return Math.min(DEFAULT_TOPOLOGY_MS, ...intervals)
+}
+
+type Timers = {
+  now: () => number
+  setTimeout: (fn: () => void, ms: number) => NodeJS.Timeout
+  clearTimeout: (id: NodeJS.Timeout) => void
+}
+
+type Log = Pick<Console, "info" | "warn" | "error">
+
+export type SupervisorOptions = {
+  entries: CollectorEntry[]
+  /** The collector entry script. */
+  entryPath: string
+  baseConfigPath: string
+  /** The server's data directory. Each collector writes `<dataDir>/collectors/<name>`. */
+  dataDir: string
+  serverPort: number
+  spawn?: (command: string, args: string[], options: SpawnOptions) => ChildProcess
+  timers?: Timers
+  log?: Log
+}
+
+const realTimers: Timers = {
+  now: Date.now,
+  setTimeout: (fn, ms) => {
+    const id = setTimeout(fn, ms)
+    id.unref?.()
+    return id
+  },
+  clearTimeout: (id) => clearTimeout(id),
+}
+
+export const createCollectorSupervisor = ({
+  entries, entryPath, baseConfigPath, dataDir, serverPort,
+  spawn = nodeSpawn, timers = realTimers, log = console,
+}: SupervisorOptions) => {
+  const secrets = secretEnvNames(entries)
+  const handles = new Map<string, CollectorHandle>()
+  const children = new Map<string, ChildProcess>()
+  const retryTimers = new Map<string, NodeJS.Timeout>()
+  const topologyTimers = new Map<string, NodeJS.Timeout>()
+  const backoff = new Map<string, number>()
+  /** The reason of the last `error` that was logged, so a repeated failure logs nothing. */
+  const loggedError = new Map<string, string>()
+  let stopped = false
+  let fetchTopology: ((handle: CollectorHandle) => Promise<CollectorTopology>) | undefined
+
+  const setState = (handle: CollectorHandle, state: CollectorState, reason?: string) => {
+    if (state === "error") {
+      if (handle.state === "error" && loggedError.get(handle.name) === reason) return
+      loggedError.set(handle.name, reason ?? "")
+      handle.state = state
+      log.warn(`Collector ${handle.name} is in error: ${reason} It tries again every ${AUTH_RETRY_MS / 1000} s.`)
+      return
+    }
+    // A retry from `error` stays in `error` until the child registers.
+    if (state === "starting" && handle.state === "error") return
+    if (handle.state === state) return
+    loggedError.delete(handle.name)
+    handle.state = state
+    log.info(`Collector ${handle.name} is ${state}`)
+  }
+
+  const schedule = (handle: CollectorHandle, ms: number) => {
+    const id = timers.setTimeout(() => {
+      retryTimers.delete(handle.name)
+      launch(handle)
+    }, ms)
+    retryTimers.set(handle.name, id)
+  }
+
+  const launch = (handle: CollectorHandle) => {
+    if (stopped) return
+    let password: string | undefined
+    try {
+      password = readCollectorPassword(handle.config.auth)
+    } catch (err) {
+      setState(handle, "error", `${(err as Error).message}.`)
+      schedule(handle, AUTH_RETRY_MS)
+      return
+    }
+    handle.key = generateOrchestratorAuthKey()
+    handle.metricsURI = ""
+    handle.topology = undefined
+    const env = childEnvFor({ entry: handle.config, password, key: handle.key, dataDir, baseConfigPath, serverPort, secrets })
+    const child = spawn(process.execPath, [entryPath], { env, stdio: ["ignore", "ignore", "pipe"] })
+    children.set(handle.name, child)
+    handle.pid = child.pid
+    setState(handle, "starting")
+
+    child.stderr?.on("data", (data: Buffer) => {
+      for (const line of data.toString().split("\n").filter(Boolean)) log.error(`[Collector ${handle.name}] ${line}`)
+    })
+    child.on("error", (err) => {
+      log.error(`Collector ${handle.name} could not start: ${err.message}`)
+    })
+    child.on("exit", (code) => {
+      if (children.get(handle.name) !== child) return
+      children.delete(handle.name)
+      handle.pid = undefined
+      handle.metricsURI = ""
+      stopTopology(handle.name)
+      if (stopped) return
+      if (code === AUTH_FAILED_EXIT_CODE) {
+        setState(handle, "error", "the collector account failed AUTH on the seed.")
+        schedule(handle, AUTH_RETRY_MS)
+        return
+      }
+      const delay = backoff.get(handle.name) ?? BACKOFF_START_MS
+      backoff.set(handle.name, Math.min(delay * 2, BACKOFF_MAX_MS))
+      setState(handle, "starting")
+      schedule(handle, delay)
+    })
+  }
+
+  const stopTopology = (name: string) => {
+    const id = topologyTimers.get(name)
+    if (id) timers.clearTimeout(id)
+    topologyTimers.delete(name)
+  }
+
+  const pollTopology = (handle: CollectorHandle) => {
+    if (!fetchTopology || stopped || handle.state !== "ready") return
+    const child = children.get(handle.name)
+    fetchTopology(handle)
+      .then((topology) => { if (children.get(handle.name) === child) handle.topology = topology })
+      .catch((err) => log.warn(`Collector ${handle.name}: GET /topology failed: ${(err as Error).message}`))
+      .finally(() => {
+        if (children.get(handle.name) !== child || handle.state !== "ready") return
+        topologyTimers.set(handle.name, timers.setTimeout(() => pollTopology(handle), topologyIntervalMs(handle.config)))
+      })
+  }
+
+  const handleOf = (name: string): CollectorHandle | undefined => handles.get(name)
+
+  return {
+    /** Spawn one child for each entry. */
+    start() {
+      for (const entry of entries) {
+        const handle: CollectorHandle = {
+          name: entry.name, config: entry, state: "stopped", metricsURI: "", pid: undefined,
+          lastSeen: timers.now(), key: "", topology: undefined,
+        }
+        handles.set(entry.name, handle)
+        launch(handle)
+      }
+    },
+
+    /** Stop every child, and start no more. */
+    stop() {
+      stopped = true
+      for (const id of retryTimers.values()) timers.clearTimeout(id)
+      retryTimers.clear()
+      for (const name of [...topologyTimers.keys()]) stopTopology(name)
+      for (const [name, child] of children) {
+        try { child.kill("SIGTERM") } catch { /* already gone */ }
+        const handle = handles.get(name)
+        if (handle) handle.pid = undefined
+      }
+      children.clear()
+      for (const handle of handles.values()) {
+        handle.state = "stopped"
+        handle.metricsURI = ""
+      }
+    },
+
+    get: handleOf,
+
+    all: (): CollectorHandle[] => [...handles.values()],
+
+    /** The child of `name` registered at `metricsURI`. Returns false for a collector with no child. */
+    onRegister(name: string, metricsURI: string): boolean {
+      const handle = handleOf(name)
+      if (!handle || !children.has(name)) return false
+      handle.metricsURI = metricsURI
+      handle.lastSeen = timers.now()
+      backoff.delete(name)
+      setState(handle, "ready")
+      stopTopology(name)
+      pollTopology(handle)
+      return true
+    },
+
+    onPing(name: string): boolean {
+      const handle = handleOf(name)
+      if (!handle || !children.has(name)) return false
+      handle.lastSeen = timers.now()
+      return true
+    },
+
+    /** Set how the supervisor reads `GET /topology` from a ready child. */
+    setTopologyFetch(fetch: (handle: CollectorHandle) => Promise<CollectorTopology>) {
+      fetchTopology = fetch
+    },
+  }
+}
+
+export type CollectorSupervisor = ReturnType<typeof createCollectorSupervisor>

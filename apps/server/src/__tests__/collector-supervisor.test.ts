@@ -1,0 +1,385 @@
+import { afterEach, beforeEach, describe, it, mock } from "node:test"
+import assert from "node:assert"
+import { EventEmitter } from "node:events"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import {
+  AUTH_FAILED_EXIT_CODE,
+  AUTH_RETRY_MS,
+  COLLECTOR_SECRET_ENV,
+  childEnvFor,
+  createCollectorSupervisor,
+  secretEnvNames,
+  withoutSecrets
+} from "../collector-supervisor"
+import type { CollectorEntry } from "../collector-file"
+
+const PROD_PASSWORD = "prod-password-secret"
+const CACHE_PASSWORD = "cache-password-secret"
+
+class FakeChild extends EventEmitter {
+  pid: number
+  killed = false
+  stderr = new EventEmitter()
+  constructor(pid: number) {
+    super()
+    this.pid = pid
+  }
+  kill() {
+    this.killed = true
+    return true
+  }
+  exit(code: number | null, signal: NodeJS.Signals | null = null) {
+    this.emit("exit", code, signal)
+  }
+}
+
+let dir: string
+let passwordFile: string
+
+const entries = (): CollectorEntry[] => [
+  {
+    name: "prod",
+    seed: { host: "valkey-prod.internal", port: 6379 },
+    tls: { enabled: false, verify: true },
+    auth: { type: "password", username: "va_collector", passwordFile },
+    settings: { epics: { memory: { poll_ms: 2000 } } },
+  },
+  {
+    name: "cache",
+    seed: { host: "cache.internal", port: 6380 },
+    tls: { enabled: false, verify: true },
+    auth: { type: "password", username: "va_collector", passwordEnv: "CACHE_COLLECTOR_PASSWORD" },
+  },
+] as CollectorEntry[]
+
+/** A fake clock: `setTimeout` runs the callbacks when `advance` passes their time. */
+const fakeTimers = () => {
+  let now = 0
+  let nextId = 1
+  const pending = new Map<number, { at: number; fn: () => void }>()
+  return {
+    now: () => now,
+    setTimeout: (fn: () => void, ms: number) => {
+      const id = nextId++
+      pending.set(id, { at: now + ms, fn })
+      return id as unknown as NodeJS.Timeout
+    },
+    clearTimeout: (id: NodeJS.Timeout) => { pending.delete(id as unknown as number) },
+    advance: (ms: number) => {
+      const until = now + ms
+      for (;;) {
+        const due = [...pending.entries()].filter(([, t]) => t.at <= until).sort((a, b) => a[1].at - b[1].at)[0]
+        if (!due) break
+        pending.delete(due[0])
+        now = due[1].at
+        due[1].fn()
+      }
+      now = until
+    },
+    pendingDelays: () => [...pending.values()].map((t) => t.at - now).sort((a, b) => a - b),
+  }
+}
+
+const setup = (list = entries()) => {
+  const timers = fakeTimers()
+  const spawned: { name: string; env: NodeJS.ProcessEnv; args: string[]; child: FakeChild }[] = []
+  const lines: string[] = []
+  const log = {
+    info: (...args: unknown[]) => { lines.push(args.map(String).join(" ")) },
+    warn: (...args: unknown[]) => { lines.push(args.map(String).join(" ")) },
+    error: (...args: unknown[]) => { lines.push(args.map(String).join(" ")) },
+  }
+  let pid = 1000
+  const supervisor = createCollectorSupervisor({
+    entries: list,
+    entryPath: "/app/metrics/dist/index.cjs",
+    baseConfigPath: "/app/metrics/config.yml",
+    dataDir: "/data",
+    serverPort: 8080,
+    spawn: (_command, args, options) => {
+      const child = new FakeChild(++pid)
+      const env = options.env as NodeJS.ProcessEnv
+      spawned.push({ name: String(env.VALKEY_ADMIN_COLLECTOR_NAME), env, args, child })
+      return child as unknown as import("node:child_process").ChildProcess
+    },
+    timers,
+    log,
+  })
+  const last = (name: string) => [...spawned].reverse().find((s) => s.name === name)!
+  return { supervisor, timers, spawned, lines, last }
+}
+
+describe("collector supervisor", () => {
+  const saved = { ...process.env }
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "supervisor-"))
+    passwordFile = path.join(dir, "prod-password")
+    fs.writeFileSync(passwordFile, `${PROD_PASSWORD}\n`)
+    process.env.CACHE_COLLECTOR_PASSWORD = CACHE_PASSWORD
+    process.env.VALKEY_PASSWORD = "user-env-password"
+    process.env.VALKEY_USERNAME = "user-env-name"
+    process.env.ORCHESTRATOR_KEY = "shared-orchestrator-key"
+    process.env.ELECTRON_WS_TOKEN = "electron-token"
+    process.env.VALKEY_ADMIN_WS_TOKEN = "ws-token"
+    process.env.VALKEY_ADMIN_MCP_TOKEN = "mcp-token"
+    process.env.VALKEY_ADMIN_MCP_PASSWORD = "mcp-password"
+    for (const [name, value] of Object.entries({
+      AWS_ACCESS_KEY_ID: "AKIA", AWS_WEB_IDENTITY_TOKEN_FILE: "/var/run/token", AWS_CONTAINER_CREDENTIALS_FULL_URI: "http://169.254.170.23/v1",
+      GOOGLE_APPLICATION_CREDENTIALS: "/etc/gcp.json", HOME: "/home/app", ELECTRON_RUN_AS_NODE: "1",
+      NODE_EXTRA_CA_CERTS: "/etc/ca.pem", HTTPS_PROXY: "http://proxy:3128", NO_PROXY: "localhost", POD_NAME: "app-0",
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel:4318",
+    })) process.env[name] = value
+  })
+
+  afterEach(() => {
+    mock.restoreAll()
+    process.env = { ...saved }
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  it("spawns one child for each entry, with its own key, name, data dir and settings", () => {
+    const { supervisor, spawned } = setup()
+    supervisor.start()
+    assert.deepStrictEqual(spawned.map((s) => s.name), ["prod", "cache"])
+    const [prod, cache] = spawned
+    assert.strictEqual(prod.env.VALKEY_ADMIN_COLLECTOR_SEED_HOST, "valkey-prod.internal")
+    assert.strictEqual(prod.env.VALKEY_ADMIN_COLLECTOR_SEED_PORT, "6379")
+    assert.strictEqual(prod.env.VALKEY_ADMIN_COLLECTOR_USERNAME, "va_collector")
+    assert.strictEqual(prod.env.VALKEY_ADMIN_COLLECTOR_PASSWORD, PROD_PASSWORD)
+    assert.strictEqual(cache.env.VALKEY_ADMIN_COLLECTOR_PASSWORD, CACHE_PASSWORD)
+    assert.strictEqual(prod.env.DATA_DIR, path.join("/data", "collectors", "prod"))
+    assert.strictEqual(prod.env.CONFIG_PATH, "/app/metrics/config.yml")
+    assert.strictEqual(prod.env.PORT, "0")
+    assert.strictEqual(prod.env.METRICS_BIND_HOST, "127.0.0.1")
+    assert.strictEqual(prod.env.SERVER_PORT, "8080")
+    assert.deepStrictEqual(JSON.parse(String(prod.env.VALKEY_ADMIN_COLLECTOR_SETTINGS)), { epics: { memory: { poll_ms: 2000 } } })
+    assert.strictEqual(cache.env.VALKEY_ADMIN_COLLECTOR_SETTINGS, undefined)
+    assert.match(String(prod.env.ORCHESTRATOR_KEY), /^[0-9a-f]{64}$/)
+    assert.notStrictEqual(prod.env.ORCHESTRATOR_KEY, cache.env.ORCHESTRATOR_KEY)
+    assert.notStrictEqual(prod.env.ORCHESTRATOR_KEY, "shared-orchestrator-key")
+    assert.strictEqual(supervisor.get("prod")?.key, prod.env.ORCHESTRATOR_KEY)
+    assert.deepStrictEqual(prod.args, ["/app/metrics/dist/index.cjs"])
+  })
+
+  it("starts each collector in the starting state, and marks it ready when it registers", () => {
+    const { supervisor, last } = setup()
+    supervisor.start()
+    assert.strictEqual(supervisor.get("prod")?.state, "starting")
+    supervisor.onRegister("prod", "http://127.0.0.1:41000")
+    const handle = supervisor.get("prod")!
+    assert.strictEqual(handle.state, "ready")
+    assert.strictEqual(handle.metricsURI, "http://127.0.0.1:41000")
+    assert.strictEqual(handle.pid, last("prod").child.pid)
+    assert.strictEqual(supervisor.get("__proto__"), undefined)
+    assert.strictEqual(supervisor.get("constructor"), undefined)
+  })
+
+  it("gives no child a password of another collector, the user credentials, the orchestrator key or the tokens", () => {
+    const { supervisor, spawned } = setup()
+    supervisor.start()
+    for (const { name, env } of spawned) {
+      const values = Object.values(env).map(String)
+      const own = name === "prod" ? PROD_PASSWORD : CACHE_PASSWORD
+      const other = name === "prod" ? CACHE_PASSWORD : PROD_PASSWORD
+      assert.ok(!values.includes(other), `${name} has the other collector's password`)
+      assert.strictEqual(values.filter((v) => v === own).length, 1, `${name} has its own password once`)
+      for (const secret of ["VALKEY_PASSWORD", "VALKEY_USERNAME", "ELECTRON_WS_TOKEN", "VALKEY_ADMIN_WS_TOKEN",
+        "VALKEY_ADMIN_MCP_TOKEN", "VALKEY_ADMIN_MCP_PASSWORD", "CACHE_COLLECTOR_PASSWORD"]) {
+        assert.strictEqual(env[secret], undefined, `${name} has ${secret}`)
+      }
+      assert.ok(!values.includes("shared-orchestrator-key"))
+    }
+  })
+
+  it("keeps the variables that AWS, GCP, Electron, proxies and OTel need", () => {
+    const { supervisor, spawned } = setup()
+    supervisor.start()
+    for (const name of ["AWS_ACCESS_KEY_ID", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+      "GOOGLE_APPLICATION_CREDENTIALS", "HOME", "ELECTRON_RUN_AS_NODE", "NODE_EXTRA_CA_CERTS", "HTTPS_PROXY", "NO_PROXY",
+      "POD_NAME", "OTEL_EXPORTER_OTLP_ENDPOINT"]) {
+      assert.strictEqual(spawned[0].env[name], process.env[name], name)
+    }
+  })
+
+  it("puts no secret in the child arguments, and never logs the env", () => {
+    const { supervisor, spawned, lines } = setup()
+    supervisor.start()
+    supervisor.onRegister("prod", "http://127.0.0.1:41000")
+    spawned[0].child.exit(1)
+    const text = [...lines, ...spawned.flatMap((s) => s.args)].join("\n")
+    for (const secret of [PROD_PASSWORD, CACHE_PASSWORD, spawned[0].env.ORCHESTRATOR_KEY!, "user-env-password", "mcp-token"]) {
+      assert.ok(!text.includes(secret), `the log or the arguments hold ${secret}`)
+    }
+  })
+
+  it("restarts a child that exits, with a backoff from 1 s to 60 s, and a new key each time", () => {
+    const { supervisor, timers, spawned, last } = setup()
+    supervisor.start()
+    const keys = new Set<string>()
+    const delays: number[] = []
+    for (let i = 0; i < 9; i++) {
+      keys.add(String(last("prod").env.ORCHESTRATOR_KEY))
+      last("prod").child.exit(1)
+      assert.strictEqual(supervisor.get("prod")?.state, "starting")
+      delays.push(timers.pendingDelays()[0])
+      timers.advance(delays.at(-1)!)
+    }
+    assert.deepStrictEqual(delays, [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000])
+    assert.strictEqual(spawned.filter((s) => s.name === "prod").length, 10)
+    assert.strictEqual(keys.size, 9)
+    assert.notStrictEqual(supervisor.get("prod")?.key, [...keys][0])
+  })
+
+  it("resets the backoff after a child has been ready", () => {
+    const { supervisor, timers, last } = setup()
+    supervisor.start()
+    last("prod").child.exit(1)
+    timers.advance(1000)
+    last("prod").child.exit(1)
+    assert.strictEqual(timers.pendingDelays()[0], 2000)
+    timers.advance(2000)
+    supervisor.onRegister("prod", "http://127.0.0.1:41000")
+    last("prod").child.exit(1)
+    assert.strictEqual(timers.pendingDelays()[0], 1000)
+  })
+
+  it("never goes through the user failed-AUTH limit: it imports no limiter and no Valkey client", () => {
+    const source = fs.readFileSync(path.join(import.meta.dirname, "..", "collector-supervisor.ts"), "utf8")
+    const imports = source.split("\n").filter((line) => /^import /.test(line)).join("\n")
+    assert.doesNotMatch(imports, /auth-limiter|withAuthLimit|valkey-glide|iovalkey|valkey-client|auth-probe/)
+  })
+
+  it("moves to error on a failed AUTH, and tries again every 60 s with the password read again", () => {
+    const { supervisor, timers, spawned, last } = setup()
+    supervisor.start()
+    last("prod").child.exit(AUTH_FAILED_EXIT_CODE)
+    assert.strictEqual(supervisor.get("prod")?.state, "error")
+    assert.deepStrictEqual(timers.pendingDelays(), [AUTH_RETRY_MS])
+    assert.strictEqual(AUTH_RETRY_MS, 60_000)
+
+    fs.writeFileSync(passwordFile, "rotated-password\n")
+    timers.advance(59_999)
+    assert.strictEqual(spawned.filter((s) => s.name === "prod").length, 1)
+    timers.advance(1)
+    assert.strictEqual(spawned.filter((s) => s.name === "prod").length, 2)
+    assert.strictEqual(last("prod").env.VALKEY_ADMIN_COLLECTOR_PASSWORD, "rotated-password")
+    assert.strictEqual(supervisor.get("prod")?.state, "error")
+
+    last("prod").child.exit(AUTH_FAILED_EXIT_CODE)
+    assert.deepStrictEqual(timers.pendingDelays(), [AUTH_RETRY_MS])
+    timers.advance(AUTH_RETRY_MS)
+    supervisor.onRegister("prod", "http://127.0.0.1:41000")
+    assert.strictEqual(supervisor.get("prod")?.state, "ready")
+  })
+
+  it("moves to error when the password source cannot be read, and tries again in 60 s", () => {
+    delete process.env.CACHE_COLLECTOR_PASSWORD
+    const { supervisor, timers, spawned, lines } = setup()
+    supervisor.start()
+    assert.deepStrictEqual(spawned.map((s) => s.name), ["prod"])
+    assert.strictEqual(supervisor.get("cache")?.state, "error")
+    assert.ok(lines.some((l) => l.includes("cache") && l.includes("CACHE_COLLECTOR_PASSWORD")))
+    process.env.CACHE_COLLECTOR_PASSWORD = CACHE_PASSWORD
+    timers.advance(AUTH_RETRY_MS)
+    assert.deepStrictEqual(spawned.map((s) => s.name), ["prod", "cache"])
+  })
+
+  it("logs one line for each state change, not one for each attempt", () => {
+    const { supervisor, timers, lines, last } = setup([entries()[0]])
+    supervisor.start()
+    supervisor.onRegister("prod", "http://127.0.0.1:41000")
+    last("prod").child.exit(AUTH_FAILED_EXIT_CODE)
+    for (let i = 0; i < 3; i++) {
+      timers.advance(AUTH_RETRY_MS)
+      last("prod").child.exit(AUTH_FAILED_EXIT_CODE)
+    }
+    const changes = lines.filter((l) => l.includes("Collector prod"))
+    assert.deepStrictEqual(changes.map((l) => l.replace(/^.*Collector prod /, "")), [
+      "is starting",
+      "is ready",
+      "is in error: the collector account failed AUTH on the seed. It tries again every 60 s.",
+    ])
+  })
+
+  it("records a ping, and ignores a register or ping for a stopped or unknown collector", () => {
+    const { supervisor, timers } = setup()
+    supervisor.start()
+    supervisor.onRegister("prod", "http://127.0.0.1:41000")
+    timers.advance(5000)
+    supervisor.onPing("prod")
+    assert.strictEqual(supervisor.get("prod")?.lastSeen, 5000)
+    assert.strictEqual(supervisor.onRegister("nope", "http://127.0.0.1:1"), false)
+    assert.strictEqual(supervisor.onPing("__proto__"), false)
+  })
+
+  it("stops every child and starts no more after stop", () => {
+    const { supervisor, timers, spawned, last } = setup()
+    supervisor.start()
+    last("prod").child.exit(1)
+    supervisor.stop()
+    for (const { child } of spawned) if (child.listenerCount("exit") > 0) assert.ok(child.killed || child === spawned[0].child)
+    assert.ok(last("cache").child.killed)
+    timers.advance(120_000)
+    assert.strictEqual(spawned.length, 2)
+    assert.strictEqual(supervisor.get("prod")?.state, "stopped")
+  })
+
+  it("reads the topology of a ready collector on the shortest poll interval", async () => {
+    const { supervisor, timers } = setup([entries()[0]])
+    const fetched: string[] = []
+    supervisor.setTopologyFetch(async (handle) => {
+      fetched.push(handle.name)
+      return { name: handle.name, mode: "cluster", nodes: [{ nodeId: "10-0-0-1-7001", collected: true }] }
+    })
+    supervisor.start()
+    supervisor.onRegister("prod", "http://127.0.0.1:41000")
+    await new Promise((r) => setImmediate(r))
+    assert.deepStrictEqual(supervisor.get("prod")?.topology?.nodes.map((n: { nodeId: string }) => n.nodeId), ["10-0-0-1-7001"])
+    timers.advance(1999)
+    assert.strictEqual(fetched.length, 1)
+    timers.advance(1)
+    assert.strictEqual(fetched.length, 2)
+    supervisor.stop()
+  })
+})
+
+describe("secret env names", () => {
+  afterEach(() => mock.restoreAll())
+
+  it("names the user credentials, the tokens, the orchestrator key and every passwordEnv", () => {
+    const names = secretEnvNames(entries())
+    for (const name of [...COLLECTOR_SECRET_ENV, "CACHE_COLLECTOR_PASSWORD"]) assert.ok(names.has(name), name)
+    for (const name of ["VALKEY_USERNAME", "VALKEY_PASSWORD", "ORCHESTRATOR_KEY", "ELECTRON_WS_TOKEN",
+      "VALKEY_ADMIN_WS_TOKEN", "VALKEY_ADMIN_MCP_TOKEN", "VALKEY_ADMIN_MCP_PASSWORD"]) assert.ok(names.has(name), name)
+  })
+
+  it("removes them from a copy of the env and keeps the rest", () => {
+    const env = { VALKEY_PASSWORD: "a", CACHE_COLLECTOR_PASSWORD: "b", HOME: "/h", AWS_ACCESS_KEY_ID: "k" }
+    assert.deepStrictEqual(withoutSecrets(env, secretEnvNames(entries())), { HOME: "/h", AWS_ACCESS_KEY_ID: "k" })
+    assert.strictEqual(env.VALKEY_PASSWORD, "a")
+  })
+
+  it("turns OTel export off in the child until the per-user collectors go away", () => {
+    const env = childEnvFor({
+      entry: entries()[0], password: "pw", key: "k".repeat(64), dataDir: "/data", baseConfigPath: "/c.yml",
+      serverPort: 8080, baseEnv: { METRICS_OTEL_ENABLED: "true", OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel:4318" }, secrets: new Set(),
+    })
+    assert.strictEqual(env.METRICS_OTEL_ENABLED, "false")
+    assert.strictEqual(env.OTEL_EXPORTER_OTLP_ENDPOINT, "http://otel:4318")
+  })
+
+  it("builds a child env from the filtered env plus the collector variables", () => {
+    const env = childEnvFor({
+      entry: entries()[1], password: "pw", key: "k".repeat(64), dataDir: "/data", baseConfigPath: "/c.yml",
+      serverPort: 8080, baseEnv: { VALKEY_PASSWORD: "x", CACHE_COLLECTOR_PASSWORD: "y", PATH: "/bin" }, secrets: secretEnvNames(entries()),
+    })
+    assert.strictEqual(env.PATH, "/bin")
+    assert.strictEqual(env.VALKEY_PASSWORD, undefined)
+    assert.strictEqual(env.CACHE_COLLECTOR_PASSWORD, undefined)
+    assert.strictEqual(env.VALKEY_ADMIN_COLLECTOR_PASSWORD, "pw")
+    assert.strictEqual(env.VALKEY_ADMIN_COLLECTOR_AUTH_TYPE, "password")
+  })
+})

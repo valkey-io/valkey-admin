@@ -5,7 +5,9 @@ import {
   MCP_ENABLED_ENV,
   MCP_TARGETS_ENV,
   MCP_TOKEN_ENV,
+  mcpChildEnv,
   proxyMcpRequest,
+  setCollectorSecretEnv,
   startMcpServer
 } from "../mcp-process"
 import type { Request, Response } from "express"
@@ -92,5 +94,19 @@ describe("MCP server process", () => {
 
     assert.strictEqual(proxyStatus(), 503)
     assert.match(String(warnings.mock.calls[0]?.arguments[0]), /ignored in the desktop app/)
+  })
+
+  it("gives the MCP child no collector password and no user credentials", () => {
+    const env = {
+      HOME: "/home/app", VALKEY_USERNAME: "u", VALKEY_PASSWORD: "p", PROD_COLLECTOR_PASSWORD: "collector-secret", PATH: "/bin",
+    }
+    setCollectorSecretEnv(new Set(["PROD_COLLECTOR_PASSWORD"]))
+    try {
+      const child = mcpChildEnv(env)
+      assert.deepStrictEqual(child, { HOME: "/home/app", PATH: "/bin" })
+    } finally {
+      setCollectorSecretEnv(new Set())
+    }
+    assert.strictEqual(mcpChildEnv(env).PROD_COLLECTOR_PASSWORD, "collector-secret")
   })
 })

@@ -215,6 +215,51 @@ describe("config", () => {
     })
   })
 
+  describe("collector settings from VALKEY_ADMIN_COLLECTOR_SETTINGS", () => {
+    const base = {
+      epics: [
+        { name: "memory", poll_ms: 5000, data_retention_mb: 15, data_retention_days: 5 },
+        { name: "monitor", monitoringDuration: 10000, monitoringInterval: 10000, maxCommandsPerRun: 1000000, cutoffFrequency: 100 },
+      ],
+    }
+
+    it("merges each epic's fields onto the epic of the same name", async () => {
+      YAML.parse.mockReturnValue(structuredClone(base))
+      cleanupEnv = mockEnv({
+        VALKEY_ADMIN_COLLECTOR_SETTINGS: JSON.stringify({ epics: { memory: { poll_ms: 2000 }, monitor: { monitoringDuration: 3000 } } }),
+      })
+      const { getConfig } = await import("./config.js")
+      const config = getConfig()
+      expect(config.epics.find((e) => e.name === "memory")).toMatchObject({ poll_ms: 2000, data_retention_mb: 15 })
+      expect(config.epics.find((e) => e.name === "monitor")).toMatchObject({ monitoringDuration: 3000, monitoringInterval: 10000 })
+    })
+
+    it("ignores unknown epics and fields, and a value out of bounds, with a warning", async () => {
+      YAML.parse.mockReturnValue(structuredClone(base))
+      cleanupEnv = mockEnv({
+        VALKEY_ADMIN_COLLECTOR_SETTINGS: JSON.stringify({
+          epics: { nope: { poll_ms: 2000 }, __proto__: { poll_ms: 1 }, memory: { colour: "red", poll_ms: 1 } },
+        }),
+      })
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+      const { getConfig } = await import("./config.js")
+      const config = getConfig()
+      expect(config.epics.find((e) => e.name === "memory").poll_ms).toBe(5000)
+      expect(config.epics.find((e) => e.name === "memory").colour).toBeUndefined()
+      expect(config.epics.some((e) => e.name === "nope")).toBe(false)
+      expect({}.poll_ms).toBeUndefined()
+      expect(warn).toHaveBeenCalled()
+      warn.mockRestore()
+    })
+
+    it("refuses settings that are not JSON", async () => {
+      YAML.parse.mockReturnValue(structuredClone(base))
+      cleanupEnv = mockEnv({ VALKEY_ADMIN_COLLECTOR_SETTINGS: "{not json" })
+      const { getConfig } = await import("./config.js")
+      expect(() => getConfig()).toThrow(/VALKEY_ADMIN_COLLECTOR_SETTINGS/)
+    })
+  })
+
   describe("loadConfig", () => {
     it("should load and parse YAML from config file", async () => {
       const mockConfig = {

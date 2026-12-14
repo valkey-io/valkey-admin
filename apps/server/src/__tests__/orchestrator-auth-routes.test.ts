@@ -634,3 +634,95 @@ describe("registration with several owners on one node", () => {
     assert.strictEqual(bob.metricsServerMap.get(NODE_ID)?.metricsURI, SEEDED_URI)
   })
 })
+
+describe("register and ping of a configured collector", () => {
+  const COLLECTOR_KEY = "c".repeat(64)
+  const SUBJECT = "collector:prod"
+  let registered: Array<[string, string]>
+  let pinged: string[]
+
+  beforeEach(() => {
+    registered = []
+    pinged = []
+    __test__.setCollectorRegistry({
+      keyOf: (name: string) => (name === "prod" ? COLLECTOR_KEY : undefined),
+      onRegister: (name: string, uri: string) => { registered.push([name, uri]); return true },
+      onPing: (name: string) => { pinged.push(name); return true },
+    })
+  })
+
+  afterEach(() => {
+    mock.restoreAll()
+    __test__.setCollectorRegistry(undefined)
+  })
+
+  const register = (body: Record<string, unknown>, credential?: string) => {
+    const { res, captured } = makeRes()
+    __test__.handleRegister(makeReq(body, credential), res)
+    return captured
+  }
+
+  it("registers a collector signed with its own key", () => {
+    const timestamp = Date.now()
+    const captured = register(
+      { nodeId: SUBJECT, metricsServerUri: URI, timestamp },
+      signRegister({ subject: SUBJECT, timestamp }, COLLECTOR_KEY),
+    )
+    assert.strictEqual(captured.statusCode, 200)
+    assert.deepStrictEqual(registered, [["prod", URI]])
+  })
+
+  it("refuses a collector signed with another key, an unknown collector and a non-loopback URI", () => {
+    const timestamp = Date.now()
+    assert.strictEqual(register(
+      { nodeId: SUBJECT, metricsServerUri: URI, timestamp }, signRegister({ subject: SUBJECT, timestamp }, KEY),
+    ).statusCode, 401)
+    assert.strictEqual(register(
+      { nodeId: "collector:other", metricsServerUri: URI, timestamp },
+      signRegister({ subject: "collector:other", timestamp }, COLLECTOR_KEY),
+    ).statusCode, 401)
+    const remote = "http://10.0.0.9:41000"
+    assert.strictEqual(register(
+      { nodeId: SUBJECT, metricsServerUri: remote, timestamp },
+      signRegister({ subject: SUBJECT, metricsServerUri: remote, timestamp }, COLLECTOR_KEY),
+    ).statusCode, 400)
+    assert.deepStrictEqual(registered, [])
+  })
+
+  it("refuses a collector subject whose name does not match the collector file pattern", () => {
+    for (const subject of ["collector:", "collector:Prod", "collector:__proto__", `collector:${"a".repeat(40)}`, "collector:a b"]) {
+      const timestamp = Date.now()
+      assert.strictEqual(register(
+        { nodeId: subject, metricsServerUri: URI, timestamp }, signRegister({ subject, timestamp }, COLLECTOR_KEY),
+      ).statusCode, 401, subject)
+    }
+  })
+
+  it("does not let a collector key sign for a per-user collector, or a per-user key sign for a collector", () => {
+    seedCollector()
+    try {
+      const timestamp = Date.now()
+      assert.strictEqual(register(
+        { nodeId: NODE_ID, metricsServerUri: URI, timestamp }, signRegister({ timestamp }, COLLECTOR_KEY),
+      ).statusCode, 401)
+      assert.strictEqual(register(
+        { nodeId: SUBJECT, metricsServerUri: URI, timestamp }, signRegister({ subject: SUBJECT, timestamp }, KEY),
+      ).statusCode, 401)
+    } finally {
+      metricsServerMap.clear()
+      __test__.collectorKeys.clear()
+    }
+  })
+
+  it("accepts a signed ping from the collector", () => {
+    const timestamp = Date.now()
+    const { res, captured } = makeRes()
+    __test__.handlePing(makeReq({ nodeId: SUBJECT, timestamp }, signPing({ subject: SUBJECT, timestamp }, COLLECTOR_KEY)), res)
+    assert.strictEqual(captured.statusCode, 200)
+    assert.deepStrictEqual(pinged, ["prod"])
+
+    const other = makeRes()
+    __test__.handlePing(makeReq({ nodeId: SUBJECT, timestamp }, signPing({ subject: SUBJECT, timestamp }, KEY)), other.res)
+    assert.strictEqual(other.captured.statusCode, 401)
+  })
+})

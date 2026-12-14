@@ -37,15 +37,32 @@ describe("makeNodeCollectors", () => {
 
   const sinkOf = (epicName) => startCollector.mock.calls.find(([options]) => options.name === epicName)[0].writer
 
-  it("starts one poller for each epic with a fetcher, and none for monitor", () => {
+  it("starts one poller for each epic with a fetcher, and none for monitor", async () => {
     const fetcher = { memory: vi.fn(), cpu: vi.fn() }
-    makeNodeCollectors({ cfg, fetcher, makeWriter }).start()
+    await makeNodeCollectors({ cfg, fetcher, makeWriter }).start()
     expect(startCollector.mock.calls.map(([options]) => options.name)).toEqual(["memory", "cpu"])
     expect(startCollector.mock.calls[0][0]).toMatchObject({ pollMs: 5000, fetch: fetcher.memory, batchMs: 100, batchMax: 10 })
   })
 
+  it("writes the first fetch of each epic at once, before the first batch", async () => {
+    const fetcher = { memory: vi.fn(async () => [{ nodeId: "a", row: { ts: 1, metric: "used_memory", value: 1 } }]) }
+    const collectors = makeNodeCollectors({ cfg, fetcher, makeWriter })
+    await collectors.start()
+    expect(fetcher.memory).toHaveBeenCalledTimes(1)
+    expect(writers.map((w) => [w.dir, w.rows.length])).toEqual([["/data/collectors/prod/a", 1]])
+    expect(startCollector).toHaveBeenCalledTimes(1)
+    expect(collectors.nodeMeta("a", "memory").lastUpdatedAt).toEqual(expect.any(Number))
+  })
+
+  it("starts the poller even when the first fetch fails", async () => {
+    const fetcher = { memory: vi.fn(async () => { throw new Error("timed out") }) }
+    await makeNodeCollectors({ cfg, fetcher, makeWriter }).start()
+    expect(startCollector).toHaveBeenCalledTimes(1)
+    expect(writers).toHaveLength(0)
+  })
+
   it("writes the rows of each node to its own directory", async () => {
-    makeNodeCollectors({ cfg, fetcher: { memory: vi.fn() }, makeWriter }).start()
+    await makeNodeCollectors({ cfg, fetcher: { memory: vi.fn() }, makeWriter }).start()
     await sinkOf("memory").appendRows([
       { nodeId: "10-0-0-1-7001", row: { ts: 1, metric: "used_memory", value: 1 } },
       { nodeId: "10-0-0-2-7002", row: { ts: 1, metric: "used_memory", value: 2 } },
@@ -58,7 +75,7 @@ describe("makeNodeCollectors", () => {
   })
 
   it("keeps one writer for each node and epic", async () => {
-    makeNodeCollectors({ cfg, fetcher: { memory: vi.fn(), cpu: vi.fn() }, makeWriter }).start()
+    await makeNodeCollectors({ cfg, fetcher: { memory: vi.fn(), cpu: vi.fn() }, makeWriter }).start()
     const row = { nodeId: "10-0-0-1-7001", row: { ts: 1 } }
     await sinkOf("memory").appendRows([row])
     await sinkOf("memory").appendRows([row])
@@ -71,7 +88,7 @@ describe("makeNodeCollectors", () => {
 
   it("closes the writers of a removed node, and opens new ones if it comes back", async () => {
     const collectors = makeNodeCollectors({ cfg, fetcher: { memory: vi.fn() }, makeWriter })
-    collectors.start()
+    await collectors.start()
     await sinkOf("memory").appendRows([{ nodeId: "a", row: { ts: 1 } }, { nodeId: "b", row: { ts: 1 } }])
     await collectors.removeNode("a")
     expect(writers[0].close).toHaveBeenCalled()
@@ -85,7 +102,7 @@ describe("makeNodeCollectors", () => {
     vi.useFakeTimers()
     vi.setSystemTime(1000)
     const collectors = makeNodeCollectors({ cfg, fetcher: { memory: vi.fn() }, makeWriter })
-    collectors.start()
+    await collectors.start()
     expect(collectors.epicMeta("memory")).toEqual({ isRunning: true, lastUpdatedAt: null, nextCycleAt: 6000 })
     vi.setSystemTime(2000)
     await sinkOf("memory").appendRows([{ nodeId: "a", row: { ts: 1 } }])
@@ -100,7 +117,7 @@ describe("makeNodeCollectors", () => {
     const stop = vi.fn()
     startCollector.mockReturnValue(stop)
     const collectors = makeNodeCollectors({ cfg, fetcher: { memory: vi.fn(), cpu: vi.fn() }, makeWriter })
-    collectors.start()
+    await collectors.start()
     await sinkOf("memory").appendRows([{ nodeId: "a", row: { ts: 1 } }])
     await collectors.stop()
     expect(stop).toHaveBeenCalledTimes(2)

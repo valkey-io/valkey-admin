@@ -95,7 +95,7 @@ How long (in milliseconds) the server waits between cluster topology refresh cyc
 
 ### `VALKEY_ADMIN_COLLECTORS_FILE`
 
-Path of the [collector file](/configuration/collectors/). The desktop app sets it to `<userData>/collectors.yml` when it is not set. The file has no effect in this version.
+Path of the [collector file](/configuration/collectors/). The desktop app sets it to `<userData>/collectors.yml` when it is not set. The server starts one collector for each entry. In this version, no page shows the data of these collectors yet.
 
 - **Default:** unset (no collector file)
 - **Read in:** `apps/server/src/collector-file.ts`

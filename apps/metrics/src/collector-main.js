@@ -30,7 +30,8 @@ import { MONITOR } from "./utils/constants.js"
 import { createLogger } from "./utils/logger.js"
 import { readOrchestratorKey } from "./utils/orchestrator-auth.js"
 import { registerAndPing } from "./utils/register.js"
-import { createCollectorClient } from "./valkey-client.js"
+import { COLLECTOR_ENV, createCollectorClient } from "./valkey-client.js"
+import { AUTH_FAILED_EXIT_CODE, CollectorAuthError, checkCollectorAuth } from "./collector-auth.js"
 
 const log = createLogger("collector")
 
@@ -79,6 +80,30 @@ const effectiveSettings = (cfg) => ({
 export const runCollector = async (collector) => {
   const cfg = getConfig()
   await ensurePrivateDir(cfg.server.data_dir)
+  // Read once, then remove from the env, so no later child or log gets them.
+  const orchestratorKey = readOrchestratorKey()
+  delete process.env[ORCHESTRATOR_AUTH_KEY_ENV]
+  delete process.env[COLLECTOR_ENV.PASSWORD]
+
+  // A failed AUTH exits with its own code, so the supervisor waits 60 s and
+  // reads the password again in place of a fast restart.
+  if (collector.auth.type === "password") {
+    try {
+      await checkCollectorAuth({
+        host: collector.seed.host,
+        port: collector.seed.port,
+        username: collector.auth.username,
+        password: collector.auth.password,
+        tls: monitorTls(collector.tls),
+      })
+    } catch (err) {
+      if (err instanceof CollectorAuthError) {
+        console.error(`${err.message}. Check the account and the password source in the collector file.`)
+        process.exit(AUTH_FAILED_EXIT_CODE)
+      }
+      throw err
+    }
+  }
 
   const { client, mode } = await createCollectorClient(collector)
   const isCluster = client instanceof GlideClusterClient
@@ -102,7 +127,7 @@ export const runCollector = async (collector) => {
   })
   const collectors = makeNodeCollectors({ cfg, fetcher })
   nodeResults.report = collectors.onNodeResult
-  collectors.start()
+  await collectors.start()
 
   const topologySub = tracker.changes$.subscribe(({ removedNodeIds }) => {
     for (const nodeId of removedNodeIds) {
@@ -148,7 +173,6 @@ export const runCollector = async (collector) => {
     cfg,
   })
 
-  const orchestratorKey = readOrchestratorKey()
   const app = express()
   installRequestAuth(app, {
     key: orchestratorKey,

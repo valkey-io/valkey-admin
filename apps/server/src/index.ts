@@ -50,6 +50,7 @@ import {
 } from "./metrics-orchestrator"
 import { ALLOW_ANY_HOST_ENV, isAllowAnyHost, isAllowedWebSocketOrigin } from "./websocket-origin"
 import { MCP_PATHS, proxyMcpRequest, startMcpServer, stopMcpServer } from "./mcp-process"
+import { CollectorFileError, startConfiguredCollectors, stopConfiguredCollectors } from "./collectors"
 import { allOwnerStates, findOwnerState } from "./owner"
 import {
   connectedNodesFor,
@@ -248,6 +249,15 @@ server.listen(port, bindHost, () => {
   if (process.send) { // Check if process.send is available (i.e., if forked)
     process.send({ type: "websocket-ready" }) // Send a ready message to the parent process
   }
+  try {
+    startConfiguredCollectors(port)
+  } catch (err) {
+    if (err instanceof CollectorFileError) {
+      console.error(err.message)
+      process.exit(1)
+    }
+    throw err
+  }
   refreshAllClusterRegistriesLoop()
   startMcpServer(bindHost, port)
 
@@ -422,6 +432,7 @@ function shutdown() {
   console.log("Shutdown signal received")
   clearInterval(interval)
   stopMcpServer()
+  stopConfiguredCollectors()
 
   const forceExitTimeout = setTimeout(() => {
     console.error("Graceful shutdown timed out, forcing exit")

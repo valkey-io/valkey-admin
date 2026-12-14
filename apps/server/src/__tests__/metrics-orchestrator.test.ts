@@ -12,6 +12,7 @@ import {
   clients,
   clusterNodesRegistry,
   startMetricsServer,
+  setCollectorSecretEnvForUserCollectors,
   __test__,
   type ClusterNodeMap, 
   type MetricsServerMap 
@@ -196,6 +197,36 @@ describe("metrics-orchestrator", () => {
         __test__.collectorKeys.clear()
       }
     })
+    it("gives a per-user collector its own user's password, and no configured collector's password", async () => {
+      const spawnedEnvs: NodeJS.ProcessEnv[] = []
+      mock.method(__test__, "spawnProcess", (_c: string, _a: string[], options: { env?: NodeJS.ProcessEnv }) => {
+        spawnedEnvs.push(options.env ?? {})
+        return { pid: 4243, stderr: null, on: () => undefined } as unknown as import("node:child_process").ChildProcess
+      })
+      const saved = { ...process.env }
+      process.env.PROD_COLLECTOR_PASSWORD = "configured-collector-secret"
+      process.env.VALKEY_ADMIN_MCP_TOKEN = "mcp-token"
+      process.env.ELECTRON_WS_TOKEN = "electron-token"
+      process.env.HOME = "/home/app"
+      setCollectorSecretEnvForUserCollectors(new Set(["PROD_COLLECTOR_PASSWORD"]))
+      try {
+        const node = { host: "127.0.0.1", port: "6379", username: "alice", password: "alice-password", tls: false, verifyTlsCertificate: false }
+        await startMetricsServer(node as unknown as ConnectionDetails, "node-secrets")
+        const [env] = spawnedEnvs
+        assert.strictEqual(env.VALKEY_PASSWORD, "alice-password")
+        assert.strictEqual(env.VALKEY_USERNAME, "alice")
+        assert.strictEqual(env.PROD_COLLECTOR_PASSWORD, undefined)
+        assert.strictEqual(env.VALKEY_ADMIN_MCP_TOKEN, undefined)
+        assert.strictEqual(env.ELECTRON_WS_TOKEN, undefined)
+        assert.strictEqual(env.HOME, "/home/app")
+        assert.ok(!Object.values(env).includes("configured-collector-secret"))
+      } finally {
+        setCollectorSecretEnvForUserCollectors(new Set())
+        process.env = saved
+        __test__.collectorKeys.clear()
+      }
+    })
+
     it("should spawn a new metrics server", async () => {
       const nodes = {
         host: "127.0.0.1",

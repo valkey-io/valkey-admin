@@ -80,6 +80,50 @@ const withValidPollMs = (epics) => epics.flatMap((epic) => {
   return [{ ...epic, poll_ms: pollMs }]
 })
 
+/** The `settings` block of one collector file entry, as JSON. The server sets it. */
+export const COLLECTOR_SETTINGS_ENV = "VALKEY_ADMIN_COLLECTOR_SETTINGS"
+
+/**
+ * Merge the collector file settings onto the epics of `config.yml`.
+ *
+ * The server checked the block against the same bounds, so a field or epic
+ * that is not known, or a value out of bounds, is dropped with a warning.
+ * The epic names and field names are read through `Object.hasOwn` checks
+ * against known lists, so no name from the block becomes an object key.
+ */
+const mergeCollectorSettings = (epics, raw) => {
+  if (raw === undefined) return epics
+  let parsed
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw new Error(`${COLLECTOR_SETTINGS_ENV} is not valid JSON`)
+  }
+  const patches = parsed?.epics
+  if (patches === undefined) return epics
+  if (patches === null || typeof patches !== "object" || Array.isArray(patches)) {
+    throw new Error(`${COLLECTOR_SETTINGS_ENV} must have an "epics" object`)
+  }
+  for (const name of Object.keys(patches)) {
+    if (!epics.some((epic) => epic.name === name)) console.warn(`[config] Ignoring collector settings for unknown epic "${name}"`)
+  }
+  return epics.map((epic) => {
+    if (!Object.hasOwn(patches, epic.name)) return epic
+    const patch = patches[epic.name]
+    if (patch === null || typeof patch !== "object") return epic
+    const merged = { ...epic }
+    for (const [field, value] of Object.entries(patch)) {
+      const bounds = Object.hasOwn(EPIC_FIELD_BOUNDS, field) ? EPIC_FIELD_BOUNDS[field] : undefined
+      if (!bounds || !Number.isInteger(value) || value < bounds.min || value > bounds.max) {
+        console.warn(`[config] Ignoring collector setting ${epic.name}.${field}`)
+        continue
+      }
+      merged[field] = value
+    }
+    return merged
+  })
+}
+
 const loadConfig = () => {
   const text = fs.readFileSync(cfgPath, "utf8")
   const parsed = YAML.parse(text) || {}
@@ -93,7 +137,10 @@ const loadConfig = () => {
     }
   }
   if (!Array.isArray(cfg.epics)) cfg.epics = []
-  cfg.epics = withValidPollMs(validEpics(cfg.epics)).map((e) => ({ ...EPIC_DEFAULTS, ...e }))
+  cfg.epics = mergeCollectorSettings(
+    withValidPollMs(validEpics(cfg.epics)).map((e) => ({ ...EPIC_DEFAULTS, ...e })),
+    process.env[COLLECTOR_SETTINGS_ENV],
+  )
 
   if (process.env.PORT) cfg.server.port = Number(process.env.PORT)
   if (process.env.DATA_DIR) cfg.server.data_dir = process.env.DATA_DIR

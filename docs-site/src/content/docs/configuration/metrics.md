@@ -77,8 +77,8 @@ These apply only to the epic named `monitor` and control the `MONITOR`-based hot
 
 ## Collector for a Cluster or a Standalone Node
 
-:::note[Not active yet]
-The server starts collectors in this mode in a later version, from the [collector file](/configuration/collectors/). In this version, no part of Valkey Admin uses it.
+:::note[Collection only]
+The server starts collectors in this mode from the [collector file](/configuration/collectors/). In this version, no page shows their data yet.
 :::
 
 When `VALKEY_ADMIN_COLLECTOR_NAME` is set, one collector process covers a whole cluster or one standalone node. It reads the `VALKEY_ADMIN_COLLECTOR_*` variables below in place of the `VALKEY_*` variables. The server sets them from one entry of the collector file. The collector:
@@ -102,6 +102,8 @@ When `VALKEY_ADMIN_COLLECTOR_NAME` is set, one collector process covers a whole 
 | `VALKEY_ADMIN_COLLECTOR_TLS`, `VALKEY_ADMIN_COLLECTOR_VERIFY_CERT` | `true` or `false`. The CA comes from `VALKEY_CA_CERT_PATH`. |
 
 The client uses a request timeout of 2 s and the client name `valkey_admin_collector_<name>`.
+
+Before it opens the client, the collector sends `AUTH` to the seed. When Valkey rejects the account, the collector exits with code 78, and the server tries again in 60 s. `VALKEY_ADMIN_COLLECTOR_SETTINGS` holds the `settings` block of the collector file as JSON. The collector removes `VALKEY_ADMIN_COLLECTOR_PASSWORD` and `ORCHESTRATOR_KEY` from its environment after it reads them.
 
 ## Connecting to Valkey
 

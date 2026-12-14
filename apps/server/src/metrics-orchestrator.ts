@@ -36,6 +36,8 @@ import {
   registerGcpTokenRefresh
 } from "valkey-common"
 import { discoverCluster, belongsToCluster } from "./connection"
+import { COLLECTOR_NAME_PATTERN } from "./collector-file"
+import { COLLECTOR_SUBJECT_PREFIX } from "./collector-supervisor"
 import { ConnectionDetails } from "./actions/connection"
 import { createOrchestratorValkeyClient } from "./valkey-client"
 import {
@@ -219,7 +221,46 @@ const MAX_NODE_ID_LENGTH = 320
 function isAcceptableNodeId(value: unknown): value is string {
   return typeof value === "string"
     && value.length <= MAX_NODE_ID_LENGTH
-    && isNodeId(value)
+    && (isNodeId(value) || collectorNameOf(value) !== undefined)
+}
+
+/**
+ * The collector name in a `collector:<name>` subject, when the name matches
+ * the collector file pattern. A collector name is never 40 hex characters,
+ * and the prefix keeps it from matching a node id.
+ */
+function collectorNameOf(subject: string): string | undefined {
+  if (!subject.startsWith(COLLECTOR_SUBJECT_PREFIX)) return undefined
+  const name = subject.slice(COLLECTOR_SUBJECT_PREFIX.length)
+  return COLLECTOR_NAME_PATTERN.test(name) && !/^[0-9a-f]{40}$/.test(name) ? name : undefined
+}
+
+/** The supervisor's view for register and ping: the key of each collector, and the callbacks. */
+export type CollectorRegistry = {
+  keyOf: (name: string) => string | undefined
+  onRegister: (name: string, metricsURI: string) => boolean
+  onPing: (name: string) => boolean
+}
+
+let collectorRegistry: CollectorRegistry | undefined
+
+/** Connect register and ping to the collector supervisor. */
+export function setCollectorRegistry(registry: CollectorRegistry | undefined) {
+  collectorRegistry = registry
+}
+
+/** Verify a request of a configured collector with the key of its current child. */
+function verifyConfiguredCollector(
+  name: string,
+  credential: string | undefined,
+  domain: (typeof ORCHESTRATOR_AUTH_DOMAIN)[keyof typeof ORCHESTRATOR_AUTH_DOMAIN],
+  fields: { subject: string; metricsServerUri?: string; timestamp: number },
+): { ok: true } | { ok: false; reason: string; skewMs?: number } {
+  const windowMs = resolveOrchestratorAuthWindowMs(process.env[ORCHESTRATOR_AUTH_WINDOW_ENV])
+  const key = collectorRegistry?.keyOf(name)
+  const verification = verifyOrchestratorAuthCredential({ key: key || undefined, credential, domain, fields, windowMs })
+  if (!key) return verification.ok ? { ok: false, reason: "missing_key" } : verification
+  return verification
 }
 
 /**
@@ -333,6 +374,12 @@ function handleRegister(req: Request, res: Response): void {
     return
   }
 
+  const collectorName = collectorNameOf(nodeId)
+  if (collectorName !== undefined) {
+    handleCollectorRegister(req, res, collectorName, nodeId, metricsServerUri, timestamp)
+    return
+  }
+
   const verification = verifyCollector(
     nodeId,
     readOrchestratorAuthHeader(req),
@@ -397,6 +444,20 @@ function handlePing(req: Request, res: Response): void {
     return
   }
 
+  const collectorName = collectorNameOf(nodeId)
+  if (collectorName !== undefined) {
+    const verification = verifyConfiguredCollector(
+      collectorName, readOrchestratorAuthHeader(req), ORCHESTRATOR_AUTH_DOMAIN.PING, { subject: nodeId, timestamp },
+    )
+    if (!verification.ok || !collectorRegistry?.onPing(collectorName)) {
+      console.warn(`Rejected metrics ping for ${nodeId}: ${verification.ok ? "no running collector" : verification.reason}`)
+      res.status(401).send("Unauthorized")
+      return
+    }
+    res.sendStatus(200)
+    return
+  }
+
   const verification = verifyCollector(
     nodeId,
     readOrchestratorAuthHeader(req),
@@ -420,6 +481,35 @@ function handlePing(req: Request, res: Response): void {
 
   entry.lastSeen = Date.now()
   res.sendStatus(200)
+}
+
+/** Register a configured collector. Same checks as a per-user collector, with the supervisor's key. */
+function handleCollectorRegister(
+  req: Request, res: Response, name: string, subject: string, metricsServerUri: unknown, timestamp: unknown,
+): void {
+  const verification = verifyConfiguredCollector(
+    name, readOrchestratorAuthHeader(req), ORCHESTRATOR_AUTH_DOMAIN.REGISTER,
+    { subject, metricsServerUri: metricsServerUri as string, timestamp: timestamp as number },
+  )
+  if (!verification.ok) {
+    const skew = verification.skewMs === undefined ? "" : ` (clock skew ${verification.skewMs}ms)`
+    console.warn(`Rejected metrics registration for ${subject}: ${verification.reason}${skew}`)
+    res.status(401).send("Unauthorized")
+    return
+  }
+  // A configured collector always runs on this host, also in Kubernetes.
+  if (!isUsableMetricsUri(metricsServerUri) || !LOOPBACK_HOSTS.has(new URL(metricsServerUri).hostname)) {
+    console.warn(`Rejected metrics registration for ${subject}: advertised host not permitted`)
+    res.status(400).send("Invalid metricsServerUri")
+    return
+  }
+  if (!collectorRegistry?.onRegister(name, metricsServerUri)) {
+    console.warn(`Rejected metrics registration for ${subject}: no running collector`)
+    res.status(401).send("Unauthorized")
+    return
+  }
+  console.log(`Collector ${name} registered at ${metricsServerUri}`)
+  res.send("Registered node")
 }
 
 export function createMetricsOrchestratorRouter() {
@@ -646,6 +736,23 @@ function spawnProcess(command: string, args: string[], options: SpawnOptions): C
   return spawn(command, args, options)
 }
 
+/**
+ * Variables that a per-user collector must not get: the collector password
+ * variables that the collector file names, and the WebSocket and MCP tokens.
+ * The per-user collector still gets its own user's `VALKEY_*` credentials.
+ */
+let userCollectorSecretEnv: ReadonlySet<string> = new Set()
+const USER_COLLECTOR_SECRET_ENV = ["ELECTRON_WS_TOKEN", "VALKEY_ADMIN_WS_TOKEN", "VALKEY_ADMIN_MCP_TOKEN", "VALKEY_ADMIN_MCP_PASSWORD"]
+
+/** Set the collector password variables to keep out of per-user collectors. The supervisor sets them at start-up. */
+export const setCollectorSecretEnvForUserCollectors = (names: ReadonlySet<string>) => {
+  userCollectorSecretEnv = names
+}
+
+const userCollectorBaseEnv = (): NodeJS.ProcessEnv =>
+  Object.fromEntries(Object.entries(process.env)
+    .filter(([name]) => !userCollectorSecretEnv.has(name) && !USER_COLLECTOR_SECRET_ENV.includes(name)))
+
 export async function startMetricsServer(nodeToStart: NodeInfo, nodeId: string, state: OwnerState = envState) {
   const processResourcesPath = process.env.PROCESS_RESOURCES_PATH  ?? ""
   const metricsServerPath = isElectron
@@ -670,7 +777,7 @@ export async function startMetricsServer(nodeToStart: NodeInfo, nodeId: string, 
 
   const proc: ChildProcess = internals.spawnProcess(process.execPath, [metricsServerPath], {
     env: {
-      ...process.env,
+      ...userCollectorBaseEnv(),
       PORT: "0",
       VALKEY_HOST: nodeToStart.host,
       VALKEY_PORT: String(nodeToStart.port),
@@ -823,6 +930,7 @@ const internals =  {
   spawnProcess,
   handleRegister,
   handlePing,
+  setCollectorRegistry,
 }
 
 export { internals as __test__ }

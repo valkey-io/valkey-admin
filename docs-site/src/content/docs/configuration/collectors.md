@@ -3,8 +3,10 @@ title: Collectors
 description: The collector file, which defines the metrics collectors that Valkey Admin runs
 ---
 
-:::note[Not active yet]
-Valkey Admin reads and checks this file at start-up in a later version. In this version the file has no effect. The page describes the file format, so that you can prepare the file before you upgrade.
+:::note[Collection only]
+In this version, Valkey Admin reads the file at start-up and runs one collector for each entry, but no page shows their data yet. The pages still use the collectors that Valkey Admin starts for each user connection. A later version switches the pages to these collectors, and stops the collectors for user connections.
+
+Until then, a node that a user connects to and that a collector covers is collected twice, by the collector of the user connection and by the configured collector. The configured collectors keep OTel export off, so each node exports one series set.
 :::
 
 A collector is one process that collects metrics from one Valkey cluster or one standalone node, with one dedicated Valkey account. The operator defines the collectors in one YAML file, the collector file.
@@ -65,3 +67,25 @@ collectors:
 
   The message never shows a value from the file.
 - **Changes.** A change to the file takes effect when the server restarts.
+
+## How collectors run
+
+The server starts one collector process for each entry when it starts. User connections do not start or stop these collectors.
+
+- **Process.** Each collector is a child process of the server. It listens on `127.0.0.1` only, with a new key for each start, and it writes its data to `DATA_DIR/collectors/<name>/`, with one directory for each collected node.
+- **Environment.** A collector gets the server environment without the user credentials (`VALKEY_USERNAME`, `VALKEY_PASSWORD`), without `ORCHESTRATOR_KEY` and the WebSocket and MCP tokens, and without any variable that a `passwordEnv` names. It gets only its own password. The MCP server and the collectors for user connections also do not get the variables that a `passwordEnv` names.
+- **Settings.** The `settings` block is merged onto the defaults of `apps/metrics/config.yml`.
+
+The server logs one line each time a collector changes state:
+
+| State | Meaning |
+|-------|---------|
+| `starting` | The process started, and has not registered with the server yet. |
+| `ready` | The collector registered with the server. |
+| `error` | The collector account failed AUTH on the seed, or the password source cannot be read. The server tries again every 60 s, and reads the password source again each time, so a rotated password works with no restart. |
+| `stopped` | The server stopped. |
+
+A collector process that exits for another reason, for example a seed that does not answer, starts again after 1 s, then 2 s, 4 s and so on up to 60 s. The wait goes back to 1 s after the collector registers.
+
+A failed AUTH of a collector does not count against the failed-AUTH limit of user connections.
+
