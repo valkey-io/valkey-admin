@@ -1026,64 +1026,25 @@ async function updateSetKey(
   deletedSetItems?: string[],
   newSetItems?: string[],
 ) {
-  if (client instanceof GlideClient) {
-    const batch = new Batch(true)
+  // Add all edited and new members first, then remove all deleted and replaced members.
+  // Adding first keeps the set from emptying, which would delete the key and its TTL.
+  const toAdd = new Set([...updates.map(({ newValue }) => newValue), ...(newSetItems ?? [])])
+  const toRemove = [...(deletedSetItems ?? []), ...updates.map(({ oldValue }) => oldValue)]
+    .filter((value) => !toAdd.has(value))
 
-    // first delete items if any
-    if (deletedSetItems && deletedSetItems.length > 0) {
-      deletedSetItems.forEach((value) => {
-        batch.customCommand(["SREM", key, value])
-      })
-    }
+  const BatchClass = client instanceof GlideClusterClient ? ClusterBatch : Batch
+  const batch = new BatchClass(true)
 
-    // then update items
-    if (updates && updates.length > 0) {
-      for (const { oldValue, newValue } of updates) {
-        batch.customCommand(["SREM", key, oldValue])
-        batch.customCommand(["SADD", key, newValue])
-      }
-    }
+  if (toAdd.size > 0) batch.customCommand(["SADD", key, ...toAdd])
+  if (toRemove.length > 0) batch.customCommand(["SREM", key, ...toRemove])
 
-    // then add new items
-    if (newSetItems && newSetItems.length > 0) {
-      batch.customCommand(["SADD", key, ...newSetItems])
-    }
-
-    if (ttl && ttl > 0) {
-      batch.customCommand(["EXPIRE", key, ttl.toString()])
-    }
-
-    await client.exec(batch, true)
+  if (ttl && ttl > 0) {
+    batch.customCommand(["EXPIRE", key, ttl.toString()])
   }
-  else if (client instanceof GlideClusterClient) {
-    const batch = new ClusterBatch(true)
 
-    if (deletedSetItems && deletedSetItems.length > 0) {
-      deletedSetItems.forEach((value) => {
-        batch.customCommand(["SREM", key, value])
-      })
-    }
-
-    if (updates && updates.length > 0) {
-      for (const { oldValue, newValue } of updates) {
-        batch.customCommand(["SREM", key, oldValue])
-        batch.customCommand(["SADD", key, newValue])
-      }
-    }
-
-    // then add new items
-    if (newSetItems && newSetItems.length > 0) {
-      batch.customCommand(["SADD", key, ...newSetItems])
-    }
-
-    if (ttl && ttl > 0) {
-      batch.customCommand(["EXPIRE", key, ttl.toString()])
-    }
-
-    await client.exec(batch, true)
-  } else {
-    throw new Error("Unsupported client type")
-  }
+  // Each client's exec only accepts its own batch type.
+  if (client instanceof GlideClusterClient) await client.exec(batch as ClusterBatch, true)
+  else await client.exec(batch as Batch, true)
 }
 
 async function updateZSetKey(

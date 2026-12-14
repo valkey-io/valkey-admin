@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { describe, it, mock, beforeEach } from "node:test"
+import { describe, it, mock, beforeEach, afterEach } from "node:test"
 import assert from "node:assert"
-import { ConnectionError } from "@valkey/valkey-glide"
+import { Batch, ClusterBatch, ConnectionError, GlideClient, GlideClusterClient } from "@valkey/valkey-glide"
 import { VALKEY } from "valkey-common"
 import { getKeyInfo, deleteKey, addKey, getKeyInfoSingle, updateKey, getKeyElements } from "../keys-browser"
 
@@ -21,6 +21,36 @@ function createMockClient(responses: Record<string, any>) {
       return responses[key] ?? null
     }),
   }
+}
+
+const CLIENT_TYPES = [
+  { name: "standalone", ClientClass: GlideClient, BatchClass: Batch },
+  { name: "cluster", ClientClass: GlideClusterClient, BatchClass: ClusterBatch },
+] as const
+type ClientType = typeof CLIENT_TYPES[number]
+
+// A GLIDE client that passes `instanceof` and hands each batched command to `apply`.
+// Call mock.restoreAll() in afterEach.
+function createBatchingClient(
+  apply: (command: string[]) => void,
+  responses: Record<string, any>,
+  { ClientClass, BatchClass }: ClientType = CLIENT_TYPES[0],
+): GlideClient | GlideClusterClient {
+  let queued: string[][] = []
+  mock.method(BatchClass.prototype, "customCommand", function (this: Batch | ClusterBatch, command: string[]) {
+    queued.push(command)
+    return this
+  })
+
+  return Object.assign(Object.create(ClientClass.prototype), {
+    ...createMockClient(responses),
+    exec: mock.fn(async (batch: unknown) => {
+      assert.ok(batch instanceof BatchClass, `expected a ${BatchClass.name}`)
+      queued.forEach(apply)
+      queued = []
+      return []
+    }),
+  })
 }
 
 function getMessageOfType(messages: string[], type: string) {
@@ -1119,4 +1149,85 @@ describe("getKeyElements", () => {
     assert.match(message.payload.error, /WRONGTYPE/)
     assert.strictEqual(getMessageOfType(messages, VALKEY.KEYS.getKeyElementsFulfilled), undefined)
   })
+})
+
+describe("updateKey set edits", () => {
+  let mockWs: any
+  let messages: string[]
+
+  beforeEach(() => {
+    ({ mockWs, messages } = createMockWs())
+  })
+
+  afterEach(() => {
+    mock.restoreAll()
+  })
+
+  // A client backed by an in-memory set. Emptying the set deletes the key and its TTL.
+  function createSetClient(clientType: ClientType, initial: string[], initialTtl: number) {
+    const members = new Set(initial)
+    let ttl = initialTtl
+
+    const client = createBatchingClient(
+      ([command, , ...values]) => {
+        if (command === "SADD") values.forEach((value) => members.add(value))
+        if (command === "SREM") {
+          values.forEach((value) => members.delete(value))
+          if (members.size === 0) ttl = -1
+        }
+      },
+      { TYPE: "set", TTL: -1, SCARD: 0, SSCAN: ["0", []] },
+      clientType,
+    )
+
+    return { client, members, ttl: () => ttl }
+  }
+
+  const cases = [
+    {
+      name: "keeps both members when two members are swapped",
+      initial: ["a", "b"],
+      edit: { setUpdates: [{ oldValue: "a", newValue: "b" }, { oldValue: "b", newValue: "a" }] },
+      expected: ["a", "b"],
+    },
+    {
+      name: "keeps every edited member when edits chain into each other",
+      initial: ["1", "2", "3"],
+      edit: { setUpdates: [{ oldValue: "1", newValue: "2" }, { oldValue: "2", newValue: "3" }, { oldValue: "3", newValue: "4" }] },
+      expected: ["2", "3", "4"],
+    },
+    {
+      name: "keeps the TTL when the only member is replaced",
+      initial: ["a"],
+      ttl: 100,
+      edit: { setUpdates: [{ oldValue: "a", newValue: "b" }] },
+      expected: ["b"],
+    },
+    {
+      name: "keeps a member that one row deletes and another row's edit or new item adds",
+      initial: ["a", "b", "c"],
+      edit: { setUpdates: [{ oldValue: "b", newValue: "a" }], deletedSetItems: ["a", "c"], newSetItems: ["c", "d"] },
+      expected: ["a", "c", "d"],
+    },
+    {
+      name: "applies deletes, edits and new items that do not overlap",
+      initial: ["a", "b", "c"],
+      edit: { setUpdates: [{ oldValue: "a", newValue: "x" }], deletedSetItems: ["b"], newSetItems: ["y"] },
+      expected: ["c", "x", "y"],
+    },
+  ]
+
+  for (const clientType of CLIENT_TYPES) {
+    for (const { name, initial, ttl = -1, edit, expected } of cases) {
+      it(`${clientType.name}: ${name}`, async () => {
+        const { client, members, ttl: ttlAfter } = createSetClient(clientType, initial, ttl)
+
+        await updateKey(client, mockWs, { connectionId: "conn-1", key: "s", keyType: "set", ...edit })
+
+        assert.deepStrictEqual([...members].sort(), expected)
+        assert.strictEqual(ttlAfter(), ttl)
+        assert.ok(getMessageOfType(messages, VALKEY.KEYS.updateKeyFulfilled))
+      })
+    }
+  }
 })
