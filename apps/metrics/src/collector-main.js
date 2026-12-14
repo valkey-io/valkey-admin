@@ -1,19 +1,26 @@
+import { readFileSync } from "node:fs"
 import express from "express"
+import { GlideClusterClient } from "@valkey/valkey-glide"
 import {
   MILLISECONDS_IN_A_DAY,
   ORCHESTRATOR_AUTH_KEY_ENV,
   ORCHESTRATOR_AUTH_WINDOW_ENV,
+  isValkeyUserName,
+  mintGcpAccessToken,
   registerGcpTokenRefresh,
   resolveOrchestratorAuthWindowMs,
+  signElastiCacheIamToken,
   unregisterGcpTokenRefresh
 } from "valkey-common"
-import { GlideClusterClient } from "@valkey/valkey-glide"
 import { getConfig } from "./config.js"
+import { computeCapacity } from "./effects/capacity.js"
 import { makeNodeFetcher } from "./effects/fetchers.js"
-import { ensurePrivateDir } from "./effects/ndjson-writer.js"
+import { connectMonitor } from "./effects/monitor-stream.js"
 import { setupNdjsonCleaner, stopNdjsonCleaner } from "./effects/ndjson-cleaner.js"
+import { ensurePrivateDir, makeNdjsonWriter } from "./effects/ndjson-writer.js"
 import { BadRequest, CLUSTER_ROUTES, NodeUnavailable, forEachNode, makeNodeData } from "./handlers/node-data.js"
 import { installRequestAuth } from "./http-auth.js"
+import { MonitorNotConfigured, makeMonitorController } from "./monitor/controller.js"
 import { makeNodeCollectors } from "./node-collectors.js"
 import { maybeStartNodeOtel } from "./otel/exporter.js"
 import { makeTopologyTracker } from "./topology/tracker.js"
@@ -24,6 +31,28 @@ import { registerAndPing } from "./utils/register.js"
 import { createCollectorClient } from "./valkey-client.js"
 
 const log = createLogger("collector")
+
+/**
+ * The user name and password of the collector account for a MONITOR
+ * connection. IAM and GCP IAM mint a new token for each connection.
+ */
+const monitorAccount = async ({ auth, tls }) => {
+  if (auth.type === "iam") {
+    return { username: auth.username, password: await signElastiCacheIamToken(auth.username, auth.replicationGroupId, auth.region) }
+  }
+  if (auth.type === "gcp-iam") {
+    return { username: "default", password: await mintGcpAccessToken(tls.enabled, tls.verify, process.env.VALKEY_CA_CERT_PATH) }
+  }
+  return { username: auth.username, password: auth.password }
+}
+
+/** The iovalkey TLS options, with the same rules as the Glide client. */
+const monitorTls = ({ enabled, verify }) => {
+  if (!enabled) return undefined
+  if (!verify) return { rejectUnauthorized: false }
+  const caPath = process.env.VALKEY_CA_CERT_PATH
+  return caPath ? { ca: readFileSync(caPath) } : {}
+}
 
 /** The shortest `poll_ms` of the epics, so the topology is never older than one cycle. */
 const topologyIntervalMs = (cfg) => {
@@ -84,12 +113,35 @@ export const runCollector = async (collector) => {
 
   setupNdjsonCleaner({ ...cfg, nodeDirs: true })
 
+  const monitorEpic = cfg.epics.find((e) => e.name === MONITOR)
+  /** nodeId -> the monitor writer of that node */
+  const monitorWriters = new Map()
+  const monitorWriterFor = (nodeId) => {
+    let writer = monitorWriters.get(nodeId)
+    if (!writer) {
+      const { maxFiles, maxFileSize } = computeCapacity(monitorEpic.data_retention_mb)
+      writer = makeNdjsonWriter({ dataDir: collectors.nodeDir(nodeId), filePrefix: MONITOR, maxFiles, maxFileSize })
+      monitorWriters.set(nodeId, writer)
+    }
+    return writer
+  }
+  const monitor = makeMonitorController({
+    targets: tracker.targets,
+    connect: async ({ host, port }) => connectMonitor({
+      host, port, ...await monitorAccount(collector), tls: monitorTls(collector.tls),
+    }),
+    appendRows: (nodeId, rows) => monitorWriterFor(nodeId).appendRows(rows),
+    epic: monitorEpic,
+    log,
+  })
+
   const retentionDays = Math.max(...cfg.epics.map((e) => e.data_retention_days ?? 0), 1)
   const data = makeNodeData({
     client,
     isCluster,
     nodeDir: collectors.nodeDir,
     nodeMeta: collectors.nodeMeta,
+    monitorState: monitor.state,
     retentionStart: () => Date.now() - retentionDays * MILLISECONDS_IN_A_DAY,
     cfg,
   })
@@ -115,6 +167,23 @@ export const runCollector = async (collector) => {
     log.error(err)
     return res.status(500).json({ error: err?.message ?? String(err) })
   }
+
+  // The shared MONITOR run. The server names the Valkey user from the user's binding.
+  const monitorReply = ({ nodes, ...state }) => ({ ...state, nodes })
+  app.get("/monitor", (req, res) => res.json(monitorReply(monitor.state())))
+
+  const monitorAction = (action) => (req, res) => {
+    const user = req.body?.user
+    if (!isValkeyUserName(user)) return res.status(400).json({ error: "user must be a Valkey user name" })
+    try {
+      res.json(monitorReply(action(user)))
+    } catch (err) {
+      if (err instanceof MonitorNotConfigured) return res.status(409).json({ error: err.message })
+      sendError(res, err)
+    }
+  }
+  app.post("/monitor/start", monitorAction(monitor.start))
+  app.post("/monitor/stop", monitorAction(monitor.stop))
 
   app.get("/nodes/:nodeId/:route", async (req, res) => {
     const { nodeId, route } = req.params
@@ -144,10 +213,12 @@ export const runCollector = async (collector) => {
     log.debug("shutting down")
     try {
       stopPing()
+      await monitor.shutdown()
       stopTopology()
       topologySub.unsubscribe()
       await stopNdjsonCleaner()
       await collectors.stop()
+      await Promise.all([...monitorWriters.values()].map((writer) => writer.close()))
       await otel?.shutdown()
       unregisterGcpTokenRefresh(client)
       client.close()

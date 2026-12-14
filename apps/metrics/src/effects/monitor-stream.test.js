@@ -221,6 +221,43 @@ describe("monitor-stream", () => {
     })
   })
 
+  describe("connectMonitor with connection options", () => {
+    it("connects to the given node with the given account, not the VALKEY_* variables", async () => {
+      cleanupEnv = mockEnv({ VALKEY_HOST: "envhost", VALKEY_PORT: "6379", VALKEY_PASSWORD: "envpass" })
+      const { connectMonitor } = await import("./monitor-stream.js")
+
+      await connectMonitor({ host: "10.0.0.2", port: 7002, username: "va_collector", password: "secret", tls: undefined })
+
+      const instance = mockValkeyInstances[0]
+      expect(instance.options).toMatchObject({
+        host: "10.0.0.2", port: 7002, username: "va_collector", password: "secret", monitor: true, lazyConnect: true,
+      })
+    })
+  })
+
+  describe("collectLogs with an abort signal", () => {
+    it("ends the run when the signal fires, before the duration", async () => {
+      const { collectLogs } = await import("./monitor-stream.js")
+      const { Subject } = await import("rxjs")
+      const abort$ = new Subject()
+      const handle = { monitor: createMockMonitor() }
+      let done = false
+      const pending = collectLogs(handle, { monitoringDuration: 10_000, maxCommandsPerRun: 100 }, abort$).then((rows) => {
+        done = true
+        return rows
+      })
+      const onMonitor = handle.monitor.on.mock.calls.find(([event]) => event === "monitor")[1]
+      onMonitor(1, ["GET", "k"])
+      await vi.advanceTimersByTimeAsync(100)
+      expect(done).toBe(false)
+      abort$.next()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(done).toBe(true)
+      expect(await pending).toEqual([{ ts: 1, args: ["GET", "k"] }])
+      expect(handle.monitor.disconnect).toHaveBeenCalled()
+    })
+  })
+
   describe("periodic execution", () => {
     it("should run monitor at intervals", async () => {
       const { makeMonitorStream } = await import("./monitor-stream.js")

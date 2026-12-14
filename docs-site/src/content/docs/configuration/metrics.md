@@ -88,6 +88,7 @@ When `VALKEY_ADMIN_COLLECTOR_NAME` is set, one collector process covers a whole 
 - Sends one `INFO` for each epic to each collected node. With the default settings, each primary gets 2 `INFO` calls for each 5 s, and one node gets 1 `CLUSTER SHARDS`.
 - Writes the data of each node to `DATA_DIR/<nodeId>/`. `<nodeId>` is the node address, `<host>-<port>` with each other character changed to `-`.
 - Serves the data of each node under `/nodes/<nodeId>/`, and the topology at `/topology`.
+- Runs one shared MONITOR run on all collected nodes. `POST /monitor/start` and `POST /monitor/stop` take the Valkey user name of the user who starts or stops it, and `GET /monitor` shows who started and stopped the last run, and when. Each run opens a new MONITOR connection to each node with the collector account, and repeats every `monitoringInterval` until a user stops it.
 - Registers with the subject `collector:<name>`.
 
 | Variable | Value |

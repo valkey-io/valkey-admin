@@ -21,10 +21,11 @@ import { getDashboardInfo } from "./info-handler.js"
  * @param {boolean} deps.isCluster - send each command to the node with `routeByAddress`
  * @param {(nodeId: string) => string} deps.nodeDir
  * @param {(nodeId: string, epic: string) => object | undefined} deps.nodeMeta
+ * @param {() => object} [deps.monitorState] - the state of the shared MONITOR run
  * @param {() => number} deps.retentionStart - the oldest `since` to read
  * @param {object} deps.cfg
  */
-export const makeNodeData = ({ client, isCluster, nodeDir, nodeMeta, retentionStart, cfg }) => {
+export const makeNodeData = ({ client, isCluster, nodeDir, nodeMeta, monitorState, retentionStart, cfg }) => {
   const routeOf = ({ host, port }) => (isCluster ? { type: "routeByAddress", host, port } : undefined)
 
   // `since` and `until` stay inside the retention window.
@@ -91,11 +92,24 @@ export const makeNodeData = ({ client, isCluster, nodeDir, nodeMeta, retentionSt
       return { hotKeys, nodeId: target.nodeId, lastCollectedAt: Date.now() }
     }
     const cutoff = cfg.epics.find((e) => e.name === MONITOR)?.cutoffFrequency ?? 100
+    const run = monitorState?.() ?? { running: false, willCompleteAt: null, startedAt: null, startedBy: null }
+    // The first run of a start has no rows yet, so the caller checks again when it ends.
+    if (run.running && run.willCompleteAt && Date.now() <= run.willCompleteAt && !hasRunEnded(run, target.nodeId)) {
+      return { checkAt: run.willCompleteAt, nodeId: target.nodeId }
+    }
     const rows = await Streamer.monitor({ dir: nodeDir(target.nodeId) })
     const lastCollectedAt = rows.at(-1)?.ts ? rows.at(-1).ts * 1000 : null
     const hotKeys = (await enrichHotKeys(client, { route })(calculateHotKeysFromMonitor({ limit: count, cutoff })(rows)))
       .map(([key, ...rest]) => [toDisplayKey(key), ...rest])
-    return { hotKeys, nodeId: target.nodeId, lastCollectedAt, monitorRunning: false, checkAt: null, startedAt: null }
+    return {
+      hotKeys,
+      nodeId: target.nodeId,
+      lastCollectedAt,
+      monitorRunning: run.running,
+      checkAt: run.running ? run.willCompleteAt : null,
+      startedAt: run.running ? run.startedAt : null,
+      startedBy: run.running ? run.startedBy : null,
+    }
   }
 
   return {
@@ -108,6 +122,10 @@ export const makeNodeData = ({ client, isCluster, nodeDir, nodeMeta, retentionSt
     "hot-keys": hotKeys,
   }
 }
+
+/** Whether one node has finished a run since the shared run started. */
+const hasRunEnded = (run, nodeId) =>
+  (run.nodes ?? []).some((n) => n.nodeId === nodeId && n.lastRunAt != null && n.lastRunAt >= run.startedAt)
 
 /** The routes that `GET /cluster/:route` serves, with one `NodeResult` for each collected node. */
 export const CLUSTER_ROUTES = ["commandlog", "hot-keys", "big-keys"]

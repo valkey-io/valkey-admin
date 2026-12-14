@@ -1,4 +1,4 @@
-import { Subject, timer, race, firstValueFrom, defer, of } from "rxjs"
+import { NEVER, Subject, timer, race, firstValueFrom, defer, of } from "rxjs"
 import { exhaustMap, catchError, map } from "rxjs"
 import Valkey from "iovalkey"
 import { readFileSync } from "node:fs"
@@ -59,9 +59,11 @@ const QUEUE_STATE_ERROR = "Command queue state error"
  * monitor-stream.race.test.js reproduces this against a real iovalkey
  * connection and a fake server that sends the OK and monitor lines in one write.
  */
-export const connectMonitor = async () => {
-  const { host, port, username, tls } = getConnectionOptions()
-  const password = await getPassword()
+export const connectMonitor = async (options) => {
+  // With `options`, connect to that node with that account. Without them, use
+  // the one node and account of the VALKEY_* variables.
+  const { host, port, username, tls } = options ?? getConnectionOptions()
+  const password = options ? options.password : await getPassword()
   const monitor = new Valkey({ host, port, username, password, tls, monitor: true, lazyConnect: true })
 
   let monitoring = false
@@ -93,9 +95,10 @@ export const connectMonitor = async () => {
 
 /**
  * Phase 2: Collect logs from an active monitor handle.
- * Listens for monitoringDuration or until maxLogs is reached, then disconnects.
+ * Listens for monitoringDuration, until maxLogs is reached, or until `abort$`
+ * emits, then disconnects.
  */
-export const collectLogs = async ({ monitor }, { monitoringDuration, maxCommandsPerRun: maxLogs }) => {
+export const collectLogs = async ({ monitor }, { monitoringDuration, maxCommandsPerRun: maxLogs }, abort$ = NEVER) => {
   const rows = []
   const overflow$ = new Subject()
 
@@ -115,6 +118,7 @@ export const collectLogs = async ({ monitor }, { monitoringDuration, maxCommands
       race([
         timer(monitoringDuration).pipe(map(() => "Monitor duration completed.")),
         overflow$.pipe(map(() => "Max logs read")),
+        abort$.pipe(map(() => "Monitor stopped.")),
       ]),
     )
   } finally {
