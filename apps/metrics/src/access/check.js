@@ -91,14 +91,19 @@ const checkNode = async ({ client, isCluster, target, user, features, needsGetUs
   for (const f of features) {
     results.set(f.name, f.commands.map(() => {
       const reply = replies[at++]
-      if (reply instanceof Error) return reply.message
+      if (reply instanceof Error) return isTransportError(reply) ? NO_REPLY : reply.message
       return reply === "OK" ? null : String(reply)
     }))
   }
   // A user that does not exist gives a DRYRUN error, so `user` is only for the key gate.
-  const parsedUser = getUserReply instanceof Error ? undefined : readGetUser(getUserReply)
+  let parsedUser
+  if (getUserReply instanceof Error) parsedUser = isTransportError(getUserReply) ? NO_REPLY : undefined
+  else parsedUser = readGetUser(getUserReply)
   return { status: "ok", user: parsedUser, results }
 }
+
+/** A command of a node that got no reply: a timeout or a connection error. It is not a denial. */
+const NO_REPLY = Symbol("no reply")
 
 const asError = (reason) => (reason instanceof Error ? reason : new Error(String(reason)))
 
@@ -109,9 +114,13 @@ const isTransportError = (err) => err instanceof TimeoutError || err instanceof 
 const nodeState = (f, node) => {
   if (node.status === "unreachable") return { state: "not-verified" }
   if (node.status === "no-dryrun") return { state: f.noDryrun === "probe" ? "not-verified" : "check-unavailable", probe: f.noDryrun === "probe" }
-  const reason = node.results.get(f.name).find((r) => r !== null)
+  const results = node.results.get(f.name)
+  // A denial wins over a command with no reply.
+  const reason = results.find((r) => typeof r === "string")
   if (reason) return { state: "denied", reason }
+  if (results.includes(NO_REPLY)) return { state: "not-verified" }
   if (f.keyGate !== null) {
+    if (node.user === NO_REPLY) return { state: "not-verified" }
     if (!node.user) return { state: "denied", reason: "The user does not exist on this node." }
     if (node.user.selectors.length > 0) return { state: "denied", reason: SELECTORS_REASON }
     if (!canReadAllKeys(node.user)) return { state: "denied", reason: ALL_KEYS_REASON }
@@ -170,6 +179,14 @@ export const checkAccess = async ({ client, isCluster, targets, nonce, expectedU
 
   if (binding.unavailable) {
     return { binding: { bound: false, users: [] }, nodeIds, checkedAt, features: allIn("check-unavailable") }
+  }
+  // No reachable node has the nonce, and some node did not answer: the nonce
+  // can be on that node, so the binding is not verified, not refused.
+  const unreachable = binding.nodes.filter((n) => n.status === "unreachable").map((n) => n.nodeId)
+  if (!binding.found && unreachable.length > 0) {
+    return {
+      binding: { bound: false, users: [] }, nodeIds, checkedAt, features: allIn("not-verified", { nodeIds: unreachable }),
+    }
   }
   if (!bound) {
     return { binding: { bound: false, users: binding.users }, nodeIds, checkedAt, features: allIn("not-bound") }

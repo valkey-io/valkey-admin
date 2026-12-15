@@ -42,6 +42,7 @@ const fakeClient = (nodes) => {
   const answer = (port, args) => {
     const node = nodes[port]
     if (node.down) throw new TimeoutError("timed out")
+    if (node.timeoutOn?.(args.map(String))) throw new TimeoutError("timed out")
     const [cmd, sub] = args.map(String)
     if (cmd === "CLIENT" && sub === "LIST") {
       if (node.clientListNoPerm) throw new NoPerm("User va_collector has no permissions to run the 'client|list' command")
@@ -142,6 +143,25 @@ describe("checkAccess: binding", () => {
     expect(verdict.binding.bound).toBe(false)
   })
 
+  it("gives not-verified, not not-bound, when no node answers CLIENT LIST", async () => {
+    const timeoutOn = (args) => args[0] === "CLIENT"
+    const verdict = await run(fakeClient(twoNodes({ timeoutOn }, { timeoutOn })), { page: "dashboard" })
+    expect(verdict.binding.bound).toBe(false)
+    expect(verdict.features.dashboard).toMatchObject({ state: "not-verified", nodeIds: [A.nodeId, B.nodeId] })
+  })
+
+  it("gives not-verified when no reachable node has the nonce and a node did not answer", async () => {
+    const timeoutOn = (args) => args[0] === "CLIENT"
+    const verdict = await run(fakeClient(twoNodes({ list: "" }, { timeoutOn })), { page: "dashboard" })
+    expect(verdict.features.dashboard).toMatchObject({ state: "not-verified", nodeIds: [B.nodeId] })
+  })
+
+  it("stays bound when the nonce is found and another node did not answer CLIENT LIST", async () => {
+    const timeoutOn = (args) => args[0] === "CLIENT"
+    const verdict = await run(fakeClient(twoNodes({}, { timeoutOn })), { page: "dashboard" })
+    expect(verdict.binding.bound).toBe(true)
+  })
+
   it("does not match a client name that only starts with the nonce", async () => {
     const verdict = await run(fakeClient(twoNodes({ list: clientLine({ name: `${NONCE}x` }) }, { list: "" })))
     expect(verdict.binding.bound).toBe(false)
@@ -204,6 +224,29 @@ describe("checkAccess: commands", () => {
   it("gives not-verified for a node that does not reply, and names it", async () => {
     const verdict = await run(fakeClient(twoNodes({}, { down: true })))
     expect(verdict.features.commandLogs).toMatchObject({ state: "not-verified", nodeIds: [B.nodeId] })
+  })
+
+  it("gives not-verified, not denied, when one DRYRUN of a node times out and the others reply", async () => {
+    const timeoutOn = (args) => args[0] === "ACL" && args[1] === "DRYRUN" && args[3] === "INFO" && args[4] === "cpu"
+    const verdict = await run(fakeClient(twoNodes({}, { timeoutOn })), { page: "dashboard" })
+    expect(verdict.features.dashboard).toMatchObject({ state: "not-verified", nodeIds: [B.nodeId] })
+    expect(verdict.features.dashboard.reasons).toBeUndefined()
+  })
+
+  it("gives not-verified for the key-gate features when ACL GETUSER times out, and keeps the others", async () => {
+    const timeoutOn = (args) => args[0] === "ACL" && args[1] === "GETUSER"
+    const verdict = await run(fakeClient(twoNodes({}, { timeoutOn })))
+    expect(verdict.features.bigKeys).toMatchObject({ state: "not-verified", nodeIds: [B.nodeId] })
+    expect(verdict.features.hotKeysSlots).toMatchObject({ state: "not-verified", nodeIds: [B.nodeId] })
+    expect(verdict.features.commandLogs.state).toBe("allowed")
+  })
+
+  it("keeps a DRYRUN denial when another command of the node times out", async () => {
+    const timeoutOn = (args) => args[0] === "ACL" && args[1] === "DRYRUN" && args[3] === "COMMANDLOG" && args[6] === "slow"
+    const dryrun = (user, args) => (String(args[0]) === "COMMANDLOG" && String(args[3]) === "large-reply"
+      ? "User alice has no permissions to run the 'commandlog|get' command" : "OK")
+    const verdict = await run(fakeClient(twoNodes({}, { timeoutOn, dryrun })))
+    expect(verdict.features.commandLogs.state).toBe("denied")
   })
 
   it("lets denied win over not-verified", async () => {
