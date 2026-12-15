@@ -12,13 +12,17 @@ export type { ParsedClusterInfo }
 type FanoutItem = { key: string; value: string }
 
 // detect that a response from cluster is for a list of nodes like [{key, value}]
+// A fanout reply is keyed by node address (`host:port`). A CONFIG GET reply has
+// the same `{ key, value }` shape, but its keys are config names, with no `:`.
 const isFanout = (x: unknown): x is FanoutItem[] =>
   Array.isArray(x) &&
+  x.length > 0 &&
   x.every(
     (e) =>
       e &&
       typeof e === "object" &&
       typeof e.key === "string" &&
+      e.key.includes(":") &&
       typeof e.value === "string",
   )
 
@@ -106,16 +110,6 @@ export const parseClusterInfo = (rawInfo: ClusterResponse<string>): ParsedCluste
     ),
     R.fromPairs,
   )(rawInfo) as ParsedClusterInfo
-}
-
-export async function isLastConnectedClusterNode(
-  connectionId: string, 
-  clients: Map<string, {client: GlideClient | GlideClusterClient, clusterId? :string }>,
-  connectedNodesByCluster: Map<string, string[]>) 
-{
-  const connection = clients.get(connectionId)
-  const currentClusterId = connection?.clusterId
-  return connectedNodesByCluster.get(currentClusterId!)?.length === 1
 }
 
 export async function getKeyEvictionPolicy(client: GlideClient | GlideClusterClient) {

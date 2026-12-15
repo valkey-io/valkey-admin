@@ -9,6 +9,8 @@ The Valkey Admin dashboard provides a comprehensive overview of your cluster's h
 
 The dashboard is your central hub for monitoring cluster node activity, displaying real-time metrics, node status, and performance indicators.
 
+For a cluster, the dashboard shows one primary. **Dashboard** in the sidebar opens the node that you connected to, or the first primary when that node is not a primary under the name that you typed. The address is `/<clusterId>/<connectionId>/nodes/<nodeId>/dashboard`. Use the node switcher in the page header, or **Dashboard** on a node row of the [Cluster Topology](/features/cluster-topology/), to open another primary. The CPU and memory charts show that node only.
+
 ![Dashboard Overview](../../../assets/dashboard.png)
 
 ## Key Metrics

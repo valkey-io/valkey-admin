@@ -3,7 +3,7 @@ import { describe, it, beforeEach, afterEach, mock } from "node:test"
 import assert from "node:assert"
 import { GlideClient } from "@valkey/valkey-glide"
 import { CONNECTION_TEARDOWN_DELAY_MS, VALKEY } from "valkey-common"
-import { connectedNodesFor, createSocketBinding, resolveAction, type SocketBinding } from "../socket-binding"
+import { createSocketBinding, resolveAction, type SocketBinding } from "../socket-binding"
 import { connectPending } from "../actions/connection"
 import { allOwnerStates } from "../owner"
 import { getWatcherCount, scopedId, subscribe, unsubscribe, unsubscribeAll, _reset as resetNodeWatchers } from "../node-watchers"
@@ -52,7 +52,6 @@ const startConnect = (ws: any, binding: SocketBinding, username: string) => {
   const resolved = resolveAction(binding, action) as any
   return connectPending({
     ws, ownerKey: resolved.ownerKey, ownerState: resolved.state, binding,
-    connectedNodesByCluster: resolved.ownerKey === undefined ? new Map() : connectedNodesFor(binding, resolved.ownerKey),
   } as any)(action)
 }
 

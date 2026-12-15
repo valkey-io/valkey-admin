@@ -151,7 +151,6 @@ describe("collector-backed actions in Kubernetes", async () => {
           connectionId: CONN,
           metricsServerMap,
           clusterNodesRegistry,
-          connectedNodesByCluster: new Map(),
           clients: new Map(),
           ownerKey: "password~default",
         } as never)({ type: "x", payload: { connectionId: CONN, ...c.payload }, meta: undefined })
@@ -180,7 +179,6 @@ describe("collector-backed actions in Kubernetes", async () => {
         connectionId: "n1-6379-db0",
         metricsServerMap,
         clusterNodesRegistry,
-        connectedNodesByCluster: new Map(),
         clients: new Map(),
         ownerKey: "password~default",
       } as never)({

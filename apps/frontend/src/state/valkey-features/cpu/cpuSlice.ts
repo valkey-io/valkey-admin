@@ -2,6 +2,7 @@ import { createSlice, type PayloadAction, nanoid } from "@reduxjs/toolkit"
 import { type JSONObject } from "@common/src/json-utils"
 import { VALKEY } from "@common/src/constants.ts"
 import * as R from "ramda"
+import { nodeDataKey } from "../node-data-key"
 import type { RootState } from "@/store.ts"
 
 export const selectCpuUsage =
@@ -19,6 +20,7 @@ interface CpuDataPoint {
   value: number
 }
 
+// Keyed by `nodeDataKey`: `clusterId|nodeId` for a node of a cluster, `connectionId` for standalone.
 interface CpuState {
   [connectionId: string]: {
     data: CpuDataPoint[]
@@ -33,18 +35,23 @@ const initialCpuState: CpuState = {}
 interface CpuUsageRequestedPayload {
   connectionId: string
   clusterId?: string
+  nodeId?: string
   timeRange?: number
   requestId: string
 }
 
 interface CpuUsageFulfilledPayload {
   connectionId: string
+  clusterId?: string
+  nodeId?: string
   parsedResponse: unknown
   requestId?: string
 }
 
 interface CpuUsageErrorPayload {
   connectionId: string
+  clusterId?: string
+  nodeId?: string
   error: JSONObject
   requestId?: string
 }
@@ -55,7 +62,8 @@ const cpuSlice = createSlice({
   reducers: {
     cpuUsageRequested: {
       reducer: (state, action: PayloadAction<CpuUsageRequestedPayload>) => {
-        const { connectionId, requestId } = action.payload
+        const { requestId } = action.payload
+        const connectionId = nodeDataKey(action.payload)
         if (!state[connectionId]) {
           state[connectionId] = {
             data: [],
@@ -65,7 +73,7 @@ const cpuSlice = createSlice({
         state[connectionId].loading = true
         state[connectionId].lastRequestId = requestId
       },
-      prepare: (payload: { connectionId: string; clusterId?: string; timeRange?: number; requestId?: string }) => ({
+      prepare: (payload: { connectionId: string; clusterId?: string; nodeId?: string; timeRange?: number; requestId?: string }) => ({
         payload: {
           ...payload,
           requestId: payload.requestId ?? nanoid(),
@@ -73,7 +81,8 @@ const cpuSlice = createSlice({
       }),
     },
     cpuUsageFulfilled: (state, action: PayloadAction<CpuUsageFulfilledPayload>) => {
-      const { connectionId, parsedResponse, requestId } = action.payload
+      const { parsedResponse, requestId } = action.payload
+      const connectionId = nodeDataKey(action.payload)
       if (!state[connectionId]) {
         state[connectionId] = {
           data: [],
@@ -95,7 +104,8 @@ const cpuSlice = createSlice({
       state[connectionId].loading = false
     },
     cpuUsageError: (state, action: PayloadAction<CpuUsageErrorPayload>) => {
-      const { connectionId, error, requestId } = action.payload
+      const { error, requestId } = action.payload
+      const connectionId = nodeDataKey(action.payload)
       if (state[connectionId]) {
         if (requestId && state[connectionId].lastRequestId && requestId !== state[connectionId].lastRequestId) {
           return

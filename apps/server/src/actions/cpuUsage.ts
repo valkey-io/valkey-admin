@@ -1,6 +1,15 @@
 import { type WebSocket } from "ws"
-import { VALKEY, toNodeId, MILLISECONDS_IN_AN_HOUR } from "valkey-common"
-import { withDeps, Deps, collectorFeaturesDisabled, collectorFetch, collectorTargetFor, KUBERNETES_METRICS_UNAVAILABLE } from "./utils"
+import { VALKEY, MILLISECONDS_IN_AN_HOUR } from "valkey-common"
+import {
+  withDeps,
+  Deps,
+  collectorFeaturesDisabled,
+  collectorFetch,
+  collectorTargetFor,
+  nodeTargetOf,
+  KUBERNETES_METRICS_UNAVAILABLE,
+  type NodeTarget
+} from "./utils"
 
 type CpuUsageResponse = Array<{
   timestamp: number
@@ -9,7 +18,7 @@ type CpuUsageResponse = Array<{
 
 const sendCpuUsageFulfilled = (
   ws: WebSocket,
-  connectionId: string,
+  replyId: NodeTarget["replyId"],
   parsedResponse: CpuUsageResponse,
   requestId?: string,
 ) => {
@@ -17,7 +26,7 @@ const sendCpuUsageFulfilled = (
     JSON.stringify({
       type: VALKEY.CPU.cpuUsageFulfilled,
       payload: {
-        connectionId,
+        ...replyId,
         parsedResponse,
         requestId,
       },
@@ -27,7 +36,7 @@ const sendCpuUsageFulfilled = (
 
 const sendCpuUsageError = (
   ws: WebSocket,
-  connectionId: string,
+  replyId: NodeTarget["replyId"],
   error: unknown,
   requestId?: string,
 ) => {
@@ -36,7 +45,7 @@ const sendCpuUsageError = (
     JSON.stringify({
       type: VALKEY.CPU.cpuUsageError,
       payload: {
-        connectionId,
+        ...replyId,
         error: error instanceof Error ? error.message : String(error),
         requestId,
       },
@@ -46,40 +55,32 @@ const sendCpuUsageError = (
 
 type RequestPayload = {
   connectionId: string,
-  clusterId: string,
+  nodeId?: string,
   timeRange?: number,
   requestId?: string,
 }
 
 export const cpuUsageRequested = withDeps<Deps, void>(
-  async ({ ws, metricsServerMap, action, connectedNodesByCluster, ownerState }) => {
-    const { connectionId, clusterId, timeRange = 12 * MILLISECONDS_IN_AN_HOUR, requestId } = action.payload as unknown as RequestPayload
+  async ({ ws, metricsServerMap, action, connectionId, ownerState }) => {
+    const { nodeId: requestedNodeId, timeRange = 12 * MILLISECONDS_IN_AN_HOUR, requestId } = action.payload as unknown as RequestPayload
+    // One node: the page's nodeId on a cluster connection (checked against the
+    // cluster's topology), or the seed node, or the standalone node.
+    const { nodeId, replyId } = nodeTargetOf(connectionId, requestedNodeId, ownerState)
     if (collectorFeaturesDisabled()) {
-      sendCpuUsageError(ws, connectionId, new Error(KUBERNETES_METRICS_UNAVAILABLE), requestId)
+      sendCpuUsageError(ws, replyId, new Error(KUBERNETES_METRICS_UNAVAILABLE), requestId)
       return
     }
-    const connectionIds = clusterId ? connectedNodesByCluster.get(clusterId as string) ?? [] : [connectionId]
-
-    const promises = connectionIds.map(async (connectionId: string) => {
-      // metricsServerMap is keyed by metrics-node-id.
-      // Idempotent on the cluster-fan-out path where ids already lack `-db`.
-      const target = collectorTargetFor(toNodeId(connectionId), metricsServerMap, ownerState)
-
-      if (!target.uri) {
-        sendCpuUsageError(ws, connectionId, new Error("Metrics server URI not found"), requestId)
-        return
-      }
-
-      try {
-        const since = Date.now() - timeRange
-
-        const response = await collectorFetch(target, "GET", "/cpu", { since, maxPoints: 120 })
-        const parsedResponse: CpuUsageResponse = await response.json() as CpuUsageResponse
-
-        sendCpuUsageFulfilled(ws, connectionId, parsedResponse, requestId)
-      } catch (error) {
-        sendCpuUsageError(ws, connectionId, error, requestId)
-      }
-    })
-    await Promise.all(promises)
+    const target = collectorTargetFor(nodeId, metricsServerMap, ownerState)
+    if (!target.uri) {
+      sendCpuUsageError(ws, replyId, new Error("Metrics server URI not found"), requestId)
+      return
+    }
+    try {
+      const since = Date.now() - timeRange
+      const response = await collectorFetch(target, "GET", "/cpu", { since, maxPoints: 120 })
+      const parsedResponse: CpuUsageResponse = await response.json() as CpuUsageResponse
+      sendCpuUsageFulfilled(ws, replyId, parsedResponse, requestId)
+    } catch (error) {
+      sendCpuUsageError(ws, replyId, error, requestId)
+    }
   })

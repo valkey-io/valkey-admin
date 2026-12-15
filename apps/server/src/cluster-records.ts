@@ -25,7 +25,7 @@
  * actions). `setTopology` and `leaveRecord` keep the copies in step.
  */
 import crypto from "node:crypto"
-import { isValkeyNodeId, normalizeEndpoint, type Endpoint } from "valkey-common"
+import { isValkeyNodeId, normalizeEndpoint, toNodeId, type Endpoint } from "valkey-common"
 import type { ClusterNodeMap } from "./metrics-orchestrator"
 import type { OwnerState } from "./owner"
 
@@ -178,6 +178,30 @@ export const leaveRecord = (owner: OwnerState, connectionId: string, clusterId: 
 
 export const clusterRecordOf = (identity: string, clusterId: string): ClusterRecord | undefined =>
   clusters.get(identity)?.get(clusterId)
+
+/**
+ * The topology of the cluster of `clusterId` for `owner`: the record's, or the
+ * owner's own view when the cluster has no record (the env owner's
+ * preconfigured cluster).
+ */
+export const topologyOf = (owner: OwnerState, clusterId: string): ClusterNodeMap | undefined =>
+  clusterRecordOf(owner.identity, clusterId)?.topology ?? owner.clusterNodesRegistry.get(clusterId)
+
+/** True when `nodeId` names a primary in `topology`. Only own keys count. */
+export const isPrimaryOf = (topology: ClusterNodeMap | undefined, nodeId: unknown): nodeId is string =>
+  typeof nodeId === "string" && topology !== undefined && Object.hasOwn(topology, nodeId)
+
+/**
+ * The node of a cluster connection that its pages use when they name no node:
+ * the topology key of the seed, or the first primary when the seed is not a
+ * primary under that name (a hostname alias, or `localhost` for nodes that
+ * announce `127.0.0.1`).
+ */
+export const seedNodeIdOf = (topology: ClusterNodeMap | undefined, connectionId: string): string | undefined => {
+  if (!topology) return undefined
+  const seed = toNodeId(connectionId)
+  return Object.hasOwn(topology, seed) ? seed : Object.keys(topology)[0]
+}
 
 /** Every record, for the topology refresh. */
 export const allClusterRecords = (): ClusterRecord[] => [...clusters.values()].flatMap((byId) => [...byId.values()])

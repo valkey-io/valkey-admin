@@ -18,10 +18,9 @@ import { updateConfig } from "@/state/valkey-features/config/configSlice"
 interface HotKeysConfigModalProps {
   open: boolean
   onClose: () => void
-  // Connection identifier of the target (db-less nodeId also accepted:
-  // `toNodeId` is idempotent and the server ignores it for clusters), so the
-  // modal can be opened from outside the routed activity view (e.g. the
-  // monitor warning banner).
+  // The connectionId of a connection that this tab opened. The server rejects
+  // any other id. The monitor warning banner passes the connectionId of the
+  // monitor reply.
   connectionId: string
   clusterId?: string
 }

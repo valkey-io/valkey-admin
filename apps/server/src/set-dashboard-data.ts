@@ -4,7 +4,7 @@ import WebSocket from "ws"
 import { VALKEY, METRICS_SERVER_NOT_READY, type ClusterDataPayload } from "valkey-common"
 import { type ParsedClusterInfo, parseClusterInfo } from "./utils"
 import { computeClusterUtilization, type NodeUtilization } from "./node-utilization"
-import { collectorFetch, type CollectorTarget } from "./actions/utils"
+import { collectorFetch, type CollectorTarget, type NodeTarget } from "./actions/utils"
 import { discoverCluster } from "./connection"
 import { clusterRecordOf, setTopology } from "./cluster-records"
 import { type ConnectionDetails } from "./actions/connection"
@@ -20,16 +20,19 @@ type DashboardInfo = {
   memory: Record<string, string>
 }
 
+/** `{ connectionId }` for a standalone node, `{ connectionId, clusterId, nodeId }` for a node of a cluster. */
+type DashboardReplyId = NodeTarget["replyId"]
+
 const sendSetDataFulfilled = (
   ws: WebSocket,
-  connectionId: string,
+  replyId: DashboardReplyId,
   { info, memory }: DashboardInfo,
 ) => {
   ws.send(
     JSON.stringify({
       type: VALKEY.STATS.setData,
       payload: {
-        connectionId,
+        ...replyId,
         info,
         memory,
       },
@@ -39,7 +42,7 @@ const sendSetDataFulfilled = (
 
 export const sendSetDataError = (
   ws: WebSocket,
-  connectionId: string,
+  replyId: DashboardReplyId,
   error: unknown,
   errorKind?: string, // distinguish "not ready yet" from "real error" for better UI handling
 ) => {
@@ -51,7 +54,7 @@ export const sendSetDataError = (
     JSON.stringify({
       type: VALKEY.STATS.setError,
       payload: {
-        connectionId,
+        ...replyId,
         error: error instanceof Error ? error.message : String(error),
         errorKind,
       },
@@ -60,12 +63,12 @@ export const sendSetDataError = (
 }
 
 export async function setDashboardData(
-  connectionId: string,
+  replyId: DashboardReplyId,
   target: CollectorTarget,
   ws: WebSocket,
 ) {
   if (!target.uri) {
-    sendSetDataError(ws, connectionId, new Error("Metrics server URI not found"), METRICS_SERVER_NOT_READY)
+    sendSetDataError(ws, replyId, new Error("Metrics server URI not found"), METRICS_SERVER_NOT_READY)
     return
   }
 
@@ -76,9 +79,9 @@ export async function setDashboardData(
     }
     const parsedResponse = (await response.json()) as DashboardInfo
 
-    sendSetDataFulfilled(ws, connectionId, parsedResponse)
+    sendSetDataFulfilled(ws, replyId, parsedResponse)
   } catch (error) {
-    sendSetDataError(ws, connectionId, error)
+    sendSetDataError(ws, replyId, error)
   }
 }
 

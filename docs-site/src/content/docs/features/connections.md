@@ -32,6 +32,10 @@ Valkey Admin discovers the full cluster topology from whichever node the DNS res
 
 :::note
 Both endpoint types result in the same cluster experience when connecting to a cluster node. The difference is how the initial connection is established, not what you see after connecting.
+
+### One connection for each cluster
+
+A cluster connection has one client, which reaches every node. The node pages (the node dashboard and Send Command on a node) use that client, so you connect to a cluster once. A second connection to the same cluster, in another database or through another node that you type, is a separate connection with its own client. Node connections that an earlier version saved stay in the connection list. Each one is now a cluster connection through that node.
 :::
 
 ## Numbered Databases

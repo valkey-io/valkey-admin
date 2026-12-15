@@ -3,12 +3,11 @@ import { useSelector } from "react-redux"
 import { useState, useRef, useEffect, type ReactNode } from "react"
 import { CircleChevronDown, CircleChevronUp, Dot, CornerDownRight, Search } from "lucide-react"
 import { CONNECTED } from "@common/src/constants.ts"
-import { buildNormalizedConnectionId } from "@common/src/connection-id.ts"
 import { Badge } from "./badge"
 import { Input } from "./input"
 import { Typography } from "./typography"
 import type { RootState } from "@/store.ts"
-import { selectConnectionDetails, selectClusterDb } from "@/state/valkey-features/connection/connectionSelectors.ts"
+import { selectConnectionDetails } from "@/state/valkey-features/connection/connectionSelectors.ts"
 import { selectCluster } from "@/state/valkey-features/cluster/clusterSelectors"
 import { cn } from "@/lib/utils.ts"
 
@@ -24,29 +23,24 @@ function AppHeader({ title, icon, description, className }: AppHeaderProps) {
   const [search, setSearch] = useState("")
   const dropdownRef = useRef<HTMLDivElement>(null)
   const navigate = useNavigate()
-  const { id, clusterId } = useParams<{ id: string; clusterId: string }>()
+  const { id, clusterId, nodeId } = useParams<{ id: string; clusterId: string; nodeId: string }>()
   const { host, port, username, alias } = useSelector(selectConnectionDetails(id!))
   const clusterData = useSelector(selectCluster(clusterId!))
-  // The app reuses one shared cluster client per cluster (single databaseId), so
-  // every node connection uses the same db. Connections are stored under
-  // buildConnectionId(host, port, db), used here for status + navigation.
-  const clusterDb = useSelector(selectClusterDb(clusterId!))
   const ToggleIcon = isOpen ? CircleChevronUp : CircleChevronDown
 
+  // The switcher shows on the node pages: the node dashboard and send command on a node.
   const { pathname } = useLocation()
-  const isDashboard = pathname.endsWith("/dashboard")
+  const nodePage = nodeId ? (pathname.endsWith("/sendcommand") ? "sendcommand" : "dashboard") : undefined
 
   const connectionStatus = useSelector((state: RootState) =>
     state.valkeyConnection?.connections?.[id!]?.status,
   )
   const isConnected = connectionStatus === CONNECTED
+  const current = nodeId ? clusterData?.clusterNodes?.[nodeId] : undefined
 
-  const allConnections = useSelector((state: RootState) =>
-    state.valkeyConnection?.connections,
-  )
-
-  const handleNavigate = (connectionId: string) => {
-    navigate(`/${clusterId}/${connectionId}/dashboard`)
+  // Every node page uses the client of the cluster connection `id`.
+  const handleNavigate = (targetNodeId: string) => {
+    navigate(`/${clusterId}/${id}/nodes/${targetNodeId}/${nodePage}`)
     setIsOpen(false)
     setSearch("")
   }
@@ -103,7 +97,7 @@ function AppHeader({ title, icon, description, className }: AppHeaderProps) {
             </Typography>
             <Typography variant="bodyXs">{description}</Typography>
           </div>
-          {isDashboard && <div ref={dropdownRef}>
+          {nodePage && <div ref={dropdownRef}>
             <Badge
               className={cn(
                 "h-5 w-auto text-nowrap px-2 py-4 flex items-center gap-2 justify-between",
@@ -115,7 +109,7 @@ function AppHeader({ title, icon, description, className }: AppHeaderProps) {
               <div className="flex flex-col gap-1">
                 <Typography className="flex items-center" variant="bodySm">
                   <Dot className={isConnected ? "text-green-500" : "text-gray-400"} size={45} />
-                  {id}
+                  {current ? `${current.host}:${current.port}` : nodeId}
                 </Typography>
               </div>
               <ToggleIcon
@@ -163,18 +157,17 @@ function AppHeader({ title, icon, description, className }: AppHeaderProps) {
                     )}
                     {/* TODO: Remove extra defensiveness */}
                     {nodesToRender.map(([primaryKey, primary]) => {
-                      const connectionId = buildNormalizedConnectionId(primary.host, primary.port, clusterDb)
-                      const nodeIsConnected = allConnections?.[connectionId]?.status === CONNECTED
-
                       return (
                         <li className="flex flex-col gap-1" key={primaryKey}>
                           <button
                             className="flex items-center cursor-pointer hover:bg-primary/20"
-                            disabled={!nodeIsConnected}
-                            onClick={() => handleNavigate(connectionId)}
+                            disabled={!isConnected}
+                            onClick={() => handleNavigate(primaryKey)}
                           >
                             <Dot
-                              className={nodeIsConnected ? "text-green-500" : "text-gray-400"}
+                              className={cn(
+                                primaryKey === nodeId ? "text-primary" : isConnected ? "text-green-500" : "text-gray-400",
+                              )}
                               size={45}
                             />
                             <Typography variant="bodySm">

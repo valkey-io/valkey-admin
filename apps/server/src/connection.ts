@@ -36,15 +36,6 @@ import { openAuthProbe, type AuthProbe, type AuthProbeOptions, type ProbeCredent
 import { withAuthLimit } from "./auth-limiter"
 import { removeOwnerStateIfUnused, valkeyUserOf, type OwnerState } from "./owner"
 
-/**
- * One owner's state plus the requesting socket's cluster bookkeeping. All
- * clients, topology and collectors here belong to the Valkey identity the
- * connection authenticates as.
- */
-export type ConnectionContext = OwnerState & {
-  connectedNodesByCluster: Map<string, string[]>
-}
-
 type ClusterCommit = {
   clusterClient: GlideClusterClient
   clusterId: string
@@ -237,7 +228,7 @@ async function verifyCredentials<T>(
 }
 
 export async function connectToValkey(
-  ctx: ConnectionContext,
+  ctx: OwnerState,
   ws: WebSocket,
   payload: {
     connectionDetails: ConnectionDetails
@@ -279,7 +270,7 @@ type ConnectOptions = {
 }
 
 async function connectToValkeyLocked(
-  ctx: ConnectionContext,
+  ctx: OwnerState,
   ws: WebSocket,
   payload: {
     connectionDetails: ConnectionDetails
@@ -476,8 +467,12 @@ async function connectToValkeyLocked(
         clusterCredentials.set(clusterId, payload.connectionDetails.password)
         clusterNodesRegistry.set(clusterId, record.topology)
 
-        if (isWebMode) {
-          reconcileClusterMetricsServers(ctx)
+        // Start a per-user collector for every primary, in Web mode and in
+        // Electron. Kubernetes runs its collectors outside the server.
+        if (!isKubernetes) {
+          reconcileClusterMetricsServers(ctx).catch((err) =>
+            console.error(`Could not start the collectors of cluster ${clusterId}:`, err),
+          )
         }
 
         await commitClusterConnection(ctx, ws, {
@@ -661,11 +656,11 @@ export async function belongsToCluster(client: Pick<GlideClient, "info">): Promi
 }
 
 async function commitClusterConnection(
-  ctx: ConnectionContext,
+  ctx: OwnerState,
   ws: WebSocket,
   commit: ClusterCommit,
 ): Promise<GlideClusterClient> {
-  const { clients, connectedNodesByCluster, clusterNodesRegistry } = ctx
+  const { clients, clusterNodesRegistry } = ctx
   const { clusterClient, clusterId, connectionId, seedAddress, discoveredClusterNodes, clientName, collectorName } = commit
 
   const [clusterSlotStatsEnabled, keyEvictionPolicy, jsonModuleAvailable, databasesCount] = await Promise.all([
@@ -677,10 +672,6 @@ async function commitClusterConnection(
 
   clusterNodesRegistry.set(clusterId, discoveredClusterNodes)
   clients.set(connectionId, { client: clusterClient, clusterId, clientName, collectorName })
-
-  const nodes = connectedNodesByCluster.get(clusterId)
-  if (nodes === undefined) connectedNodesByCluster.set(clusterId, [connectionId])
-  else if (!nodes.includes(connectionId)) nodes.push(connectionId)
 
   subscribe(scopedId(ctx.ownerKey, connectionId), ws)
 

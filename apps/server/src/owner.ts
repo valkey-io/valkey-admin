@@ -37,9 +37,9 @@ export const identityOf = (details: IdentityDetails): string => {
  * server, whatever connectionId or clusterId they send. The key is not secret
  * and never grants access by itself: every connect runs a fresh AUTH.
  *
- * For a cluster, the endpoint is the seed of the owner's first connection to
- * that cluster. A later connection through another node joins that owner when
- * the join rule in `cluster-owner.ts` holds.
+ * For a cluster, the endpoint is the seed of the connection. A connection
+ * through another seed gets its own owner, and shares only the cluster's
+ * topology through the cluster record (`cluster-records.ts`).
  */
 export const ownerOf = (details: IdentityDetails, endpoint: Endpoint): string =>
   `${identityOf(details)}@${endpoint.host}:${endpoint.port}`
@@ -101,12 +101,11 @@ type ClientEntry = {
 /** All server state that belongs to one owner: one Valkey user on one deployment. */
 export type OwnerState = {
   ownerKey: string
-  /** The identity part of the key (`identityOf`). Used to find candidate owners for a cluster join. */
+  /** The identity part of the key (`identityOf`). Cluster records are kept by it. */
   identity: string
   /**
-   * The endpoint this owner first authenticated against. For a cluster owner
-   * it is the seed node; the join rule checks that a new node's topology lists
-   * it. Undefined only for the env owner before `registerEnvOwner` runs.
+   * The endpoint this owner authenticated against. For a cluster owner it is
+   * the seed node. Undefined only for the env owner before `registerEnvOwner` runs.
    */
   seed: Endpoint | undefined
   /** True for the identity configured through `VALKEY_*` environment variables. */
@@ -187,10 +186,6 @@ export function getOwnerState(detailsOrKey: IdentityDetails | string, seed?: End
   }
   return state
 }
-
-/** Every owner state with this identity, the env owner's included. */
-export const ownerStatesWithIdentity = (identity: string): OwnerState[] =>
-  allOwnerStates().filter((state) => state.identity === identity)
 
 /**
  * Remove an owner's entry when the owner has nothing left on the server: no

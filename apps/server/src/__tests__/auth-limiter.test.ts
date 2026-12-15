@@ -45,7 +45,7 @@ describe("auth-limiter", () => {
 
   const connect = (details: ConnectionDetails = DETAILS, connectionId = "conn-1") =>
     connectToValkey(
-      { ...createOwnerState("password~alice"), connectedNodesByCluster: new Map() },
+      createOwnerState("password~alice"),
       ws,
       { connectionDetails: details, connectionId },
     )

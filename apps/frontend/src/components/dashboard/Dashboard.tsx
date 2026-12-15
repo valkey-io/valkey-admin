@@ -21,19 +21,21 @@ import { Alert, AlertDescription, AlertTitle } from "../ui/alert"
 import { selectData, selectMetricsStarting, selectError } from "@/state/valkey-features/info/infoSelectors.ts"
 import { useAppDispatch } from "@/hooks/hooks"
 import { updateData } from "@/state/valkey-features/info/infoSlice"
-import { selectConnectionDetails } from "@/state/valkey-features/connection/connectionSelectors"
+import { nodeDataKey } from "@/state/valkey-features/node-data-key"
+import { selectCluster } from "@/state/valkey-features/cluster/clusterSelectors"
 
 export function Dashboard() {
   const dispatch = useAppDispatch()
-  const { id, clusterId } = useParams()
-  const connectionDetails = useSelector(selectConnectionDetails(id!))
+  // A node dashboard names a primary of the cluster connection `id`.
+  const { id, clusterId, nodeId } = useParams()
   useEffect(() => {
-    // TODO: refactor to metrics server
-    dispatch(updateData({ connectionId: id!, clusterId: clusterId!, address: { host: connectionDetails.host, port: connectionDetails.port } }))
-  }, [id, clusterId, dispatch, connectionDetails.host, connectionDetails.port])
-  const infoData = useSelector(selectData(id!)) || {}
-  const metricsStarting = useSelector(selectMetricsStarting(id!))
-  const error = useSelector(selectError(id!))
+    dispatch(updateData({ connectionId: id!, ...(clusterId && nodeId && { clusterId, nodeId }) }))
+  }, [id, clusterId, nodeId, dispatch])
+  const dataKey = nodeDataKey({ connectionId: id!, clusterId, nodeId })
+  const node = useSelector(selectCluster(clusterId ?? ""))?.clusterNodes?.[nodeId ?? ""]
+  const infoData = useSelector(selectData(dataKey)) || {}
+  const metricsStarting = useSelector(selectMetricsStarting(dataKey))
+  const error = useSelector(selectError(dataKey))
   const [searchQuery, setSearchQuery] = useState("")
 
   const memoryUsageMetrics = {
@@ -118,7 +120,7 @@ export function Dashboard() {
             Metrics, CPU and Memory Usage for{" "}
             {clusterId ? (
               <>
-                cluster node{" "} <span className="font-semibold text-primary">{truncateText(id!)}</span>
+                cluster node{" "} <span className="font-semibold text-primary">{truncateText(node ? `${node.host}:${node.port}` : nodeId ?? id!)}</span>
               </>
             ) : (
               <>instance <span className="font-semibold text-primary">{truncateText(id!)}</span></>

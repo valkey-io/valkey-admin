@@ -18,6 +18,9 @@ RESTRICTED_PASS=${RESTRICTED_PASS:-restricted}
 # Optional: the collector account of the collector docs. Set COLLECTOR_USER to add it.
 COLLECTOR_USER=${COLLECTOR_USER:-}
 COLLECTOR_PASS=${COLLECTOR_PASS:-}
+# Optional: one more full-access user, for tests that count its connections. Set EXTRA_USER to add it.
+EXTRA_USER=${EXTRA_USER:-}
+EXTRA_PASS=${EXTRA_PASS:-}
 # Optional: a second cluster with no replicas, as "host:port host:port host:port".
 SECOND_CLUSTER_NODES=${SECOND_CLUSTER_NODES:-}
 
@@ -49,6 +52,9 @@ setup_acl_users() {
     port="${hp##*:}"
     valkey-cli -h "$host" -p "$port" ACL SETUSER "$VALKEY_USER" on ">$VALKEY_PASS" '~*' '&*' +@all
     valkey-cli -h "$host" -p "$port" ACL SETUSER "$RESTRICTED_USER" on ">$RESTRICTED_PASS" '~*' '&*' +@all -acl -commandlog
+    if [ -n "$EXTRA_USER" ]; then
+      valkey-cli -h "$host" -p "$port" ACL SETUSER "$EXTRA_USER" on ">$EXTRA_PASS" '~*' '&*' +@all
+    fi
     if [ -n "$COLLECTOR_USER" ]; then
       valkey-cli -h "$host" -p "$port" ACL SETUSER "$COLLECTOR_USER" on ">$COLLECTOR_PASS" resetkeys '%R~*' resetchannels -@all \
         +ping +hello +info '+client|setname' '+client|setinfo' \

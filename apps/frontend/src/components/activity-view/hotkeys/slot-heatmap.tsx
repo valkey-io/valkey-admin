@@ -115,7 +115,7 @@ function SlotDetails({ group, totalHotKeys, onKeyClick }: {
             <>
               {" "}in Node{" "}
               {clusterId ? (
-                <Link className="underline hover:text-primary" to={`/${clusterId}/${id}/cluster-topology`}>
+                <Link className="underline hover:text-primary" to={`/${clusterId}/${id}/nodes/${group.nodeId}/dashboard`}>
                   {nodeLabel}
                 </Link>
               ) : (

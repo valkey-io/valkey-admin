@@ -9,6 +9,12 @@ The Send Command interface provides a powerful terminal-like environment for exe
 
 Execute any Valkey command with syntax highlighting and command history.
 
+### Cluster connections
+
+**Send Command** in the sidebar sends each command with no node route: Valkey Admin sends a key command to the node that serves the key's slot, and a keyless command to one node.
+
+**Terminal** on a node row of the [Cluster Topology](/features/cluster-topology/) opens Send Command on that node. A keyless command such as `INFO`, `CONFIG GET`, `DBSIZE` or `SCAN` runs on that node. A key command still goes to the node that serves the key's slot. Each node page keeps its own command history.
+
 ![Send Command interface](../../../assets/command.png)
 
 ## Basic Usage

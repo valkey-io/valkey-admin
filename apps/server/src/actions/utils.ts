@@ -4,10 +4,12 @@ import {
   ORCHESTRATOR_AUTH_HEADER,
   ORCHESTRATOR_AUTH_TIMESTAMP_HEADER,
   createRequestCredential,
-  hashRequestBody
+  hashRequestBody,
+  toNodeId
 } from "valkey-common"
 import { isKubernetes, resolveCollectorKey } from "../metrics-orchestrator"
 import { ClusterNodeMap, MetricsServerMap } from "../metrics-orchestrator"
+import { isPrimaryOf, seedNodeIdOf, topologyOf } from "../cluster-records"
 import type { OwnerState } from "../owner"
 import type { SocketBinding } from "../socket-binding"
 import type WebSocket from "ws"
@@ -17,7 +19,6 @@ export type Deps = {
   clients: Map<string, {client: GlideClient | GlideClusterClient, clusterId?: string}>
   connectionId: string,
   metricsServerMap: MetricsServerMap,
-  connectedNodesByCluster: Map<string, string[]>,
   clusterNodesRegistry: Map<string, ClusterNodeMap>,
   /**
    * Owner the action runs as. The maps above are this owner's. Undefined for
@@ -181,3 +182,29 @@ export const collectorTargetFor = (
   uri: metricsServerMap.get(nodeId)?.metricsURI || undefined,
   key: ownerState ? resolveCollectorKey(nodeId, ownerState) : undefined,
 })
+
+/**
+ * The node that a dashboard action reads, and the ids its reply carries.
+ *
+ * - Standalone: the db-less node id of the connection. The reply carries only
+ *   the `connectionId`.
+ * - Cluster: the `nodeId` of the payload, which `resolveAction` checked
+ *   against the cluster's topology, or the seed node when there is none. The
+ *   reply carries `connectionId`, `clusterId` and `nodeId`.
+ */
+export type NodeTarget = {
+  nodeId: string
+  replyId: { connectionId: string } | { connectionId: string; clusterId: string; nodeId: string }
+}
+
+export const nodeTargetOf = (
+  connectionId: string,
+  payloadNodeId: unknown,
+  ownerState: OwnerState | undefined,
+): NodeTarget => {
+  const clusterId = ownerState?.clients.get(connectionId)?.clusterId
+  if (!clusterId || !ownerState) return { nodeId: toNodeId(connectionId), replyId: { connectionId } }
+  const topology = topologyOf(ownerState, clusterId)
+  const nodeId = isPrimaryOf(topology, payloadNodeId) ? payloadNodeId : seedNodeIdOf(topology, connectionId) ?? toNodeId(connectionId)
+  return { nodeId, replyId: { connectionId, clusterId, nodeId } }
+}

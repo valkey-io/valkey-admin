@@ -44,7 +44,7 @@ describe("resolveAction", () => {
     assert.strictEqual(result.state, alice)
   })
 
-  it("accepts the db-less nodeId of a bound connection with its own clusterId", () => {
+  it("rejects the db-less node id of a bound connection: actions name the connectionId", () => {
     const binding = createSocketBinding()
     bindConnection(binding, alice.ownerKey, "h-7001-db0")
     const result = resolveAction(
@@ -52,7 +52,7 @@ describe("resolveAction", () => {
       action(VALKEY.MONITOR.monitorRequested, { connectionId: "h-7001", clusterId: "cluster-1" }),
       lookup,
     )
-    assert.ok(result.ok)
+    assert.strictEqual(result.ok, false)
   })
 
   it("rejects a clusterId that is not the cluster of the bound connection", () => {

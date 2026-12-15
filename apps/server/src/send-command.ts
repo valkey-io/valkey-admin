@@ -27,13 +27,17 @@ export const toCommandArgs = (command: string): (string | Buffer)[] =>
 export async function sendValkeyRunCommand(
   client: GlideClient | GlideClusterClient,
   ws: WebSocket,
-  payload: { command: string; connectionId: string },
+  payload: { command: string; connectionId: string; nodeId?: string; route?: { host: string; port: number } },
 ) {
   let startTime: number | undefined
+  // A node page names its node. Glide still sends a key command to the node that serves the key's slot.
+  const nodeMeta = payload.nodeId !== undefined ? { nodeId: payload.nodeId } : {}
   try {
     const commandArgs = toCommandArgs(payload.command)
     startTime = performance.now()
-    const response = await client.customCommand(commandArgs)
+    const response = payload.route && client instanceof GlideClusterClient
+      ? await client.customCommand(commandArgs, { route: { type: "routeByAddress", ...payload.route } })
+      : await client.customCommand(commandArgs)
     const durationMs = performance.now() - startTime
     const isError = isRequestError(response)
 
@@ -42,6 +46,7 @@ export async function sendValkeyRunCommand(
         meta: {
           command: payload.command,
           connectionId: payload.connectionId,
+          ...nodeMeta,
           durationMs,
         },
         type: isError
@@ -63,6 +68,7 @@ export async function sendValkeyRunCommand(
         meta: {
           connectionId: payload.connectionId,
           command: payload.command,
+          ...nodeMeta,
           ...(durationMs !== undefined && { durationMs }),
         },
         type: VALKEY.COMMAND.sendFailed,

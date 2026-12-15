@@ -201,7 +201,6 @@ describe("connectToValkey", () => {
   let mockWs: any
   let messages: string[]
   let clients: Map<string, any>
-  let connectedNodesByCluster: Map<string, string[]>
   let metricsServerMap: MetricsServerMap
   let owner: OwnerState
   let restoreAwsEnv: () => void
@@ -216,7 +215,6 @@ describe("connectToValkey", () => {
     owner = createOwnerState("password~user0")
     resetClusterRecords()
     clients = owner.clients
-    connectedNodesByCluster = new Map()
     metricsServerMap = owner.metricsServerMap
     // metricsServerMap is keyed by metrics-node-id; the empty Connection_Identifier
     // strips to the empty string, which matches the empty connectionId used by
@@ -236,11 +234,10 @@ describe("connectToValkey", () => {
     }
     mock.restoreAll()
     clients.clear()
-    connectedNodesByCluster.clear()
     resetNodeWatchers()
   })
 
-  const ctx = () => ({ ...owner, connectedNodesByCluster })
+  const ctx = () => owner
 
   it("should connect to standalone Valkey instance", async () => {
     const standalone = buildStandaloneMock()
@@ -339,7 +336,7 @@ describe("connectToValkey", () => {
         connectionId: "conn-3",
         connectionDetails: { ...DEFAULT_PAYLOAD.connectionDetails, host: "192.168.1.3" },
       }
-      await connectToValkey({ ...other, connectedNodesByCluster: new Map() }, mockWs, viaOther,
+      await connectToValkey(other, mockWs, viaOther,
         { endpoint: { host: "192.168.1.3", port: 6379 } })
       const first = clients.get("conn-1").clusterId
       assert.match(first, /^~[a-z0-9]{8}$/)
@@ -1042,8 +1039,8 @@ describe("connectToValkey", () => {
       const aliceClient = buildStandaloneMock()
       const bobClient = buildStandaloneMock()
       const clientsFor = [aliceClient, bobClient]
-      const alice = { ...createOwnerState("password~user0"), connectedNodesByCluster: new Map() }
-      const bob = { ...createOwnerState("password~bob"), connectedNodesByCluster: new Map() }
+      const alice = createOwnerState("password~user0")
+      const bob = createOwnerState("password~bob")
       // The probe takes a fresh mock; only working clients consume the queue.
       const factory = (config: any) => config?.probe ? buildStandaloneMock() : clientsFor.shift()
       await withMockedClients(factory, null, async () => {

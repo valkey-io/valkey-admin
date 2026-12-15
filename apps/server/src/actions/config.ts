@@ -1,4 +1,5 @@
 import { type WebSocket } from "ws"
+import { GlideClusterClient } from "@valkey/valkey-glide"
 import {
   VALKEY,
   type AggregateReplyId,
@@ -205,15 +206,15 @@ export const updateConfig = withDeps<Deps, void>(
 
 // TODO: Add frontend component to dispatch this
 export const enableClusterSlotStats = withDeps<Deps, void>(
-  async ({ clients, action, connectedNodesByCluster }) => {
-    const { connectionId, clusterId } = action.payload
-    const connectionIds = clusterId ? connectedNodesByCluster.get(clusterId as string) ?? [] : [connectionId]
-
-    const promises = connectionIds.map(async (connectionId: string) => {
-      const connection = clients.get(connectionId)
-      await connection?.client?.customCommand(["CONFIG", "SET", "cluster-slot-stats-enabled", "yes"])
-    })
-    await Promise.all(promises)
+  async ({ clients, connectionId }) => {
+    const connection = clients.get(connectionId)
+    if (!connection) return
+    const args = ["CONFIG", "SET", "cluster-slot-stats-enabled", "yes"]
+    if (connection.client instanceof GlideClusterClient) {
+      await connection.client.customCommand(args, { route: "allPrimaries" })
+    } else {
+      await connection.client.customCommand(args)
+    }
   },
 )
 

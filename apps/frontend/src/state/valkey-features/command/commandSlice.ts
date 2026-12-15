@@ -4,7 +4,15 @@ import { PERSISTED_COMMANDS_LIMIT, SESSION_STORAGE, VALKEY } from "@common/src/c
 import type { JSONObject } from "@common/src/json-utils.ts"
 import { deleteConnection } from "@/state/valkey-features/connection/connectionSlice.ts"
 
-type CmdMeta = { command: string, connectionId: string, durationMs?: number }
+type CmdMeta = { command: string, connectionId: string, nodeId?: string, durationMs?: number }
+
+/**
+ * The key of one command history. A node page keeps its own history under
+ * `connectionId|nodeId`. The cluster-level page and a standalone connection
+ * keep `connectionId`, so a history saved by an earlier version still loads.
+ */
+export const commandHistoryKey = (connectionId: string, nodeId?: string): string =>
+  nodeId ? `${connectionId}|${nodeId}` : connectionId
 
 export interface CommandMetadata {
   command: string
@@ -80,19 +88,20 @@ const commandSlice = createSlice({
   name: VALKEY.COMMAND.name,
   initialState,
   reducers: {
-    sendRequested: (state: CommandState, { payload: { connectionId } }) =>
-      R.assocPath(["connections", connectionId, "pending"], true, state),
+    sendRequested: (state: CommandState, { payload: { connectionId, nodeId } }) =>
+      R.assocPath(["connections", commandHistoryKey(connectionId, nodeId), "pending"], true, state),
     // eslint-disable-next-line @typescript-eslint/ban-ts-comment
     // @ts-ignore
     sendFulfilled: (state: CommandState, action: PayloadAction<string, string, CmdMeta>) => {
-      const { meta: { command, connectionId, durationMs } } = action
+      const { meta: { command, connectionId, nodeId, durationMs } } = action
+      const key = commandHistoryKey(connectionId, nodeId)
       const cmd = withMetadata(command, action.payload, true, durationMs)
-      const prev = state.connections[connectionId]?.commands ?? []
+      const prev = state.connections[key]?.commands ?? []
       return {
         ...state,
         connections: {
           ...state.connections,
-          [connectionId]: {
+          [key]: {
             pending: false,
             commands: [cmd, ...prev],
           },
@@ -102,15 +111,16 @@ const commandSlice = createSlice({
     // eslint-disable-next-line @typescript-eslint/ban-ts-comment
     // @ts-ignore
     sendFailed: (state: CommandState, action: PayloadAction<string, string, CmdMeta>) => {
-      const { meta: { command, connectionId, durationMs } } = action
+      const { meta: { command, connectionId, nodeId, durationMs } } = action
+      const key = commandHistoryKey(connectionId, nodeId)
       const cmd = withMetadata(command, action.payload, false, durationMs)
-      const prev = state.connections[connectionId]?.commands ?? []
+      const prev = state.connections[key]?.commands ?? []
 
       return {
         ...state,
         connections: {
           ...state.connections,
-          [connectionId]: {
+          [key]: {
             pending: false,
             commands: [cmd, ...prev],
           },
@@ -123,8 +133,13 @@ const commandSlice = createSlice({
     }),
   },
   extraReducers: (builder) => {
+    // A deleted connection takes the histories of its node pages with it.
     builder.addCase(deleteConnection, (state, { payload: { connectionId, silent } }) =>
-      silent ? state : R.dissocPath(["connections", connectionId], state))
+      silent ? state : {
+        ...state,
+        connections: Object.fromEntries(Object.entries(state.connections)
+          .filter(([key]) => key !== connectionId && !key.startsWith(`${connectionId}|`))),
+      })
   },
 })
 

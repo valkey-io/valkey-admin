@@ -34,13 +34,13 @@ export const selectClusterMonitorNodeErrors =
     }
 
 export const selectRunningMonitorConnections =
-  (state: RootState): { nodeId: string; clusterId?: string; startedAt: number | null }[] => {
+  (state: RootState): { nodeId: string; connectionId?: string; clusterId?: string; startedAt: number | null }[] => {
     const monitorState = R.path<MonitorState>([VALKEY.MONITOR.name], state) ?? {}
     // The entry key is a `nodeId` for both cluster and standalone
     // entries. `clusterId` (when present) groups cluster nodes.
     return Object.entries(monitorState)
       .filter(([, entry]) => entry.monitorRunning)
-      .map(([nodeId, entry]) => ({ nodeId, clusterId: entry.clusterId, startedAt: entry.startedAt }))
+      .map(([nodeId, entry]) => ({ nodeId, connectionId: entry.connectionId, clusterId: entry.clusterId, startedAt: entry.startedAt }))
   }
 
 /**
@@ -76,6 +76,9 @@ interface MonitorState {
     startedAt: number | null
     // Present on per-node cluster entries to groups entries into a cluster.
     clusterId?: string
+    // The connection of the latest reply. Banner actions send it, because the
+    // server accepts only a connectionId that the socket opened.
+    connectionId?: string
   }
 }
 
@@ -104,9 +107,9 @@ const monitorSlice = createSlice({
       state[nodeId].loading = true
     },
     monitorFulfilled: (state, action) => {
-      // Cluster replies carry `{ clusterId, nodeId }` (key by nodeId, tag
-      // clusterId); standalone carries `{ nodeId }`.
-      const { nodeId, clusterId, parsedResponse } = action.payload
+      // Cluster replies carry `{ connectionId, clusterId, nodeId }` (key by
+      // nodeId, tag clusterId); standalone carries `{ connectionId, nodeId }`.
+      const { nodeId, clusterId, connectionId, parsedResponse } = action.payload
       if (!state[nodeId]) {
         state[nodeId] = {
           monitorRunning: false,
@@ -116,6 +119,7 @@ const monitorSlice = createSlice({
         }
       }
       if (clusterId) state[nodeId].clusterId = clusterId
+      if (connectionId) state[nodeId].connectionId = connectionId
       state[nodeId].monitorRunning = parsedResponse.monitorRunning ?? false
       state[nodeId].checkAt = parsedResponse.checkAt ?? null
       state[nodeId].startedAt = parsedResponse.startedAt ?? null
@@ -123,7 +127,7 @@ const monitorSlice = createSlice({
       if (parsedResponse.monitorRunning) state[nodeId].error = null
     },
     monitorError: (state, action) => {
-      const { nodeId, clusterId, error } = action.payload
+      const { nodeId, clusterId, connectionId, error } = action.payload
       if (!state[nodeId]) {
         state[nodeId] = {
           monitorRunning: false,
@@ -133,6 +137,7 @@ const monitorSlice = createSlice({
         }
       }
       if (clusterId) state[nodeId].clusterId = clusterId
+      if (connectionId) state[nodeId].connectionId = connectionId
       state[nodeId].error = error
       state[nodeId].loading = false
     },

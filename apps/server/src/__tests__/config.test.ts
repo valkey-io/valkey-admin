@@ -27,7 +27,6 @@ describe("config actions", () => {
   let mockWs: any
   let messages: string[]
   let metricsServerMap: Map<string, any>
-  let connectedNodesByCluster: Map<string, string[]>
   let clusterNodesRegistry: Map<string, ClusterNodeMap>
   let clients: Map<string, any>
   const originalFetch = globalThis.fetch
@@ -41,7 +40,6 @@ describe("config actions", () => {
       send: mock.fn((msg: string) => messages.push(msg)),
     }
     metricsServerMap = new Map()
-    connectedNodesByCluster = new Map()
     clusterNodesRegistry = new Map()
     clients = new Map()
     // Fast backoff so retry tests run in milliseconds.
@@ -65,7 +63,7 @@ describe("config actions", () => {
   }
 
   const deps = () => ({
-    ws: mockWs, metricsServerMap, connectedNodesByCluster, clients, connectionId: "", clusterNodesRegistry,
+    ws: mockWs, metricsServerMap, clients, connectionId: "", clusterNodesRegistry,
     ownerState: signingOwnerState,
   } as any)
 

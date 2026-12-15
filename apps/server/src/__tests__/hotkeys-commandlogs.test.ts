@@ -24,7 +24,6 @@ describe("hotKeysRequested reply shape", () => {
   let mockWs: any
   let messages: string[]
   let metricsServerMap: Map<string, any>
-  let connectedNodesByCluster: Map<string, string[]>
   let clusterNodesRegistry: Map<string, ClusterNodeMap>
   const originalFetch = globalThis.fetch
 
@@ -32,7 +31,6 @@ describe("hotKeysRequested reply shape", () => {
     messages = []
     mockWs = { send: mock.fn((msg: string) => messages.push(msg)) }
     metricsServerMap = new Map()
-    connectedNodesByCluster = new Map()
     clusterNodesRegistry = new Map()
   })
 
@@ -51,7 +49,7 @@ describe("hotKeysRequested reply shape", () => {
   }
 
   const deps = () => ({
-    ws: mockWs, metricsServerMap, connectedNodesByCluster, clients: new Map(), connectionId: "", clusterNodesRegistry,
+    ws: mockWs, metricsServerMap, clients: new Map(), connectionId: "", clusterNodesRegistry,
     ownerState: signingOwnerState,
   } as any)
 
@@ -127,7 +125,6 @@ describe("commandLogsRequested reply shape", () => {
   let mockWs: any
   let messages: string[]
   let metricsServerMap: Map<string, any>
-  let connectedNodesByCluster: Map<string, string[]>
   let clusterNodesRegistry: Map<string, ClusterNodeMap>
   const originalFetch = globalThis.fetch
 
@@ -135,7 +132,6 @@ describe("commandLogsRequested reply shape", () => {
     messages = []
     mockWs = { send: mock.fn((msg: string) => messages.push(msg)) }
     metricsServerMap = new Map()
-    connectedNodesByCluster = new Map()
     clusterNodesRegistry = new Map()
   })
 
@@ -158,7 +154,7 @@ describe("commandLogsRequested reply shape", () => {
   }
 
   const deps = () => ({
-    ws: mockWs, metricsServerMap, connectedNodesByCluster, clients: new Map(), connectionId: "", clusterNodesRegistry,
+    ws: mockWs, metricsServerMap, clients: new Map(), connectionId: "", clusterNodesRegistry,
     ownerState: signingOwnerState,
   } as any)
 

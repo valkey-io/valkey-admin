@@ -56,7 +56,6 @@ import { allOwnerStates, findOwnerState, getEnvOwnerState } from "./owner"
 import { allClusterRecords, clusterRecordOf, setTopology } from "./cluster-records"
 import { discoverCluster } from "./connection"
 import {
-  connectedNodesFor,
   createSocketBinding,
   resolveAction,
   scheduleRelease,
@@ -401,7 +400,6 @@ wss.on("connection", (ws: AliveWebSocket) => {
           clients: state?.clients ?? new Map(),
           connectionId: connectionId!,
           metricsServerMap: state?.metricsServerMap ?? new Map(),
-          connectedNodesByCluster: ownerKey === undefined ? new Map() : connectedNodesFor(ws.binding, ownerKey),
           clusterNodesRegistry: state?.clusterNodesRegistry ?? new Map(),
           ownerKey,
           ownerState: state,

@@ -18,9 +18,16 @@ type MonitorResponse = {
   error?: string
 }
 
+/**
+ * Monitor stores state per node. Every reply also names the connection of the
+ * request, so the banner can send its Stop and settings actions with a bound
+ * `connectionId`.
+ */
+type MonitorReplyId = NodeReplyId & { connectionId: string }
+
 const sendMonitorFulfilled = (
   ws: WebSocket,
-  replyId: NodeReplyId, // Monitor stores state PER NODE.
+  replyId: MonitorReplyId,
   parsedResponse: MonitorResponse,
 ) => {
   ws.send(
@@ -36,7 +43,7 @@ const sendMonitorFulfilled = (
 
 const sendMonitorError = (
   ws: WebSocket,
-  replyId: NodeReplyId,
+  replyId: MonitorReplyId,
   error: unknown,
 ) => {
   console.error(error)
@@ -58,7 +65,7 @@ export const monitorRequested = withDeps<Deps, void>(
     const { connectionId, clusterId, monitorAction } = action.payload
     if (collectorFeaturesDisabled()) {
       const nodeId = toNodeId(connectionId)
-      const replyId = typeof clusterId === "string" && clusterId ? { clusterId, nodeId } : { nodeId }
+      const replyId = typeof clusterId === "string" && clusterId ? { connectionId, clusterId, nodeId } : { connectionId, nodeId }
       sendMonitorError(ws, replyId, new Error(KUBERNETES_METRICS_UNAVAILABLE))
       return
     }
@@ -74,15 +81,15 @@ export const monitorRequested = withDeps<Deps, void>(
       const registered = targetNodeIds.filter((id) => metricsServerMap.has(id))
       await Promise.all(registered.map((nodeId) =>
         runMonitorForNode(
-          ws, collectorTargetFor(nodeId, metricsServerMap, ownerState), monitorAction, { clusterId, nodeId }, scopedId(ownerKey, nodeId),
+          ws, collectorTargetFor(nodeId, metricsServerMap, ownerState), monitorAction, { connectionId, clusterId, nodeId },
+          scopedId(ownerKey, nodeId),
         ),
       ))
     } else {
-      // Standalone path. Monitor state is keyed by the db-less nodeId, so the
-      // reply carries { nodeId }.
+      // Standalone path. Monitor state is keyed by the db-less nodeId.
       const nodeId = toNodeId(connectionId)
       await runMonitorForNode(
-        ws, collectorTargetFor(nodeId, metricsServerMap, ownerState), monitorAction, { nodeId }, scopedId(ownerKey, connectionId),
+        ws, collectorTargetFor(nodeId, metricsServerMap, ownerState), monitorAction, { connectionId, nodeId }, scopedId(ownerKey, connectionId),
       )
     }
   })
@@ -97,7 +104,7 @@ async function runMonitorForNode(
   ws: WebSocket,
   target: CollectorTarget,
   monitorAction: unknown,
-  replyId: NodeReplyId,
+  replyId: MonitorReplyId,
   watcherId: string,
 ) {
   if (!target.uri) {

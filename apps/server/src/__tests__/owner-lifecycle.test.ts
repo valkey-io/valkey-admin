@@ -7,7 +7,6 @@ import { allOwnerStates, getEnvOwnerState } from "../owner"
 import { createSocketBinding, resolveAction, unbindConnection } from "../socket-binding"
 import { connectPending, closeConnection } from "../actions/connection"
 import { topologyDiscoveryEndpointPending } from "../actions/topology"
-import { connectedNodesFor } from "../socket-binding"
 import { teardownConnection } from "../connection"
 import { _resetAuthLimiter } from "../auth-limiter"
 import { _reset as resetNodeWatchers } from "../node-watchers"
@@ -45,7 +44,6 @@ const dispatch = async (ws: any, binding: ReturnType<typeof createSocketBinding>
     clients: resolved.state?.clients ?? new Map(),
     connectionId: action.payload.connectionId,
     metricsServerMap: resolved.state?.metricsServerMap ?? new Map(),
-    connectedNodesByCluster: resolved.ownerKey === undefined ? new Map() : connectedNodesFor(binding, resolved.ownerKey),
     clusterNodesRegistry: resolved.state?.clusterNodesRegistry ?? new Map(),
     ownerKey: resolved.ownerKey,
     ownerState: resolved.state,

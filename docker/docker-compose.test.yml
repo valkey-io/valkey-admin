@@ -417,6 +417,9 @@ services:
       SECOND_CLUSTER_NODES: "valkey-u7011:7011 valkey-u7012:7012 valkey-u7013:7013"
       COLLECTOR_USER: va_collector
       COLLECTOR_PASS: collector
+      # Used only by node-pages.integration.test.ts, which counts its connections.
+      EXTRA_USER: nodepages
+      EXTRA_PASS: nodepages
     volumes:
       - ../tools/valkey-cluster/scripts/cluster_init.sh:/usr/local/bin/cluster_init.sh:ro
     entrypoint: ["/usr/local/bin/cluster_init.sh"]

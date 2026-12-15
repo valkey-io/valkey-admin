@@ -27,6 +27,8 @@ const NODE_DISPLAY_LIMIT = 10
 
 interface RunningNode {
   nodeId: string
+  /** The connection of the monitor reply. Stop and settings send it. */
+  connectionId?: string
   startedAt: number | null
 }
 
@@ -122,16 +124,16 @@ function ClusterMonitorRow({ clusterId, runningNodes, now, onOpenSettings }: Clu
   const failedCount = Object.values(nodeStatuses).filter((e) => e.status === "failed").length
   const isPartial = status === "partial" || (failedCount > 0 && (config?.succeededCount ?? 0) > 0)
 
+  const connectionId = runningNodes.find((n) => n.connectionId)?.connectionId
+
   const handleStop = () => {
-    const nodeId = runningNodes[0]?.nodeId
-    if (!nodeId) return
-    dispatch(monitorRequested({ connectionId: nodeId, clusterId, monitorAction: MONITOR_ACTION.STOP }))
+    if (!connectionId) return
+    dispatch(monitorRequested({ connectionId, clusterId, monitorAction: MONITOR_ACTION.STOP }))
   }
 
   const handleOpenSettings = () => {
-    const nodeId = runningNodes[0]?.nodeId
-    if (!nodeId) return
-    onOpenSettings({ connectionId: nodeId, clusterId })
+    if (!connectionId) return
+    onOpenSettings({ connectionId, clusterId })
   }
 
   const startedAt = runningNodes[0]?.startedAt ?? null
@@ -194,13 +196,14 @@ function ClusterMonitorRow({ clusterId, runningNodes, now, onOpenSettings }: Clu
 
 interface StandaloneRowProps {
   nodeId: string
+  connectionId?: string
   startedAt: number | null
   running: boolean
   now: number
   onOpenSettings: (target: SettingsTarget) => void
 }
 
-function StandaloneMonitorRow({ nodeId, startedAt, running, now, onOpenSettings }: StandaloneRowProps) {
+function StandaloneMonitorRow({ nodeId, connectionId, startedAt, running, now, onOpenSettings }: StandaloneRowProps) {
   const dispatch = useAppDispatch()
   const nodeStatuses = useSelector(selectConfigNodeStatuses(nodeId))
   const config = useSelector(selectConfig(nodeId))
@@ -208,7 +211,8 @@ function StandaloneMonitorRow({ nodeId, startedAt, running, now, onOpenSettings 
   const pendingNodes = Object.values(nodeStatuses).filter((e) => e.status !== "succeeded")
 
   const handleStop = () => {
-    dispatch(monitorRequested({ connectionId: nodeId, monitorAction: MONITOR_ACTION.STOP }))
+    if (!connectionId) return
+    dispatch(monitorRequested({ connectionId, monitorAction: MONITOR_ACTION.STOP }))
   }
 
   return (
@@ -219,7 +223,7 @@ function StandaloneMonitorRow({ nodeId, startedAt, running, now, onOpenSettings 
           <>
             <Button
               aria-label="Monitor settings"
-              onClick={() => onOpenSettings({ connectionId: nodeId })}
+              onClick={() => connectionId && onOpenSettings({ connectionId })}
               size="sm"
               variant="ghost"
             >
@@ -287,9 +291,9 @@ export function MonitorWarningBanner() {
     const runningStandalone: Record<string, RunningNode> = {}
     for (const conn of runningConnections) {
       if (conn.clusterId) {
-        (runningClusterNodes[conn.clusterId] ??= []).push({ nodeId: conn.nodeId, startedAt: conn.startedAt })
+        (runningClusterNodes[conn.clusterId] ??= []).push({ nodeId: conn.nodeId, connectionId: conn.connectionId, startedAt: conn.startedAt })
       } else {
-        runningStandalone[conn.nodeId] = { nodeId: conn.nodeId, startedAt: conn.startedAt }
+        runningStandalone[conn.nodeId] = { nodeId: conn.nodeId, connectionId: conn.connectionId, startedAt: conn.startedAt }
       }
     }
 
@@ -315,6 +319,7 @@ export function MonitorWarningBanner() {
       })),
       standaloneRows: [...standaloneIds].map((nodeId) => ({
         nodeId,
+        connectionId: runningStandalone[nodeId]?.connectionId,
         running: Boolean(runningStandalone[nodeId]),
         startedAt: runningStandalone[nodeId]?.startedAt ?? null,
       })),
@@ -383,8 +388,9 @@ export function MonitorWarningBanner() {
               />
             ))}
 
-            {standaloneRows.map(({ nodeId, running, startedAt }) => (
+            {standaloneRows.map(({ nodeId, connectionId, running, startedAt }) => (
               <StandaloneMonitorRow
+                connectionId={connectionId}
                 key={nodeId}
                 nodeId={nodeId}
                 now={now}

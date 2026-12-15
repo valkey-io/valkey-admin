@@ -31,6 +31,7 @@ import {
 } from "../valkey-features/topology/topologySlice"
 import { sendRequested, sendFulfilled, sendFailed, setCommandHistoryLimit, type CommandState } from "../valkey-features/command/commandSlice"
 import { setData, setError, updateData } from "../valkey-features/info/infoSlice"
+import { nodeDataKey } from "../valkey-features/node-data-key"
 import { selectMetricsStarting, selectError } from "../valkey-features/info/infoSelectors.ts"
 import { action$, select, selectMany } from "../middleware/rxjsMiddleware/rxjsMiddleware.ts"
 import { connectFulfilled as wsConnectFulfilled } from "../wsconnection/wsConnectionSlice"
@@ -45,7 +46,7 @@ import { cpuUsageRequested } from "../valkey-features/cpu/cpuSlice.ts"
 import { memoryUsageRequested } from "../valkey-features/memory/memorySlice.ts"
 import { monitorRequested } from "../valkey-features/monitor/monitorSlice.ts"
 import { secureStorage } from "../../utils/secureStorage.ts"
-import { selectIsAtConnectionLimit, selectConnectionDetails } from "../valkey-features/connection/connectionSelectors.ts"
+import { selectIsAtConnectionLimit } from "../valkey-features/connection/connectionSelectors.ts"
 import { persistConnections } from "../persistConnections"
 import type { Store } from "@reduxjs/toolkit"
 
@@ -493,10 +494,12 @@ export const setDataEpic = (store: Store) =>
 
       store.dispatch(setConfig(action.payload))
 
+      // A cluster connect asks for the topology data. Its node dashboards ask for their own node data.
       if (action.type === clusterConnectFulfilled.type) {
         socket.next({ type: setClusterData.type, payload: { clusterId, connectionId } })
+      } else {
+        socket.next({ type: setData.type, payload: action.payload })
       }
-      socket.next({ type: setData.type, payload: action.payload })
 
       const isAutoConnect = store.getState().valkeyConnection?.connections?.[connectionId]?.autoConnect
       if (isAutoConnect) {
@@ -610,12 +613,12 @@ export const getCpuUsageEpic = () =>
     select(cpuUsageRequested),
     tap((action) => {
       try {
-        const { timeRange, connectionId, clusterId, requestId } = action.payload
+        const { timeRange, connectionId, clusterId, nodeId, requestId } = action.payload
         const socket = getSocket()
 
         socket.next({
           type: action.type,
-          payload: { connectionId, clusterId, timeRange, requestId },
+          payload: { connectionId, ...(nodeId && { clusterId, nodeId }), timeRange, requestId },
         })
       } catch (error) {
         console.error("[getCpuUsageEpic] Error sending action:", error)
@@ -629,12 +632,12 @@ export const getMemoryUsageEpic = () =>
     select(memoryUsageRequested),
     tap((action) => {
       try {
-        const { timeRange, connectionId, clusterId, requestId } = action.payload
+        const { timeRange, connectionId, clusterId, nodeId, requestId } = action.payload
         const socket = getSocket()
 
         socket.next({
           type: action.type,
-          payload: { connectionId, timeRange, clusterId, requestId },
+          payload: { connectionId, ...(nodeId && { clusterId, nodeId }), timeRange, requestId },
         })
       } catch (error) {
         console.error("[getMemoryUsageEpic] Error sending action:", error)
@@ -699,54 +702,50 @@ export const clusterDataPollingEpic = () =>
     ),
   )
 
-// metric server not ready retry epic for dashboad data
+// Retry the dashboard data while the collector of the node starts, for each connection and node.
 export const metricsReadinessRetryEpic = (store: Store) =>
   action$.pipe(
     select(setError),
     filter((action) =>
       action.payload.errorKind === METRICS_SERVER_NOT_READY &&
-      // Don't start retries if there's already an error for this connection
-      !selectError(action.payload.connectionId)(store.getState()),
+      // Don't start retries if there's already an error for this node
+      !selectError(nodeDataKey(action.payload))(store.getState()),
     ),
-    groupBy((action) => action.payload.connectionId),
-    // Already retrying this connection? Ignore repeat errors so the count doesn't reset.
+    groupBy((action) => `${action.payload.connectionId}|${action.payload.nodeId ?? ""}`),
+    // Already retrying this node? Ignore repeat errors so the count doesn't reset.
     mergeMap((group$) =>
       group$.pipe(
-        exhaustMap(({ payload: { connectionId } }) =>
-          timer(METRICS_RETRY_INTERVAL_MS, METRICS_RETRY_INTERVAL_MS).pipe(
+        exhaustMap(({ payload }) => {
+          const { connectionId, clusterId, nodeId } = payload
+          const node = clusterId && nodeId ? { clusterId, nodeId } : {}
+          const dataKey = nodeDataKey(payload)
+          return timer(METRICS_RETRY_INTERVAL_MS, METRICS_RETRY_INTERVAL_MS).pipe(
             take(METRICS_MAX_RETRIES),
-            tap(() => {
-              const details = selectConnectionDetails(connectionId)(store.getState())
-              store.dispatch(updateData({
-                connectionId,
-                clusterId: details?.clusterId ?? "",
-                address: { host: details?.host ?? "", port: details?.port ?? "" },
-              }))
-            }),
+            tap(() => store.dispatch(updateData({ connectionId, ...node }))),
             // Stop once data loads, and re-fetch CPU/memory usage
             takeUntil(
               action$.pipe(
                 select(setData),
-                filter((a) => a.payload.connectionId === connectionId),
+                filter((a) => nodeDataKey(a.payload) === dataKey),
                 tap(() => {
-                  const clusterId = selectConnectionDetails(connectionId)(store.getState())?.clusterId
-                  store.dispatch(cpuUsageRequested({ connectionId, clusterId, timeRange: MILLISECONDS_IN_AN_HOUR }))
-                  store.dispatch(memoryUsageRequested({ connectionId, clusterId, timeRange: MILLISECONDS_IN_AN_HOUR }))
+                  store.dispatch(cpuUsageRequested({ connectionId, ...node, timeRange: MILLISECONDS_IN_AN_HOUR }))
+                  store.dispatch(memoryUsageRequested({ connectionId, ...node, timeRange: MILLISECONDS_IN_AN_HOUR }))
                 }),
               ),
             ),
             // After max retries, if metrics still isn't ready, show an error
             finalize(() => {
-              if (selectMetricsStarting(connectionId)(store.getState())) {
+              if (selectMetricsStarting(dataKey)(store.getState())) {
                 store.dispatch(setError({
                   connectionId,
+                  ...node,
                   error: "Could not register metrics server. Please try reconnecting.",
                 }))
               }
             }),
             ignoreElements(),
-          ),
-        ),
+          )
+        }),
       ),
     ),
   )

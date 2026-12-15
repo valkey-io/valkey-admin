@@ -64,7 +64,6 @@ describe("every server call to a collector is signed", () => {
     clients: state.clients,
     connectionId: CONNECTION_ID,
     metricsServerMap: state.metricsServerMap,
-    connectedNodesByCluster: new Map(),
     clusterNodesRegistry: state.clusterNodesRegistry,
     ownerKey: state.ownerKey,
     ownerState: state,

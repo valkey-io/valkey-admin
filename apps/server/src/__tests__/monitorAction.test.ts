@@ -27,7 +27,6 @@ describe("monitorAction", () => {
   let mockWs: any
   let messages: string[]
   let metricsServerMap: Map<string, any>
-  let connectedNodesByCluster: Map<string, string[]>
   let clusterNodesRegistry: Map<string, ClusterNodeMap>
   const originalFetch = globalThis.fetch
 
@@ -40,7 +39,6 @@ describe("monitorAction", () => {
       send: mock.fn((msg: string) => messages.push(msg)),
     }
     metricsServerMap = new Map()
-    connectedNodesByCluster = new Map()
     clusterNodesRegistry = new Map()
     // Config pushes ride through the retry runner now; pin retries to 0 so
     // tests keep their exact single-attempt fetch counts.
@@ -68,7 +66,7 @@ describe("monitorAction", () => {
   }
 
   const deps = () => ({ 
-    ws: mockWs, metricsServerMap, connectedNodesByCluster, clients: new Map(), connectionId: "", clusterNodesRegistry, ownerKey: OWNER,
+    ws: mockWs, metricsServerMap, clients: new Map(), connectionId: "", clusterNodesRegistry, ownerKey: OWNER,
     ownerState: signingOwnerState,
   } as any)
 
@@ -90,9 +88,9 @@ describe("monitorAction", () => {
       assert.strictEqual(messages.length, 1)
       const sent = JSON.parse(messages[0])
       assert.strictEqual(sent.type, VALKEY.MONITOR.monitorFulfilled)
-      // Standalone monitor replies carry a db-less { nodeId }.
+      // Standalone monitor replies carry a db-less { nodeId } and the request's connectionId.
       assert.strictEqual(sent.payload.nodeId, "conn-1")
-      assert.strictEqual(sent.payload.connectionId, undefined)
+      assert.strictEqual(sent.payload.connectionId, "conn-1")
       assert.strictEqual(sent.payload.parsedResponse.monitorRunning, false)
       assert.strictEqual(sent.payload.parsedResponse.checkAt, null)
     })
@@ -121,7 +119,7 @@ describe("monitorAction", () => {
       const sent = JSON.parse(messages[0])
       assert.strictEqual(sent.type, VALKEY.MONITOR.monitorFulfilled)
       assert.strictEqual(sent.payload.nodeId, "host-6379")
-      assert.strictEqual(sent.payload.connectionId, undefined)
+      assert.strictEqual(sent.payload.connectionId, "host-6379-db2")
       assert.strictEqual(sent.payload.clusterId, undefined)
     })
   })
@@ -181,7 +179,7 @@ describe("monitorAction", () => {
       assert.strictEqual(sent.type, VALKEY.MONITOR.monitorError)
       // Standalone monitor errors are keyed by the db-less nodeId.
       assert.strictEqual(sent.payload.nodeId, "conn-missing")
-      assert.strictEqual(sent.payload.connectionId, undefined)
+      assert.strictEqual(sent.payload.connectionId, "conn-missing")
       assert.strictEqual(sent.payload.error, "Metrics server URI not found")
     })
   })
@@ -261,8 +259,8 @@ describe("monitorAction", () => {
       const sent2 = JSON.parse(messages[1])
       assert.strictEqual(sent1.type, VALKEY.MONITOR.monitorFulfilled)
       assert.strictEqual(sent2.type, VALKEY.MONITOR.monitorFulfilled)
-      // Cluster replies carry { clusterId, nodeId } (db-less nodeId), not connectionId.
-      assert.strictEqual(sent1.payload.connectionId, undefined)
+      // Cluster replies carry { clusterId, nodeId } (db-less nodeId) and the request's connectionId.
+      assert.strictEqual(sent1.payload.connectionId, "node-1")
       assert.strictEqual(sent1.payload.clusterId, "cluster-1")
       assert.strictEqual(sent2.payload.clusterId, "cluster-1")
       const sentNodeIds = [sent1.payload.nodeId, sent2.payload.nodeId].sort()
@@ -330,9 +328,9 @@ describe("monitorAction", () => {
       assert.strictEqual(watcherMessages.length, 1)
       const broadcast = JSON.parse(watcherMessages[0])
       assert.strictEqual(broadcast.type, VALKEY.MONITOR.monitorFulfilled)
-      // Broadcast reply is node-keyed (db-less nodeId), not connectionId.
+      // Broadcast reply is node-keyed (db-less nodeId) and names the request's connectionId.
       assert.strictEqual(broadcast.payload.nodeId, "conn-1")
-      assert.strictEqual(broadcast.payload.connectionId, undefined)
+      assert.strictEqual(broadcast.payload.connectionId, "conn-1")
       assert.strictEqual(broadcast.payload.parsedResponse.monitorRunning, true)
     })
 
@@ -444,7 +442,7 @@ describe("monitorAction", () => {
       assert.strictEqual(broadcast.type, VALKEY.MONITOR.monitorFulfilled)
       // ...but the reply payload itself is keyed by the db-less nodeId.
       assert.strictEqual(broadcast.payload.nodeId, "host-6379")
-      assert.strictEqual(broadcast.payload.connectionId, undefined)
+      assert.strictEqual(broadcast.payload.connectionId, "host-6379-db2")
     })
   })
 })
@@ -453,7 +451,6 @@ describe("config/updateConfig orchestration (config session + monitorAction ride
   let mockWs: any
   let messages: string[]
   let metricsServerMap: Map<string, any>
-  let connectedNodesByCluster: Map<string, string[]>
   let clusterNodesRegistry: Map<string, ClusterNodeMap>
   const originalFetch = globalThis.fetch
 
@@ -466,7 +463,6 @@ describe("config/updateConfig orchestration (config session + monitorAction ride
       send: mock.fn((msg: string) => messages.push(msg)),
     }
     metricsServerMap = new Map()
-    connectedNodesByCluster = new Map()
     clusterNodesRegistry = new Map()
     // Config pushes ride through the retry runner now; pin retries to 0 so
     // tests keep their exact single-attempt fetch counts.
@@ -496,7 +492,7 @@ describe("config/updateConfig orchestration (config session + monitorAction ride
   }
 
   const deps = () => ({
-    ws: mockWs, metricsServerMap, connectedNodesByCluster, clients: new Map(), connectionId: "", clusterNodesRegistry,
+    ws: mockWs, metricsServerMap, clients: new Map(), connectionId: "", clusterNodesRegistry,
     ownerKey: "password~test@h:6379",
     ownerState: signingOwnerState,
   } as any)

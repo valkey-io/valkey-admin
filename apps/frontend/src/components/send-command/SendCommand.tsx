@@ -11,7 +11,9 @@ import { matchCommands, type MatchResult, type ValkeyCommand } from "@/component
 import { CommandAutocomplete } from "@/components/send-command/CommandAutocomplete"
 import { CommandConfirmDialog } from "@/components/send-command/CommandConfirmDialog"
 import { getNth, selectAllCommands, selectCommandHistoryLimit } from "@/state/valkey-features/command/commandSelectors.ts"
-import { type CommandMetadata, sendRequested, setCommandHistoryLimit } from "@/state/valkey-features/command/commandSlice.ts"
+import {
+  type CommandMetadata, commandHistoryKey, sendRequested, setCommandHistoryLimit
+} from "@/state/valkey-features/command/commandSlice.ts"
 import RouteContainer from "@/components/ui/route-container.tsx"
 import { AppHeader } from "@/components/ui/app-header.tsx"
 import { cn, copyToClipboard } from "@/lib/utils.ts"
@@ -27,6 +29,7 @@ import { SendCommandParamsModal } from "@/components/send-command/send-command-p
 import { useAppDispatch } from "@/hooks/hooks.ts"
 import { Typography } from "@/components/ui/typography.tsx"
 import { selectClusterAlias } from "@/state/valkey-features/connection/connectionSelectors"
+import { selectCluster } from "@/state/valkey-features/cluster/clusterSelectors"
 
 export function SendCommand() {
   const dispatch = useAppDispatch()
@@ -48,14 +51,17 @@ export function SendCommand() {
   )
   const suggestionsOpen = !suggestionsDismissed && suggestions.length > 0
 
-  const { id, clusterId } = useParams()
+  // On a node page, `nodeId` names a primary of the cluster connection `id`.
+  const { id, clusterId, nodeId } = useParams()
   const clusterAlias = useSelector(selectClusterAlias(id!))
-  const allCommands = useSelector(selectAllCommands(id as string)) || []
+  const node = useSelector(selectCluster(clusterId ?? ""))?.clusterNodes?.[nodeId ?? ""]
+  const historyKey = commandHistoryKey(id!, nodeId)
+  const allCommands = useSelector(selectAllCommands(historyKey)) || []
   const historyLimit = useSelector(selectCommandHistoryLimit)
-  const { error, response, durationMs } = useSelector(getNth(commandIndex, id as string)) as CommandMetadata
+  const { error, response, durationMs } = useSelector(getNth(commandIndex, historyKey)) as CommandMetadata
 
   const dispatchCommand = (command: string) => {
-    dispatch(sendRequested({ command, connectionId: id }))
+    dispatch(sendRequested({ command, connectionId: id, ...(nodeId && { clusterId, nodeId }) }))
     setCommandIndex(length)
     setText("")
     setSuggestionsDismissed(false)
@@ -148,7 +154,12 @@ export function SendCommand() {
         description={
           <>
             Send commands and view responses for{" "}
-            {clusterId ? (
+            {nodeId ? (
+              <>
+                node{" "} <span className="font-semibold text-primary">{node ? `${node.host}:${node.port}` : nodeId}</span>
+                . Key commands go to the node that serves the key's slot.
+              </>
+            ) : clusterId ? (
               <>
                 cluster{" "} <span className="font-semibold text-primary">{truncateText(clusterAlias || clusterId!)}</span>
               </>
