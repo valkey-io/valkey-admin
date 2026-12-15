@@ -15,6 +15,11 @@ VALKEY_PASS=${VALKEY_PASS:-admin}
 # Second ACL user for identity-isolation tests: everything except ACL and COMMANDLOG.
 RESTRICTED_USER=${RESTRICTED_USER:-restricted}
 RESTRICTED_PASS=${RESTRICTED_PASS:-restricted}
+# Optional: the collector account of the collector docs. Set COLLECTOR_USER to add it.
+COLLECTOR_USER=${COLLECTOR_USER:-}
+COLLECTOR_PASS=${COLLECTOR_PASS:-}
+# Optional: a second cluster with no replicas, as "host:port host:port host:port".
+SECOND_CLUSTER_NODES=${SECOND_CLUSTER_NODES:-}
 
 NODES=""
 for n in 1 2 3 4 5 6; do
@@ -39,12 +44,54 @@ wait_port() {
 # ACL users are per node and are lost when a node restarts, so set them on
 # every run, before the "already healthy" early exit.
 setup_acl_users() {
-  for hp in $NODES; do
+  for hp in $NODES $SECOND_CLUSTER_NODES; do
     host="${hp%%:*}"
     port="${hp##*:}"
     valkey-cli -h "$host" -p "$port" ACL SETUSER "$VALKEY_USER" on ">$VALKEY_PASS" '~*' '&*' +@all
     valkey-cli -h "$host" -p "$port" ACL SETUSER "$RESTRICTED_USER" on ">$RESTRICTED_PASS" '~*' '&*' +@all -acl -commandlog
+    if [ -n "$COLLECTOR_USER" ]; then
+      valkey-cli -h "$host" -p "$port" ACL SETUSER "$COLLECTOR_USER" on ">$COLLECTOR_PASS" resetkeys '%R~*' resetchannels -@all \
+        +ping +hello +info '+client|setname' '+client|setinfo' \
+        '+cluster|slots' '+cluster|shards' '+cluster|slot-stats' \
+        '+commandlog|get' '+memory|stats' '+memory|usage' +scan +dbsize +type +ttl '+object|freq' +select \
+        +monitor \
+        '+client|list' '+acl|dryrun' '+acl|getuser'
+    fi
   done
+}
+
+# Form the optional second cluster: 3 primaries, no replicas.
+setup_second_cluster() {
+  [ -n "$SECOND_CLUSTER_NODES" ] || return 0
+  for hp in $SECOND_CLUSTER_NODES; do wait_port "$hp"; done
+  first="${SECOND_CLUSTER_NODES%% *}"
+  fhost="${first%%:*}"
+  fport="${first##*:}"
+  i=0
+  while [ "$i" -lt 2 ]; do
+    state="$( (valkey-cli -h "$fhost" -p "$fport" CLUSTER INFO 2>/dev/null || true) | tr -d '\r' | awk -F: '/^cluster_state/ {print $2}')"
+    if [ "$state" = "ok" ]; then
+      echo "Second cluster already healthy."
+      return 0
+    fi
+    if [ "$i" -eq 0 ]; then
+      echo "Creating the second cluster (3 primaries)..."
+      valkey-cli --cluster create $SECOND_CLUSTER_NODES --cluster-replicas 0 --cluster-yes >/dev/null 2>&1 || true
+    fi
+    i=$((i+1))
+  done
+  j=0
+  while [ "$j" -lt 60 ]; do
+    state="$( (valkey-cli -h "$fhost" -p "$fport" CLUSTER INFO 2>/dev/null || true) | tr -d '\r' | awk -F: '/^cluster_state/ {print $2}')"
+    if [ "$state" = "ok" ]; then
+      echo "Second cluster is ready."
+      return 0
+    fi
+    j=$((j+1))
+    sleep 1
+  done
+  echo "ERROR: the second cluster did not stabilize in time." >&2
+  exit 1
 }
 
 report_config() {
@@ -73,10 +120,11 @@ wait_replicas_listed() {
   exit 1
 }
 
-for hp in $NODES; do
+for hp in $NODES $SECOND_CLUSTER_NODES; do
   wait_port "$hp"
 done
 setup_acl_users
+setup_second_cluster
 
 echo "Checking cluster..."
 info="$( (valkey-cli -h "$FIRST_HOST" -p "$FIRST_PORT" CLUSTER INFO 2>/dev/null || true) | tr -d '\r')"

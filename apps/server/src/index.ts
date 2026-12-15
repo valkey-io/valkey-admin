@@ -46,12 +46,15 @@ import {
   getInitialClient,
   updateClusterNodeRegistry,
   resolveClusterRefreshTarget,
-  setPreconfiguredClusterId
+  setPreconfiguredClusterId,
+  type ClusterNodeMap
 } from "./metrics-orchestrator"
 import { ALLOW_ANY_HOST_ENV, isAllowAnyHost, isAllowedWebSocketOrigin } from "./websocket-origin"
 import { MCP_PATHS, proxyMcpRequest, startMcpServer, stopMcpServer } from "./mcp-process"
 import { CollectorFileError, startConfiguredCollectors, stopConfiguredCollectors } from "./collectors"
-import { allOwnerStates, findOwnerState } from "./owner"
+import { allOwnerStates, findOwnerState, getEnvOwnerState } from "./owner"
+import { allClusterRecords, clusterRecordOf, setTopology } from "./cluster-records"
+import { discoverCluster } from "./connection"
 import {
   connectedNodesFor,
   createSocketBinding,
@@ -155,63 +158,60 @@ const delay = (ms: number) => new Promise((res) => setTimeout(res, ms))
 // for every cluster, not just the unresponsive one.
 const TOPOLOGY_REDISCOVERY_TIMEOUT_MS = 10_000
 
+/** Race a refresh against the rediscovery timeout, so one hung cluster cannot stall the others. */
+const withRediscoveryTimeout = async (clusterId: string, work: Promise<unknown>) => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([
+    work,
+    new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        console.warn(`Topology re-discovery for cluster ${clusterId} timed out; broadcasting last known nodes.`)
+        resolve()
+      }, TOPOLOGY_REDISCOVERY_TIMEOUT_MS)
+    }),
+  ]).finally(() => clearTimeout(timer))
+}
+
+/** Send `updateClusterInfo` to every socket that has one of these connections of these owners bound. */
+const broadcastClusterInfo = (clusterId: string, clusterNodes: ClusterNodeMap, members: Array<{ ownerKey: string; connectionId: string }>) => {
+  const message = JSON.stringify({ type: VALKEY.CLUSTER.updateClusterInfo, payload: { clusterId, clusterNodes } })
+  for (const ws of wss.clients) {
+    const { binding } = ws as AliveWebSocket
+    if (!members.some(({ ownerKey, connectionId }) => binding?.connections.get(connectionId) === ownerKey)) continue
+    safeSend(ws, message)
+  }
+}
+
 async function refreshAllClusterRegistries() {
-  // Each owner identity has its own clients and topology, so refresh and
-  // broadcast per owner. A socket receives a cluster's update only when it
-  // bound one of that owner's connections to the cluster.
-  await Promise.all(allOwnerStates().map(async (state) => {
-    // Group live connections by cluster once; used both to pick a client to
-    // re-discover each cluster's topology and to target the broadcast below.
-    const connectionIdsByCluster = new Map<string, string[]>()
-    for (const [connectionId, entry] of state.clients) {
-      if (!entry.clusterId) continue
-      const ids = connectionIdsByCluster.get(entry.clusterId) ?? []
-      ids.push(connectionId)
-      connectionIdsByCluster.set(entry.clusterId, ids)
+  // Each cluster record is refreshed once, with the client of one member, and
+  // its topology goes to every socket with a member bound.
+  await Promise.all(allClusterRecords().map(async (record) => {
+    const member = [...record.members.values()].find((m) => m.owner.clients.get(m.connectionId)?.clusterId === record.clusterId)
+    const client = member?.owner.clients.get(member.connectionId)?.client
+    if (!client) return
+    const nodeInfo = Object.values(record.topology)[0]
+    if (nodeInfo) {
+      await withRediscoveryTimeout(record.clusterId, (async () => {
+        try {
+          const { discoveredClusterNodes } = await discoverCluster(client, { connectionDetails: nodeInfo })
+          setTopology(record, discoveredClusterNodes)
+        } catch (err) {
+          console.warn(`Unable to refresh the topology of cluster ${record.clusterId}:`, (err as Error).message)
+        }
+      })())
     }
+    broadcastClusterInfo(record.clusterId, record.topology,
+      [...record.members.values()].map((m) => ({ ownerKey: m.owner.ownerKey, connectionId: m.connectionId })))
+  }))
 
-    // Re-discover each tracked cluster before broadcasting. User-connected clusters
-    // use their own client + node metadata; a preconfigured cluster (K8s / headless
-    // Web) has no entry in `clients`, so it falls back to the initial client so
-    // scaled-in nodes are picked up without a UI session. Time-bounded so one hung
-    // node can't stall the whole loop.
-    await Promise.all(
-      [...state.clusterNodesRegistry.entries()].map(async ([clusterId, clusterNodes]) => {
-        const connectionId = connectionIdsByCluster.get(clusterId)?.[0]
-        const userClient = connectionId ? state.clients.get(connectionId)?.client : undefined
-
-        const target = await resolveClusterRefreshTarget(clusterId, clusterNodes, userClient, state.clusterNodesRegistry)
-        if (!target) return
-
-        let timer: ReturnType<typeof setTimeout> | undefined
-
-        await Promise.race([
-          updateClusterNodeRegistry(target.client, target.nodeInfo, clusterId, state.clusterNodesRegistry),
-          new Promise<void>((resolve) => {
-            timer = setTimeout(() => {
-              console.warn(`Topology re-discovery for cluster ${clusterId} timed out; broadcasting last known nodes.`)
-              resolve()
-            }, TOPOLOGY_REDISCOVERY_TIMEOUT_MS)
-          }),
-        ]).finally(() => clearTimeout(timer))
-      }),
-    )
-
-    for (const [clusterId, clusterNodes] of state.clusterNodesRegistry) {
-      const connectionIds = connectionIdsByCluster.get(clusterId)
-      if (!connectionIds) continue
-
-      const message = JSON.stringify({
-        type: VALKEY.CLUSTER.updateClusterInfo,
-        payload: { clusterId, clusterNodes },
-      })
-
-      for (const ws of wss.clients) {
-        const { binding } = ws as AliveWebSocket
-        if (!connectionIds.some((id) => binding?.connections.get(id) === state.ownerKey)) continue
-        safeSend(ws, message)
-      }
-    }
+  // The env owner's preconfigured cluster (K8s / headless Web) has no record
+  // and no user client. It is refreshed with the initial client.
+  const env = getEnvOwnerState()
+  await Promise.all([...env.clusterNodesRegistry.entries()].map(async ([clusterId, clusterNodes]) => {
+    if (clusterRecordOf(env.identity, clusterId)) return
+    const target = await resolveClusterRefreshTarget(clusterId, clusterNodes, undefined, env.clusterNodesRegistry)
+    if (!target) return
+    await withRediscoveryTimeout(clusterId, updateClusterNodeRegistry(target.client, target.nodeInfo, clusterId, env.clusterNodesRegistry))
   }))
 }
 

@@ -12,6 +12,9 @@ volumes:
   valkey-7005:
   valkey-7006:
   valkey-standalone:
+  valkey-u7011:
+  valkey-u7012:
+  valkey-u7013:
 
 
 services:
@@ -60,6 +63,36 @@ services:
       - "+@all"
       - "-acl"
       - "-commandlog"
+      # The collector account from the collector docs.
+      - --user
+      - "va_collector"
+      - "on"
+      - ">collector"
+      - "resetkeys"
+      - "%R~*"
+      - "resetchannels"
+      - "-@all"
+      - "+ping"
+      - "+hello"
+      - "+info"
+      - "+client|setname"
+      - "+client|setinfo"
+      - "+cluster|slots"
+      - "+cluster|shards"
+      - "+cluster|slot-stats"
+      - "+commandlog|get"
+      - "+memory|stats"
+      - "+memory|usage"
+      - "+scan"
+      - "+dbsize"
+      - "+type"
+      - "+ttl"
+      - "+object|freq"
+      - "+select"
+      - "+monitor"
+      - "+client|list"
+      - "+acl|dryrun"
+      - "+acl|getuser"
     healthcheck:
       test: ["CMD", "valkey-cli", "-p", "6379", "PING"]
       interval: 2s
@@ -271,6 +304,96 @@ services:
     networks:
       - appnet
 
+  # A second cluster with no collector, for the cluster record tests.
+  valkey-u7011:
+    image: valkey/valkey:latest
+    platform: ${DOCKER_PLATFORM:-linux/amd64}
+    command: >
+      valkey-server
+      --port 7011
+      --bind 0.0.0.0
+      --cluster-enabled yes
+      --cluster-databases 4
+      --cluster-config-file nodes.conf
+      --cluster-node-timeout 5000
+      --cluster-announce-port 7011
+      --cluster-announce-bus-port 17011
+      --cluster-announce-hostname valkey-u7011
+      --cluster-preferred-endpoint-type hostname
+      --appendonly no
+      --protected-mode no
+      --ignore-warnings ARM64-COW-BUG
+    healthcheck:
+      test: ["CMD", "valkey-cli", "-p", "7011", "PING"]
+      interval: 2s
+      timeout: 1s
+      retries: 30
+    ports: ["7011:7011"]
+    volumes:
+      - valkey-u7011:/data
+    networks:
+      - appnet
+
+  # A second cluster with no collector, for the cluster record tests.
+  valkey-u7012:
+    image: valkey/valkey:latest
+    platform: ${DOCKER_PLATFORM:-linux/amd64}
+    command: >
+      valkey-server
+      --port 7012
+      --bind 0.0.0.0
+      --cluster-enabled yes
+      --cluster-databases 4
+      --cluster-config-file nodes.conf
+      --cluster-node-timeout 5000
+      --cluster-announce-port 7012
+      --cluster-announce-bus-port 17012
+      --cluster-announce-hostname valkey-u7012
+      --cluster-preferred-endpoint-type hostname
+      --appendonly no
+      --protected-mode no
+      --ignore-warnings ARM64-COW-BUG
+    healthcheck:
+      test: ["CMD", "valkey-cli", "-p", "7012", "PING"]
+      interval: 2s
+      timeout: 1s
+      retries: 30
+    ports: ["7012:7012"]
+    volumes:
+      - valkey-u7012:/data
+    networks:
+      - appnet
+
+  # A second cluster with no collector, for the cluster record tests.
+  valkey-u7013:
+    image: valkey/valkey:latest
+    platform: ${DOCKER_PLATFORM:-linux/amd64}
+    command: >
+      valkey-server
+      --port 7013
+      --bind 0.0.0.0
+      --cluster-enabled yes
+      --cluster-databases 4
+      --cluster-config-file nodes.conf
+      --cluster-node-timeout 5000
+      --cluster-announce-port 7013
+      --cluster-announce-bus-port 17013
+      --cluster-announce-hostname valkey-u7013
+      --cluster-preferred-endpoint-type hostname
+      --appendonly no
+      --protected-mode no
+      --ignore-warnings ARM64-COW-BUG
+    healthcheck:
+      test: ["CMD", "valkey-cli", "-p", "7013", "PING"]
+      interval: 2s
+      timeout: 1s
+      retries: 30
+    ports: ["7013:7013"]
+    volumes:
+      - valkey-u7013:/data
+    networks:
+      - appnet
+
   # ---------------- Cluster Initialization ----------------
   cluster-init:
     image: valkey/valkey:latest
@@ -282,11 +405,18 @@ services:
       valkey-7004: { condition: service_healthy }
       valkey-7005: { condition: service_healthy }
       valkey-7006: { condition: service_healthy }
+      valkey-u7011: { condition: service_healthy }
+      valkey-u7012: { condition: service_healthy }
+      valkey-u7013: { condition: service_healthy }
     networks:
       - appnet
     environment:
       # The nodes above are valkey-7001..7006; the script defaults to valkey-1..6.
       CLUSTER_HOST_PREFIX: valkey-700
+      # The second cluster, formed with no replicas (cluster records tests).
+      SECOND_CLUSTER_NODES: "valkey-u7011:7011 valkey-u7012:7012 valkey-u7013:7013"
+      COLLECTOR_USER: va_collector
+      COLLECTOR_PASS: collector
     volumes:
       - ../tools/valkey-cluster/scripts/cluster_init.sh:/usr/local/bin/cluster_init.sh:ro
     entrypoint: ["/usr/local/bin/cluster_init.sh"]
@@ -337,6 +467,10 @@ services:
       VALKEY_PASSWORD: admin
       VALKEY_TLS: "false"
       VALKEY_VERIFY_CERT: "false"
+      # One configured collector for the cluster and one for the standalone node.
+      # They run next to the per-user collectors, with OTel off.
+      VALKEY_ADMIN_COLLECTORS_FILE: /etc/valkey-admin/collectors.yml
+      INTEGRATION_COLLECTOR_PASSWORD: collector
       # Spawned metrics collectors inherit these and push OTLP to otel-collector.
       METRICS_OTEL_ENABLED: "true"
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
@@ -345,6 +479,8 @@ services:
     # integration test starts. Works on Docker (Linux and Desktop) and Podman.
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    volumes:
+      - ./collectors.test.yml:/etc/valkey-admin/collectors.yml:ro
     ports:
       - "8080:8080"
     networks:
@@ -357,6 +493,9 @@ services:
       - valkey-7005
       - valkey-7006
       - valkey-standalone
+      - valkey-u7011
+      - valkey-u7012
+      - valkey-u7013
       - cluster-init
       - populate
       - otel-collector

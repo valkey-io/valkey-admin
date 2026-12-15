@@ -6,6 +6,7 @@ import { type ParsedClusterInfo, parseClusterInfo } from "./utils"
 import { computeClusterUtilization, type NodeUtilization } from "./node-utilization"
 import { collectorFetch, type CollectorTarget } from "./actions/utils"
 import { discoverCluster } from "./connection"
+import { clusterRecordOf, setTopology } from "./cluster-records"
 import { type ConnectionDetails } from "./actions/connection"
 import {
   isWebMode,
@@ -129,7 +130,11 @@ const refreshClusterNodes = async (
       connectionDetails: toDiscoveryDetails(template),
     })
     if (!R.equals<ClusterNodeMap | undefined>(discoveredClusterNodes, current)) {
-      clusterNodesRegistry.set(clusterId, discoveredClusterNodes)
+      // The record holds the topology for every member owner. Without one
+      // (the env owner's preconfigured cluster), the owner's view is the store.
+      const record = clusterRecordOf(state.identity, clusterId)
+      if (record) setTopology(record, discoveredClusterNodes)
+      else clusterNodesRegistry.set(clusterId, discoveredClusterNodes)
       if (isWebMode) {
         reconcileClusterMetricsServers(state).catch((err) =>
           console.error(`Metrics server reconcile failed for cluster ${clusterId}:`, err),

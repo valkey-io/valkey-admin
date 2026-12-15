@@ -65,7 +65,7 @@ In the web app, the browser does not keep the password across a page reload. Aft
 
 ### Saved pages after a reconnect
 
-A cluster page has the cluster id in its address (`/<clusterId>/<connectionId>/...`), and the cluster id can change between two connects. So Valkey Admin opens a saved cluster page with the cluster id from the connect reply.
+A cluster page has the cluster id in its address (`/<clusterId>/<connectionId>/...`). The cluster id is the name of the cluster's [configured collector](/configuration/collectors/), or a server id such as `~k3x9a0bq` when no collector covers the cluster ([Cluster ids](/configuration/server/#users-and-valkey-identities)). A server id can change between two connects. So Valkey Admin opens a saved cluster page with the cluster id from the connect reply.
 
 - **After a page reload**, Valkey Admin shows the connection page at once. When the connection reconnects automatically, the saved page opens after the connect reply. If the connection does not reconnect automatically, you stay on the connection page.
 - **After the connection to the Valkey Admin server comes back**, the reconnect page waits for the connect reply, then opens the saved page. It opens the connection page in place of the saved page when:

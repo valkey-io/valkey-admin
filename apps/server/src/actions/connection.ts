@@ -58,12 +58,12 @@ const pickOwnerState = (details: ConnectionDetails, endpoint: ReturnType<typeof 
   if (probed.cluster) {
     const identity = identityOf(details)
     const candidates = ownerStatesWithIdentity(identity)
-    const joined = findClusterOwner(probed.clusterId, endpoint, probed.discoveredClusterNodes, candidates)
+    const joined = findClusterOwner(endpoint, probed.discoveredClusterNodes, candidates)
     if (joined) return joined
-    const others = candidates.filter((state) => state.clusterNodesRegistry.has(probed.clusterId))
+    const others = candidates.filter((state) => state.clusterNodesRegistry.size > 0)
     if (others.length > 0) {
       console.warn(
-        `Cluster ${probed.clusterId}: ${endpoint.host}:${endpoint.port} did not join ${others.map((o) => o.ownerKey).join(", ")} `
+        `${endpoint.host}:${endpoint.port} did not join ${others.map((o) => o.ownerKey).join(", ")} `
           + "(the node is not in that owner's topology, or that owner's seed is not in this node's topology). "
           + "Creating a separate owner for it.",
       )

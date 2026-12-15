@@ -1,4 +1,5 @@
 import { GlideClient, GlideClusterClient, NodeDiscoveryMode, type ServerCredentials } from "@valkey/valkey-glide"
+import { randomBytes } from "node:crypto"
 import { readFileSync, statSync } from "node:fs"
 import { APP_VERSION, deploymentSuffix } from "valkey-common"
 
@@ -14,7 +15,17 @@ type ClientOptions = {
   verifyTlsCertificate: boolean
   caCertPath?: string
   databaseId?: number
+  /** The client name. A user client gets a nonce from `mintClientName`. */
+  clientName?: string
 }
+
+/**
+ * A nonce client name for a user client: `valkey_admin_` and 24 hex
+ * characters (96 random bits). A collector finds it with `CLIENT LIST` to
+ * bind the connection (design, Access check step 1). The server never logs
+ * it and never sends it to a browser.
+ */
+export const mintClientName = (): string => `valkey_admin_${randomBytes(12).toString("hex")}`
 
 const clientInfoTag = `valkey-admin-${deploymentSuffix()}:${APP_VERSION}`
 
@@ -55,7 +66,7 @@ const buildSharedOptions = ({
   verifyTlsCertificate,
   caCertPath,
   databaseId,
-}: ClientOptions) => {
+}: Omit<ClientOptions, "clientName">) => {
   warnIfTlsUnverified(useTLS, verifyTlsCertificate)
 
   // Glide's TLS runs in its Rust core, so a private CA (the connection's
@@ -89,20 +100,22 @@ const buildSharedOptions = ({
 }
 
 export const createStandaloneValkeyClient = ({
+  clientName = "valkey_admin_standalone_client",
   ...options
 }: ClientOptions) =>
   GlideClient.createClient({
     ...buildSharedOptions(options),
-    clientName: "valkey_admin_standalone_client",
+    clientName,
     nodeDiscoveryMode: NodeDiscoveryMode.Static,
   })
 
 export const createClusterValkeyClient = ({
+  clientName = "valkey_admin_cluster_client",
   ...options
 }: ClientOptions) =>
   GlideClusterClient.createClient({
     ...buildSharedOptions(options),
-    clientName: "valkey_admin_cluster_client",
+    clientName,
   })
 
 export const createOrchestratorValkeyClient = ({

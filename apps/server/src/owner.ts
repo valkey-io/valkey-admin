@@ -78,7 +78,25 @@ export const encodeOwnerDir = (ownerKey: string): string => {
 
 export const decodeOwnerDir = (dir: string): string => decodeURIComponent(dir)
 
-type ClientEntry = { client: GlideClient | GlideClusterClient; clusterId?: string }
+/**
+ * The Valkey user that the nodes report in `CLIENT LIST` for a connection:
+ * the user name with a password, `default` with no password, the
+ * user name for ElastiCache IAM, and `default` for GCP IAM.
+ */
+export const valkeyUserOf = (details: IdentityDetails): string => {
+  if (details.authType === "iam") return details.username ?? ""
+  if (details.authType === "gcp-iam") return "default"
+  return details.password && details.username ? details.username : "default"
+}
+
+type ClientEntry = {
+  client: GlideClient | GlideClusterClient
+  clusterId?: string
+  /** The nonce client name of the user client (`mintClientName`). Never sent to a browser or a log. */
+  clientName?: string
+  /** The configured collector that bound this connection at connect, if any. */
+  collectorName?: string
+}
 
 /** All server state that belongs to one owner: one Valkey user on one deployment. */
 export type OwnerState = {
@@ -99,7 +117,6 @@ export type OwnerState = {
   metricsServerMap: MetricsServerMap
   /** HMAC key material for this owner's spawned collectors, keyed by metrics-node-id. */
   collectorKeys: Map<string, string>
-  inFlightClusterClients: Map<string, Promise<GlideClusterClient>>
   connectInFlight: Map<string, Promise<GlideClient | GlideClusterClient | undefined>>
 }
 
@@ -123,7 +140,6 @@ export const createOwnerState = (
   clusterCredentials: new Map(),
   metricsServerMap: new Map(),
   collectorKeys: new Map(),
-  inFlightClusterClients: new Map(),
   connectInFlight: new Map(),
 })
 
@@ -187,7 +203,6 @@ export const removeOwnerStateIfUnused = (state: OwnerState): boolean => {
     && state.metricsServerMap.size === 0
     && state.clusterNodesRegistry.size === 0
     && state.connectInFlight.size === 0
-    && state.inFlightClusterClients.size === 0
   if (unused) owners.delete(state.ownerKey)
   return unused
 }

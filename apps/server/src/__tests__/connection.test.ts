@@ -20,6 +20,7 @@ import { checkJsonModuleAvailability } from "../check-json-module"
 import { ConnectionDetails } from "../actions/connection"
 import { type MetricsServerMap } from "../metrics-orchestrator"
 import { createOwnerState, type OwnerState } from "../owner"
+import { _resetClusterRecords as resetClusterRecords } from "../cluster-records"
 import { _reset as resetNodeWatchers } from "../node-watchers"
 import { mockAuthProbe, wrongPassReply } from "./auth-probe-mock"
 
@@ -213,6 +214,7 @@ describe("connectToValkey", () => {
     // One owner per test. Its in-flight maps are shared by every ctx() call in
     // the test, so concurrent connects dedupe as they do in production.
     owner = createOwnerState("password~user0")
+    resetClusterRecords()
     clients = owner.clients
     connectedNodesByCluster = new Map()
     metricsServerMap = owner.metricsServerMap
@@ -277,39 +279,96 @@ describe("connectToValkey", () => {
     })
   })
 
-  it("dedupes cluster client creation across concurrent connectors to the same cluster", async () => {
-    const sharedCluster = buildClusterMock()
-
+  it("gives two connectionIds of one cluster two clients, also when they connect at the same time", async () => {
+    const created: unknown[] = []
     await withMockedClients(
-      // Each connector gets a fresh standalone mock so the discovery client
-      // call counts reflect per-connector state, not a shared singleton.
-      () => buildStandaloneMock({ clusterEnabled: "1" }),
-      sharedCluster,
+      () => buildStandaloneMock({ clusterEnabled: "1", clusterDatabases: "4", serverInfo: "redis_version:9.0.0\r\n" }),
+      null,
       async () => {
-        const payloadA = { ...DEFAULT_PAYLOAD, connectionId: "conn-A" }
-        const payloadB = { ...DEFAULT_PAYLOAD, connectionId: "conn-B" }
+        GlideClusterClient.createClient = mock.fn(async () => {
+          await new Promise((r) => setTimeout(r, 25))
+          const client = buildClusterMock({ clusterDatabases: "4" })
+          created.push(client)
+          return client as any
+        }) as any
+        const db0 = { ...DEFAULT_PAYLOAD, connectionId: "conn-db0" }
+        const db1 = {
+          ...DEFAULT_PAYLOAD,
+          connectionId: "conn-db1",
+          connectionDetails: { ...DEFAULT_PAYLOAD.connectionDetails, db: 1 },
+        }
+        await Promise.all([connectToValkey(ctx(), mockWs, db0), connectToValkey(ctx(), mockWs, db1)])
 
-        await Promise.all([
-          connectToValkey(ctx(), mockWs, payloadA),
-          connectToValkey(ctx(), mockWs, payloadB),
-        ])
-
-        assert.strictEqual(
-          (GlideClusterClient.createClient as any).mock.calls.length,
-          1,
-          "expected exactly one cluster client creation",
-        )
-
-        const a = clients.get("conn-A")
-        const b = clients.get("conn-B")
-        assert.ok(a && b)
-        assert.strictEqual(a.client, sharedCluster)
-        assert.strictEqual(b.client, sharedCluster)
+        assert.strictEqual(created.length, 2, "one cluster client for each connectionId")
+        const a = clients.get("conn-db0")
+        const b = clients.get("conn-db1")
+        assert.notStrictEqual(a.client, b.client)
+        const calls = (GlideClusterClient.createClient as any).mock.calls.map((c: any) => c.arguments[0])
+        assert.deepStrictEqual(calls.map((c: any) => c.databaseId).sort(), [1, undefined].sort())
+        // Both reach the same cluster through the same seed: one record (rule 2).
         assert.strictEqual(a.clusterId, b.clusterId)
       },
-      // Delay both factories so both connectors race within the in-flight window.
-      { delayMs: 25 },
+      { delayMs: 5 },
     )
+  })
+
+  it("gives each user client its own nonce name, and the discovery client none", async () => {
+    const cluster = buildClusterMock()
+    await withMockedClients(buildStandaloneMock({ clusterEnabled: "1" }), cluster, async () => {
+      await connectToValkey(ctx(), mockWs, { ...DEFAULT_PAYLOAD, connectionId: "conn-n" })
+      const entry = clients.get("conn-n")
+      assert.match(entry.clientName, /^valkey_admin_[0-9a-f]{24}$/)
+      const clusterConfig = (GlideClusterClient.createClient as any).mock.calls[0].arguments[0]
+      assert.strictEqual(clusterConfig.clientName, entry.clientName)
+      const discoveryConfig = (GlideClient.createClient as any).mock.calls[0].arguments[0]
+      assert.strictEqual(discoveryConfig.clientName, "valkey_admin_standalone_client")
+      // The nonce never goes to the browser.
+      assert.ok(!messages.some((m) => m.includes(entry.clientName)))
+    })
+  })
+
+  it("gives the cluster a server id, and a second connection through another real primary the same id", async () => {
+    await withMockedClients(() => buildStandaloneMock({ clusterEnabled: "1" }), null, async () => {
+      GlideClusterClient.createClient = mock.fn(async () => buildClusterMock() as any) as any
+      // The seed is a primary that CLUSTER SLOTS lists, so rule 3 can pass for the second seed.
+      await connectToValkey(ctx(), mockWs, {
+        connectionId: "conn-1", connectionDetails: { ...DEFAULT_PAYLOAD.connectionDetails, host: "192.168.1.1" },
+      }, { endpoint: { host: "192.168.1.1", port: 6379 } })
+      const other = createOwnerState("password~user0@192.168.1.3:6379")
+      const viaOther = {
+        connectionId: "conn-3",
+        connectionDetails: { ...DEFAULT_PAYLOAD.connectionDetails, host: "192.168.1.3" },
+      }
+      await connectToValkey({ ...other, connectedNodesByCluster: new Map() }, mockWs, viaOther,
+        { endpoint: { host: "192.168.1.3", port: 6379 } })
+      const first = clients.get("conn-1").clusterId
+      assert.match(first, /^~[a-z0-9]{8}$/)
+      assert.strictEqual(other.clients.get("conn-3")?.clusterId, first)
+      const fulfilled = messages.map((m) => JSON.parse(m)).filter((m) => m.type === VALKEY.CONNECTION.clusterConnectFulfilled)
+      assert.deepStrictEqual(fulfilled.map((m) => m.payload.connectionDetails.clusterId), [first, first])
+      for (const id of ["conn-3"]) other.clients.get(id)?.client.close?.()
+      other.clients.clear()
+    })
+  })
+
+  it("keeps the record until its last member closes, then clears the view and the stored password", async () => {
+    await withMockedClients(() => buildStandaloneMock({
+      clusterEnabled: "1", clusterDatabases: "4", serverInfo: "redis_version:9.0.0\r\n",
+    }), null, async () => {
+      GlideClusterClient.createClient = mock.fn(async () => buildClusterMock({ clusterDatabases: "4" }) as any) as any
+      await connectToValkey(ctx(), mockWs, { ...DEFAULT_PAYLOAD, connectionId: "conn-a" })
+      await connectToValkey(ctx(), mockWs, {
+        ...DEFAULT_PAYLOAD, connectionId: "conn-b", connectionDetails: { ...DEFAULT_PAYLOAD.connectionDetails, db: 1 },
+      })
+      const clusterId = clients.get("conn-a").clusterId
+      assert.strictEqual(owner.clusterCredentials.get(clusterId), DEFAULT_PAYLOAD.connectionDetails.password)
+      teardownConnection(owner, "conn-a")
+      assert.ok(owner.clusterNodesRegistry.has(clusterId), "the other member keeps the topology")
+      assert.ok(owner.clusterCredentials.has(clusterId))
+      teardownConnection(owner, "conn-b")
+      assert.ok(!owner.clusterNodesRegistry.has(clusterId))
+      assert.ok(!owner.clusterCredentials.has(clusterId))
+    })
   })
 
   it("dedupes standalone client creation across concurrent connectors with the same connectionId", async () => {
@@ -735,7 +794,8 @@ describe("connectToValkey", () => {
         port: Number(altPayload.connectionDetails.port),
       }])
       assert.strictEqual(config.requestTimeout, 5000)
-      assert.strictEqual(config.clientName, "valkey_admin_standalone_client")
+      // A standalone client in database 0 is the final client, so it carries the nonce.
+      assert.match(config.clientName, /^valkey_admin_[0-9a-f]{24}$/)
     })
   })
 

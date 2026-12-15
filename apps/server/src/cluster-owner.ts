@@ -3,11 +3,13 @@ import type { ClusterNodeMap } from "./metrics-orchestrator"
 import type { OwnerState } from "./owner"
 
 /**
- * Temporary: which owner a cluster connection joins.
+ * Temporary: which owner a cluster connection joins. It goes with the node
+ * row Connect button.
  *
- * The `clusterId` comes from `CLUSTER SLOTS` on the server the request just
- * authenticated against. A fake server can report any id, so the id alone
- * must not select an owner. This rule checks the claim from both sides:
+ * A node row connection is a second connection to a cluster that the owner
+ * already has open. A fake server can report any topology, so the topology
+ * alone must not select an owner. This rule checks the claim from both sides,
+ * against each cluster in the candidate owner's registry:
  *
  * 1. The node N that passed AUTH is in the candidate owner's registry for
  *    that cluster. The registry came from the owner's own client.
@@ -55,24 +57,24 @@ const contains = (nodes: ClusterNodeMap, endpoint: Endpoint) =>
   endpointsOf(nodes).some((candidate) => sameEndpoint(candidate, endpoint))
 
 /**
- * The owner state that a connection by `identity` through `endpoint` to the
- * cluster `clusterId` with `topology` joins, or undefined when none qualifies.
- * `candidates` are the owner states with this identity.
+ * The owner state that a connection by `identity` through `endpoint` with
+ * `topology` joins, or undefined when none qualifies. `candidates` are the
+ * owner states with this identity. Each cluster in a candidate's registry is
+ * checked.
  */
 export function findClusterOwner(
-  clusterId: string,
   endpoint: Endpoint,
   topology: ClusterNodeMap,
   candidates: OwnerState[],
 ): OwnerState | undefined {
   for (const candidate of candidates) {
-    const registry = candidate.clusterNodesRegistry.get(clusterId)
-    if (!registry) continue
-    // Reconnecting through the owner's own seed: nothing to prove.
-    if (candidate.seed && sameEndpoint(candidate.seed, endpoint)) return candidate
-    if (!contains(registry, endpoint)) continue
-    if (candidate.env) return candidate
-    if (candidate.seed && contains(topology, candidate.seed)) return candidate
+    for (const registry of candidate.clusterNodesRegistry.values()) {
+      // Reconnecting through the owner's own seed: nothing to prove.
+      if (candidate.seed && sameEndpoint(candidate.seed, endpoint)) return candidate
+      if (!contains(registry, endpoint)) continue
+      if (candidate.env) return candidate
+      if (candidate.seed && contains(topology, candidate.seed)) return candidate
+    }
   }
   return undefined
 }

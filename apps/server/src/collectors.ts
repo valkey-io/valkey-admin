@@ -15,6 +15,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { DEPLOYMENT_TYPE } from "valkey-common"
 import { collectorFetch } from "./actions/utils"
+import { setCollectorDeps } from "./cluster-id"
 import { CollectorFileError, loadCollectorFile, resolveCollectorFilePath } from "./collector-file"
 import {
   collectorPasswordEnvNames,
@@ -70,6 +71,17 @@ export function startConfiguredCollectors(
     return await res.json() as CollectorTopology
   })
   const active = supervisor
+  setCollectorDeps({
+    supervisor: active,
+    bind: async (handle, nonce) => {
+      // The nonce goes only in the body (design, Access check step 1).
+      const res = await collectorFetch({ uri: handle.metricsURI, key: handle.key }, "POST", "/bind", {}, { nonce })
+      if (!res.ok) throw new Error(`status ${res.status}`)
+      const body = await res.json() as { found?: unknown; users?: unknown }
+      const users = Array.isArray(body.users) ? body.users.filter((u): u is string => typeof u === "string") : []
+      return { found: body.found === true, users }
+    },
+  })
   setCollectorRegistry({
     keyOf: (name) => active.get(name)?.key || undefined,
     onRegister: (name, uri) => active.onRegister(name, uri),
@@ -83,7 +95,9 @@ export function startConfiguredCollectors(
 /** Stop the configured collectors. */
 export function stopConfiguredCollectors() {
   supervisor?.stop()
+  supervisor = undefined
   setCollectorRegistry(undefined)
+  setCollectorDeps({ supervisor: undefined, bind: async () => ({ found: false, users: [] }) })
 }
 
 /** The supervisor, for the code that reads the configured collectors. */

@@ -21,6 +21,8 @@ Both clusters share `tools/valkey-cluster/docker-compose.yml` and run as separat
 | `CLUSTER_PORT_PREFIX` | `700` | Node `n` listens on `${CLUSTER_PORT_PREFIX}n` (for example `7001`) |
 | `CLUSTER_LFU_SLOT_STATS` | `yes` | `yes` passes the LFU and slot stats flags to `valkey-server`; anything else leaves Valkey defaults |
 | `CLUSTER_HOST_PREFIX` | `valkey-` | Read by `scripts/cluster_init.sh` only. Node `n` is reached as `${CLUSTER_HOST_PREFIX}n`. The integration stack in `docker/docker-compose.test.yml` reuses the script with `valkey-700`, because its containers are `valkey-7001`..`valkey-7006` |
+| `COLLECTOR_USER`, `COLLECTOR_PASS` | unset | Read by `scripts/cluster_init.sh` only. When set, the script creates this collector account on every node, with the ACL from the collector docs |
+| `SECOND_CLUSTER_NODES` | unset | Read by `scripts/cluster_init.sh` only. Three `host:port` values. When set, the script forms them as a second cluster with no replicas, and sets the ACL users on them too |
 
 The LFU and slot stats settings are server start-up flags, so they survive node restarts. To manage one cluster directly, pass its project name, for example:
 
