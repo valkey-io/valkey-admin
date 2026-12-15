@@ -56,7 +56,14 @@ collectors:
 
 ## Rules
 
-- **No passwords in the file.** An entry names a password file or an environment variable, never the password. Valkey Admin reads the password source each time it connects, so a rotated password works with no restart.
+- **No passwords in the file.** An entry names a password file or an environment variable, never the password.
+- **Password rotation.** Valkey Admin reads the password source each time it starts a collector. A running collector keeps the password that it started with, also when it reconnects to a node. A new password takes effect at the next start of the collector. To rotate a password:
+  1. Add the new password to the collector account on every node, and keep the old one (`ACL SETUSER va_collector >NEW_PASSWORD`).
+  2. Change the password file or the environment variable.
+  3. Restart Valkey Admin.
+  4. Remove the old password from the account (`ACL SETUSER va_collector <OLD_PASSWORD`).
+
+  If you remove the old password first, the collector fails AUTH at its next connection to a node, and its data stops for that node. When the collector process starts again, it reads the new password.
 - **IAM needs TLS.** `iam` and `gcp-iam` need `tls.enabled: true` and `tls.verify: true`.
 - **Strict format.** An unknown key, a value out of bounds, or a duplicate name stops the server at start-up. The message names the file, the entry and the field, for example:
 
@@ -82,7 +89,7 @@ The server logs one line each time a collector changes state:
 |-------|---------|
 | `starting` | The process started, and has not registered with the server yet. |
 | `ready` | The collector registered with the server. |
-| `error` | The collector account failed AUTH on the seed, or the password source cannot be read. The server tries again every 60 s, and reads the password source again each time, so a rotated password works with no restart. |
+| `error` | The collector account failed AUTH on the seed, or the password source cannot be read. The server tries again every 60 s, and reads the password source again each time. |
 | `stopped` | The server stopped. |
 
 A collector process that exits for another reason, for example a seed that does not answer, starts again after 1 s, then 2 s, 4 s and so on up to 60 s. The wait goes back to 1 s after the collector registers.
