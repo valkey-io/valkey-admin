@@ -931,6 +931,7 @@ const internals =  {
   handleRegister,
   handlePing,
   setCollectorRegistry,
+  userCollectorBaseEnv,
 }
 
 export { internals as __test__ }

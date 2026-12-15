@@ -16,7 +16,13 @@ import { fileURLToPath } from "node:url"
 import { DEPLOYMENT_TYPE } from "valkey-common"
 import { collectorFetch } from "./actions/utils"
 import { CollectorFileError, loadCollectorFile, resolveCollectorFilePath } from "./collector-file"
-import { createCollectorSupervisor, secretEnvNames, type CollectorSupervisor, type CollectorTopology } from "./collector-supervisor"
+import {
+  collectorPasswordEnvNames,
+  createCollectorSupervisor,
+  type CollectorSupervisor,
+  type CollectorTopology,
+  type SupervisorOptions
+} from "./collector-supervisor"
 import { setCollectorSecretEnv } from "./mcp-process"
 import { setCollectorRegistry, setCollectorSecretEnvForUserCollectors } from "./metrics-orchestrator"
 
@@ -42,17 +48,22 @@ const defaultDataDir = () => process.env.DATA_DIR ?? fileURLToPath(new URL("../d
  * Load the collector file and start its collectors. Returns the number of
  * collectors. Throws `CollectorFileError` for a file that is not valid.
  */
-export function startConfiguredCollectors(serverPort: number): number {
+export function startConfiguredCollectors(
+  serverPort: number,
+  { spawn }: { spawn?: SupervisorOptions["spawn"] } = {},
+): number {
   const file = resolveCollectorFilePath({ userDataDir: undefined })
   const entries = loadCollectorFile(file)
-  // The secret names apply also with no entry, so a later file never leaks one.
-  const secrets = secretEnvNames(entries)
-  setCollectorSecretEnv(secrets)
-  setCollectorSecretEnvForUserCollectors(secrets)
+  // The MCP child and the per-user collectors keep their own variables (the
+  // MCP token, the user's VALKEY_* credentials) and lose only the collector
+  // passwords. The collector children get the full filter in the supervisor.
+  const passwordEnvNames = collectorPasswordEnvNames(entries)
+  setCollectorSecretEnv(passwordEnvNames)
+  setCollectorSecretEnvForUserCollectors(passwordEnvNames)
   if (entries.length === 0) return 0
 
   const { entryPath, baseConfigPath } = collectorPaths()
-  supervisor = createCollectorSupervisor({ entries, entryPath, baseConfigPath, dataDir: defaultDataDir(), serverPort })
+  supervisor = createCollectorSupervisor({ entries, entryPath, baseConfigPath, dataDir: defaultDataDir(), serverPort, spawn })
   supervisor.setTopologyFetch(async (handle) => {
     const res = await collectorFetch({ uri: handle.metricsURI, key: handle.key }, "GET", "/topology")
     if (!res.ok) throw new Error(`status ${res.status}`)

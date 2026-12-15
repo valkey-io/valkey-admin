@@ -69,10 +69,20 @@ export type CollectorHandle = {
   topology: CollectorTopology | undefined
 }
 
-/** The variable names to remove from a child env. */
+/** The variables that hold a collector password: each `passwordEnv` of the collector file. */
+export const collectorPasswordEnvNames = (entries: CollectorEntry[]): Set<string> => new Set<string>(
+  entries.flatMap(({ auth }) => (auth.type === "password" && auth.passwordEnv ? [auth.passwordEnv] : [])),
+)
+
+/**
+ * The variable names to remove from a collector child env: the fixed list
+ * and every collector password variable. Only for collector children. The
+ * MCP child and the per-user collectors need some of the fixed list, so they
+ * remove only `collectorPasswordEnvNames`.
+ */
 export const secretEnvNames = (entries: CollectorEntry[]): Set<string> => new Set<string>([
   ...COLLECTOR_SECRET_ENV,
-  ...entries.flatMap(({ auth }) => (auth.type === "password" && auth.passwordEnv ? [auth.passwordEnv] : [])),
+  ...collectorPasswordEnvNames(entries),
 ])
 
 /** A copy of `env` with no variable in `secrets`. */

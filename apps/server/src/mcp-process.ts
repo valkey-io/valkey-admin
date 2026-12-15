@@ -26,7 +26,7 @@ const mcpPort = () => Number(process.env.VALKEY_ADMIN_MCP_PORT) || 8081
 
 const isMcpEnabled = () => process.env[MCP_ENABLED_ENV] === "true"
 
-/** The variables that name a collector password (`passwordEnv` in the collector file). */
+/** The variables that hold a collector password (`passwordEnv` in the collector file). Never the MCP variables. */
 let collectorSecretEnv: ReadonlySet<string> = new Set()
 
 /** Keep the collector password variables out of the MCP child. The supervisor sets them at start-up. */
