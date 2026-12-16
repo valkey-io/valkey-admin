@@ -1,5 +1,6 @@
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit"
 import { VALKEY } from "@common/src/constants.ts"
+import { clusterConnectFulfilled, standaloneConnectFulfilled } from "../connection/connectionSlice"
 
 export type ActionRejectedPayload = {
   actionType: string
@@ -35,6 +36,15 @@ const actionRejectedSlice = createSlice({
     actionRejectedDismissed: (state, action: PayloadAction<{ connectionId: string }>) => {
       delete state.byConnection[action.payload.connectionId]
     },
+  },
+  // A connect that succeeds shows that the connection works again.
+  extraReducers: (builder) => {
+    const dropConnection = (state: ActionRejectedState, { payload }: { payload: { connectionId: string } }) => {
+      delete state.byConnection[payload.connectionId]
+    }
+    builder
+      .addCase(standaloneConnectFulfilled, dropConnection)
+      .addCase(clusterConnectFulfilled, dropConnection)
   },
 })
 
