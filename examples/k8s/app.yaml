@@ -79,7 +79,7 @@ spec:
             - containerPort: 8080
               name: http
           # Measured with examples/k8s/e2e.sh on a cluster of 3 primaries, over 7
-          # runs: 120 MiB to 185 MiB idle, and 340 MiB to 600 MiB during a
+          # runs: 120 MiB to 195 MiB idle, and 340 MiB to 600 MiB during a
           # MONITOR run with about 66,000 commands per second. A MONITOR run keeps up to
           # maxCommandsPerRun lines (1,000,000 by default), so busy clusters
           # need the most. For more collectors or primaries, see

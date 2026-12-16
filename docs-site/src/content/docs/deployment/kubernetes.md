@@ -116,7 +116,7 @@ If you expose the app through a Service or an Ingress under a DNS name, set `VAL
 
 | State | Memory of the app pod |
 |---|---|
-| Idle, one collector | 120 MiB to 185 MiB |
+| Idle, one collector | 120 MiB to 195 MiB |
 | During a MONITOR run, with about 66,000 commands per second on the cluster | 340 MiB to 600 MiB |
 
 A MONITOR run keeps up to `maxCommandsPerRun` lines (1,000,000 by default) for each run, so the memory during a run grows with the traffic. `app.yaml` requests 512 MiB and limits the pod to 1 GiB. For more collectors or more primaries, add the memory of each collector. See [Resource Sizing](/deployment/resource-sizing/).

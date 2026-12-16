@@ -47,7 +47,7 @@ The collectors run in the app pod. Size the app pod with the formulas above. `ex
 
 | State | Memory of the app pod (`kubectl top`) |
 |---|---|
-| Idle | 120 MiB to 185 MiB |
+| Idle | 120 MiB to 195 MiB |
 | During a MONITOR run, with about 66,000 commands per second | 340 MiB to 600 MiB |
 
 A MONITOR run keeps up to `maxCommandsPerRun` lines (1,000,000 by default), so a busy cluster needs the most memory during a run. Add the memory of one collector for each more collector, and more for each more primary. `examples/k8s/app.yaml` requests 512 MiB and limits the pod to 1 GiB. Measure your largest cluster with MONITOR on, and change the limit to match. See the [Kubernetes deployment guide](/deployment/kubernetes/) for the manifest layout.
