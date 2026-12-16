@@ -291,11 +291,11 @@ describe.skipIf(!bed)("one collector for a standalone node", () => {
     expect(collector.register.nodeId).toBe("collector:solo")
   }, 30_000)
 
-  it("answers 401 to an unsigned request on the new routes, and serves /health", async () => {
-    for (const route of ["/topology", "/settings", `/nodes/${nodeIdOf(bed.standalonePort)}/memory`, "/cluster/big-keys"]) {
+  it("answers 401 to an unsigned request on every route, /health included", async () => {
+    for (const route of ["/health", "/topology", "/settings", `/nodes/${nodeIdOf(bed.standalonePort)}/memory`, "/cluster/big-keys"]) {
       expect((await fetch(new URL(route, collector.base))).status, route).toBe(401)
     }
-    expect((await fetch(new URL("/health", collector.base))).status).toBe(200)
+    expect((await collector.get("/health")).status).toBe(200)
   })
 
   it("shows the effective settings with no path", async () => {

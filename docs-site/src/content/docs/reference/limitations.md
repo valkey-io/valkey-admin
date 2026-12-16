@@ -35,7 +35,7 @@ See [OpenTelemetry Export: Limitations](/features/otel-export/#limitations). In 
 ## Architecture
 
 - **No bare-metal web server.** Run the web server in Docker or Kubernetes, or use the desktop app. Running `apps/server` directly on a host is not supported.
-- **One server for each set of collectors.** Two servers with the same collector file run two sets of collectors on the same clusters. Run one server replica.
+- **One server for each set of collectors.** Two servers with the same collector file run two sets of collectors on the same clusters. Run one server replica, also in Kubernetes (`replicas: 1`).
 
 - **Primaries only.** A collector collects the primaries that serve slots; replica nodes are not monitored.
 - **Hot keys from MONITOR and keys with `" `.** A key that contains a quote followed by a space is counted under a wrong name, because the MONITOR client splits the line at that point. Hot keys from hot slots are not affected.

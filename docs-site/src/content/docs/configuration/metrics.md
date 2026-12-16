@@ -130,7 +130,7 @@ Port of the Valkey Admin server.
 
 Network interface the collector HTTP server binds to. The server sets `127.0.0.1` for every collector that it starts.
 
-Every route except `GET /health` needs a signed request from the server, and a `Host` header that names a loopback address and the collector's port. See [Collector authentication](/configuration/server/#collector-authentication).
+Every route, `GET /health` included, needs a signed request from the server, and a `Host` header that names a loopback address and the collector's port. See [Collector authentication](/configuration/server/#collector-authentication).
 
 - **Default:** `127.0.0.1`
 

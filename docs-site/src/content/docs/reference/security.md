@@ -14,7 +14,7 @@ Please **do not** create a public GitHub issue for security vulnerabilities. We 
 Each metrics collector has an HTTP API that only the Valkey Admin server calls.
 
 - The collector listens on `127.0.0.1` by default.
-- Every route except `GET /health` needs a request that the server signs with the collector's own key. The signature covers the method, the path, the query, the body and a timestamp.
+- Every route needs a request that the server signs with the collector's own key. The signature covers the method, the path, the query, the body and a timestamp.
 - The collector rejects a request whose `Host` header is not a loopback address with the collector's port.
 - The collector data directory has mode `0700`, and each data file has mode `0600`. Only the user that runs the collector can read the metrics history.
 

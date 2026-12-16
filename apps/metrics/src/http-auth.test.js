@@ -82,9 +82,11 @@ beforeAll(async () => {
 afterAll(() => new Promise((resolve) => server.close(resolve)))
 
 describe("collector request authentication", () => {
-  it("answers GET /health with no credential and any Host", async () => {
-    expect((await send({ path: "/health" })).status).toBe(200)
-    expect((await send({ path: "/health", host: "10.0.0.5:3000" })).status).toBe(200)
+  it("signs GET /health like every other route", async () => {
+    expect((await send({ path: "/health" })).status).toBe(401)
+    expect((await send({ path: "/health", headers: signedHeaders({ method: "GET", path: "/health" }) })).status).toBe(200)
+    expect((await send({ path: "/health", host: "10.0.0.5:3000", headers: signedHeaders({ method: "GET", path: "/health" }) })).status)
+      .toBe(421)
   })
 
   it.each(ROUTES)("accepts a signed $method $path", async (route) => {

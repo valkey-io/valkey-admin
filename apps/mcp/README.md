@@ -21,7 +21,7 @@ When `VALKEY_ADMIN_MCP_TARGETS` is set, the MCP server uses targets. Otherwise i
 
 ## Start the server
 
-Valkey Admin must be running in Web mode. The desktop app and Kubernetes mode are not supported in this release.
+Valkey Admin must be running in Web mode, as in Docker and Kubernetes. The desktop app is not supported in this release.
 
 ### Docker
 

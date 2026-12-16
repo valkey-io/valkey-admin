@@ -159,7 +159,7 @@ The collector answers:
 - `421` when the `Host` header is not `127.0.0.1`, `localhost` or `[::1]` with the collector's own port. This blocks a web page that uses DNS rebinding to reach the collector through a browser.
 - `401` when the credential is missing, is not valid, is for another method, path, query or body, or has a timestamp outside [`ORCHESTRATOR_AUTH_WINDOW_MS`](#orchestrator_auth_window_ms).
 
-`GET /health` needs no credential and has no `Host` check, because the readiness probe of the Kubernetes sidecar calls it with no credential. It returns only `{"ok":true}`.
+Every route needs the credential, `GET /health` included.
 
 Requests to `/orchestrator/*` are rate limited separately from the UI, defaulting to 2000 per minute per source address — see [`ORCHESTRATOR_RATE_LIMIT_MAX`](#orchestrator_rate_limit_max).
 

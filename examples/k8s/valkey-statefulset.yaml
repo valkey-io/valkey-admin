@@ -1,29 +1,26 @@
-# Example Valkey cluster StatefulSet with an inline metrics sidecar.
+# Example Valkey cluster StatefulSet, for local testing only.
 #
-# FOR LOCAL TESTING ONLY, NOT PRODUCTION-READY: Valkey runs with no password and
-# protected-mode off, so any pod that can reach it has full access.
+# NOT PRODUCTION-READY: the default user has no password and protected-mode is
+# off, so any pod that can reach Valkey has full access. The collector account
+# that app.yaml uses is created after the cluster forms (see the README).
 #
-# PREREQUISITES — the metrics sidecars will crash-loop (and, because StatefulSet
-# rollout is ordered, block the whole rollout at valkey-0) unless both are met:
+# The nodes start with --cluster-enabled yes but do not form a cluster by
+# themselves. Form it once after the pods are up:
+#   kubectl exec -n valkey valkey-0 -- valkey-cli --cluster create \
+#     valkey-0.valkey-headless.valkey.svc.cluster.local:6379 \
+#     valkey-1.valkey-headless.valkey.svc.cluster.local:6379 \
+#     valkey-2.valkey-headless.valkey.svc.cluster.local:6379 --cluster-yes
 #
-#   1. Create the shared orchestrator key Secret first (the sidecar exits with
-#      "Missing ORCHESTRATOR_KEY ... Shutting down" without it):
-#        kubectl create secret generic valkey-admin-orchestrator-key -n valkey \
-#          --from-literal=ORCHESTRATOR_KEY="$(openssl rand -hex 32)"
-#
-#   2. Form the cluster after the pods are up. These nodes start with
-#      --cluster-enabled yes but do NOT self-form, so CLUSTER SLOTS is empty and
-#      the sidecar dies on "Cluster(No topology views found)". Assign slots once:
-#        valkey-cli --cluster create <pod IPs>:6379 --cluster-replicas <n>
-#
+# Each node announces its own pod host name, so the collector and the user
+# connections reach the nodes by name after a pod restart.
 apiVersion: v1
 kind: Service
 metadata:
   name: valkey-headless
+  namespace: valkey
 spec:
   clusterIP: None
-  # Cluster formation and the app's readiness wait must resolve pods before
-  # they are ready, and a sidecar restart must not withdraw a healthy node.
+  # Cluster formation must resolve pods before they are ready.
   publishNotReadyAddresses: true
   selector:
     app: valkey
@@ -39,6 +36,7 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: valkey
+  namespace: valkey
 spec:
   serviceName: valkey-headless
   replicas: 3
@@ -52,7 +50,7 @@ spec:
     spec:
       containers:
         - name: valkey
-          image: valkey/valkey:latest
+          image: valkey/valkey:9.2.2@sha256:1789cb9924bde095461d6d1f4543deefa5929aaff7808a86f4b8f0f275a60b91
           args:
             - valkey-server
             - --port
@@ -91,77 +89,14 @@ spec:
               name: client
             - containerPort: 16379
               name: cluster-bus
+          readinessProbe:
+            exec:
+              command: ["valkey-cli", "ping"]
+            initialDelaySeconds: 3
+            periodSeconds: 5
           volumeMounts:
             - name: data
               mountPath: /data
-        - name: metrics
-          image: valkey-admin-metrics:test
-          imagePullPolicy: IfNotPresent
-          env:
-            - name: POD_NAME
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.name
-            - name: POD_NAMESPACE
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.namespace
-            - name: PORT
-              value: "3000"
-            - name: CONFIG_PATH
-              value: /app/config/config.yml
-            - name: VALKEY_HOST
-              value: $(POD_NAME).valkey-headless.$(POD_NAMESPACE).svc.cluster.local
-            - name: VALKEY_PORT
-              value: "6379"
-            - name: DEPLOYMENT_MODE
-              value: K8
-            - name: SERVER_HOST
-              value: valkey-admin-app
-            - name: SERVER_PORT
-              value: "8080"
-            # The collector binds to loopback by default. The sidecar must
-            # listen on the pod IP, so the server and the kubelet probe reach it.
-            - name: METRICS_BIND_HOST
-              value: "0.0.0.0"
-            - name: METRICS_ADVERTISE_HOST
-              valueFrom:
-                fieldRef:
-                  fieldPath: status.podIP
-            - name: METRICS_ADVERTISE_PORT
-              value: "3000"
-            - name: ORCHESTRATOR_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: valkey-admin-orchestrator-key
-                  key: ORCHESTRATOR_KEY
-            # Optional: push metrics to an OpenTelemetry Collector over OTLP.
-            # See https://valkey-admin.valkey.io/features/otel-export/
-            # - name: METRICS_OTEL_ENABLED
-            #   value: "true"
-            # - name: OTEL_EXPORTER_OTLP_ENDPOINT
-            #   value: http://otel-collector.observability.svc.cluster.local:4318
-          ports:
-            - containerPort: 3000
-              name: metrics
-          readinessProbe:
-            httpGet:
-              path: /health
-              port: metrics
-            initialDelaySeconds: 5
-            periodSeconds: 10
-          volumeMounts:
-            - name: metrics-config
-              mountPath: /app/config
-              readOnly: true
-            - name: metrics-data
-              mountPath: /app/data
-      volumes:
-        - name: metrics-config
-          configMap:
-            name: valkey-admin-metrics-config
-        - name: metrics-data
-          emptyDir: {}
   volumeClaimTemplates:
     - metadata:
         name: data

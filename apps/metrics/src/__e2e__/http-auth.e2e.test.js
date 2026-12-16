@@ -145,8 +145,10 @@ describe.skipIf(!bed)("collector HTTP authentication on a real collector", () =>
     expect(fs.statSync(path.join(dataDir, "node")).mode & 0o777).toBe(0o700)
   })
 
-  it("answers GET /health with no credential", async () => {
-    const res = await fetch(new URL("/health", base))
+  it("answers GET /health with no credential with 401, and a signed one with 200", async () => {
+    const url = new URL("/health", base)
+    expect((await fetch(url)).status).toBe(401)
+    const res = await fetch(url, { headers: signed("GET", url) })
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ ok: true })
   })

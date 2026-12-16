@@ -13,7 +13,7 @@ const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"]
  * Routes that need no credential and no `Host` check. The Kubernetes sidecar
  * readiness probe calls `GET /health` on the pod IP with no credential.
  */
-const DEFAULT_EXEMPT = new Set(["GET /health"])
+const DEFAULT_EXEMPT = new Set()
 
 const TIMESTAMP = /^\d{1,16}$/
 
@@ -26,7 +26,7 @@ const isLoopbackHost = (host, port) =>
 /**
  * Express middleware for the collector HTTP API.
  *
- * Every route, except the exempt ones, needs:
+ * Every route, `GET /health` included, needs:
  * - a `Host` header that names a loopback host and the collector's own port
  *   (421 otherwise), which blocks DNS rebinding from a browser;
  * - a `request` credential over the method, the path, the query, the body

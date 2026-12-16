@@ -11,7 +11,7 @@ AI assistant --HTTP--> MCP server --WebSocket--> Valkey Admin server --> Valkey
 
 The MCP server never connects to Valkey directly. It talks to the Valkey Admin server like one more browser tab, and the server does the Valkey work.
 
-The MCP server needs Web mode. It is not available in the desktop app, or in Kubernetes mode in this release.
+The MCP server needs Web mode, as in Docker and Kubernetes. It is not available in the desktop app in this release.
 
 ## Tools
 
