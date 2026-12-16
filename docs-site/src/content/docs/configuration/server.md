@@ -270,9 +270,7 @@ The server starts each collector with a copy of its own environment, without the
 
 ### `SERVER_HOST`
 
-The host that the collectors call back to when they register with `/orchestrator/register`.
-
-- **Default:** `localhost`
+Not read for the collectors that the server starts. A collector always calls the server on the loopback address: `127.0.0.1`, or `[::1]` when `SERVER_BIND_HOST` is `::1`.
 
 ### `METRICS_OTEL_ENABLED` and `OTEL_*`
 

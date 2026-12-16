@@ -440,6 +440,18 @@ describe("secret env names", () => {
     assert.strictEqual(env.OTEL_EXPORTER_OTLP_ENDPOINT, "http://otel:4318")
   })
 
+  it("gives the child the loopback address of the server, not the operator's SERVER_HOST", () => {
+    const envFor = (baseEnv: NodeJS.ProcessEnv) => childEnvFor({
+      entry: entries()[1], password: "pw", key: "k".repeat(64), dataDir: "/data", baseConfigPath: "/c.yml",
+      serverPort: 8080, baseEnv, secrets: secretEnvNames(entries()),
+    })
+    assert.strictEqual(envFor({}).SERVER_HOST, "127.0.0.1")
+    assert.strictEqual(envFor({ SERVER_HOST: "valkey-admin-app.valkey.svc" }).SERVER_HOST, "127.0.0.1")
+    assert.strictEqual(envFor({ SERVER_BIND_HOST: "0.0.0.0" }).SERVER_HOST, "127.0.0.1")
+    // A server that listens on the IPv6 loopback only is reached at [::1].
+    assert.strictEqual(envFor({ SERVER_BIND_HOST: "::1" }).SERVER_HOST, "[::1]")
+  })
+
   it("builds a child env from the filtered env plus the collector variables", () => {
     const env = childEnvFor({
       entry: entries()[1], password: "pw", key: "k".repeat(64), dataDir: "/data", baseConfigPath: "/c.yml",

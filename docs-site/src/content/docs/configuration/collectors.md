@@ -176,7 +176,7 @@ collectors:
 
 The server starts one collector process for each entry when it starts. User connections do not start or stop these collectors.
 
-- **Process.** Each collector is a child process of the server. It listens on `127.0.0.1` only, with a new key for each start, and it writes its data to `DATA_DIR/collectors/<name>/`, with one directory for each collected node.
+- **Process.** Each collector is a child process of the server. It listens on `127.0.0.1` only, with a new key for each start, and it writes its data to `DATA_DIR/collectors/<name>/`, with one directory for each collected node. It calls the server back on the loopback address (`127.0.0.1`, or `[::1]` when `SERVER_BIND_HOST` is `::1`).
 - **Lifetime.** A collector stops when its server exits, also after a crash, so it does not keep its Valkey connections open. A ready collector that sends no ping for 30 s is stopped and started again, with one log line. A collector that does not exit 5 s after `SIGTERM` gets `SIGKILL`.
 - **Environment.** A collector gets the server environment without `VALKEY_USERNAME`, `VALKEY_PASSWORD`, `ORCHESTRATOR_KEY`, the WebSocket and MCP tokens, and any variable that a `passwordEnv` names. It gets only its own password. The MCP server also does not get the variables that a `passwordEnv` names.
 - **Settings.** The `settings` block is merged onto the defaults of `apps/metrics/config.yml`. The UI shows the MONITOR settings as read-only text, and nobody can change them from the UI.

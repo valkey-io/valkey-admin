@@ -116,7 +116,7 @@ The collector always runs as a loopback child of the server, so the defaults fit
 
 ### `SERVER_HOST`
 
-Host of the Valkey Admin server this process should call to register.
+Host of the Valkey Admin server this process should call to register. The server sets it for each collector that it starts: `127.0.0.1`, or `[::1]` when the server listens on `::1` only.
 
 - **Default:** `localhost`
 

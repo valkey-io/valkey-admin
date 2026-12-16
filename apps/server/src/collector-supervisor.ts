@@ -65,6 +65,15 @@ export type CollectorHandle = {
   topology: CollectorTopology | undefined
 }
 
+/**
+ * The address where a collector reaches its server. A collector always runs
+ * on the server's host, so it calls a loopback address: `[::1]` when the
+ * server listens on the IPv6 loopback only, else `127.0.0.1`. `0.0.0.0` and
+ * `::` also accept `127.0.0.1`.
+ */
+const serverLoopbackHost = (bindHost: string | undefined): string =>
+  bindHost?.trim() === "::1" || bindHost?.trim() === "[::1]" ? "[::1]" : "127.0.0.1"
+
 /** The env of one collector child. */
 export const childEnvFor = ({
   entry, password, key, dataDir, baseConfigPath, serverPort, baseEnv = process.env, secrets,
@@ -84,7 +93,7 @@ export const childEnvFor = ({
     PORT: "0",
     DATA_DIR: path.join(dataDir, "collectors", entry.name),
     CONFIG_PATH: baseConfigPath,
-    SERVER_HOST: baseEnv.SERVER_HOST ?? "localhost",
+    SERVER_HOST: serverLoopbackHost(baseEnv.SERVER_BIND_HOST),
     SERVER_PORT: String(serverPort),
     METRICS_BIND_HOST: "127.0.0.1",
     VALKEY_ADMIN_COLLECTOR_NAME: entry.name,
