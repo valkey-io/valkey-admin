@@ -21,7 +21,7 @@ export const isRunId = (value: unknown): value is string =>
 
 /**
  * A Valkey user name, as in the `user=` field of `CLIENT LIST`. Not empty,
- * at most 512 bytes, and no whitespace or control character. `CLIENT LIST`
+ * at most 512 bytes, and no whitespace or control character (C0, DEL or C1). `CLIENT LIST`
  * separates its fields with spaces, so a name with a space cannot be read
  * back from it.
  */
@@ -30,4 +30,4 @@ export const isValkeyUserName = (value: unknown): value is string =>
   && value.length > 0
   && utf8.encode(value).length <= MAX_VALKEY_USER_NAME_BYTES
   // eslint-disable-next-line no-control-regex
-  && !/[\s\u0000-\u001f\u007f]/.test(value)
+  && !/[\s\u0000-\u001f\u007f-\u009f]/.test(value)
