@@ -4,6 +4,7 @@ import { ACTION, MONITOR } from "../utils/constants.js"
 import { calculateHotKeysFromMonitor } from "../analyzers/calculate-hot-keys.js"
 import { startMonitor, stopMonitor } from "../init-collectors.js"
 import { enrichHotKeys } from "../analyzers/enrich-hot-keys.js"
+import { toDisplayKey } from "../utils/valkey-bytes.js"
 import * as Streamer from "../effects/ndjson-streamer.js"
 
 export const readMonitorMetadata = () => getCollectorMeta(MONITOR)
@@ -22,7 +23,9 @@ export const useMonitor = async (res, client, nodeId, limit = 50) => {
 
     const rows = await Streamer.monitor()
     const lastCollectedAt = rows.at(-1)?.ts ? rows.at(-1).ts * 1000 : null
-    const hotKeys = await Promise.resolve(rows).then(calculateHotKeysFromMonitor({ limit, cutoff })).then(enrichHotKeys(client))
+    // Keys stay bytes for TTL and MEMORY USAGE, and become display text for the reply.
+    const hotKeys = (await Promise.resolve(rows).then(calculateHotKeysFromMonitor({ limit, cutoff })).then(enrichHotKeys(client)))
+      .map(([key, ...rest]) => [toDisplayKey(key), ...rest])
     const monitorMeta = isRunning ? toResponse(getCollectorMeta(MONITOR)) : { monitorRunning: false, checkAt: null, startedAt: null }
     return res.json({ hotKeys, nodeId, lastCollectedAt, ...monitorMeta })
   } catch (e) {

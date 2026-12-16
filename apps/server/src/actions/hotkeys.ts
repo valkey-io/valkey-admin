@@ -4,11 +4,10 @@ import {
   type AggregateReplyId,
   type HotKeysResponse,
   type NodeError,
-  toNodeId,
-  buildUrl
+  toNodeId
 } from "valkey-common"
 import * as R from "ramda"
-import { withDeps, Deps, collectorFeaturesDisabled, KUBERNETES_METRICS_UNAVAILABLE } from "./utils"
+import { withDeps, Deps, collectorFeaturesDisabled, collectorFetch, collectorTargetFor, KUBERNETES_METRICS_UNAVAILABLE } from "./utils"
 
 // One node's reply from the metrics server. Its tuples have no nodeId; the merge below adds it for HotKeysResponse.
 type MetricsHotKeysResponse = {
@@ -57,7 +56,7 @@ const sendHotKeysError = (
 }
 
 export const hotKeysRequested = withDeps<Deps, void>(
-  async ({ ws, metricsServerMap, action, clusterNodesRegistry }) => {
+  async ({ ws, metricsServerMap, action, clusterNodesRegistry, ownerState }) => {
     const { connectionId, clusterId, lfuEnabled, clusterSlotStatsEnabled } = action.payload
     if (collectorFeaturesDisabled()) {
       sendHotKeysError(ws, toNodeId(connectionId), KUBERNETES_METRICS_UNAVAILABLE, clusterId)
@@ -73,18 +72,19 @@ export const hotKeysRequested = withDeps<Deps, void>(
     const nodeIds = nodes ? Object.keys(nodes) : [toNodeId(connectionId)]
 
     const promises = nodeIds.map(async (nodeId: string) => {
-      const metricsServerURI = metricsServerMap.get(nodeId)?.metricsURI
-      if (!metricsServerURI) {
+      const target = collectorTargetFor(nodeId, metricsServerMap, ownerState)
+      if (!target.uri) {
         console.warn("Metrics server not started for node: ", nodeId)
         return { nodeId, error: "Metrics server not started" } as NodeError
       }
-      const url = buildUrl(metricsServerURI, "/hot-keys", {
+      const query = {
         ...(clusterSlotStatsEnabled && lfuEnabled ? { useHotSlots: "true" } : {}),
         count,
-      })
+      }
+      const fetchHotKeys = () => collectorFetch(target, "GET", "/hot-keys", query, undefined, { timeoutMs: null })
       try {
-        console.debug("[Hot keys] Fetching from:", url)
-        const initialResponse = await fetch(url)
+        console.debug("[Hot keys] Fetching /hot-keys for node:", nodeId)
+        const initialResponse = await fetchHotKeys()
         if (!initialResponse.ok) {
           const errorBody = await initialResponse.json() as { error?: string }
           return { nodeId, error: errorBody.error ?? `HTTP ${initialResponse.status}` } as NodeError
@@ -102,7 +102,7 @@ export const hotKeysRequested = withDeps<Deps, void>(
           let result = initialParsedResponse
           for (let attempt = 0; attempt < 3; attempt++) {
             await new Promise((resolve) => setTimeout(resolve, 1000))
-            const dataResponse = await fetch(url)
+            const dataResponse = await fetchHotKeys()
             result = await dataResponse.json() as MetricsHotKeysResponse
             if (result.hotKeys?.length > 0) return result
           }

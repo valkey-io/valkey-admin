@@ -1,8 +1,11 @@
 import crypto from "node:crypto"
 
 /**
- * Credential protocol for the metrics-collector control plane
- * (`POST /orchestrator/register`, `POST /orchestrator/ping`).
+ * Credential protocol between the server and the metrics collectors.
+ *
+ * - `register` and `ping`: the collector signs its calls to
+ *   `POST /orchestrator/register` and `POST /orchestrator/ping`.
+ * - `request`: the server signs every call to a collector HTTP route.
  *
  * Shared by the orchestrator (`apps/server`) and every collector
  * (`apps/metrics`) so the two can never drift on the signed byte string.
@@ -25,6 +28,12 @@ import crypto from "node:crypto"
 
 /** Request header carrying the credential. Lowercase for direct `req.headers` lookup. */
 export const ORCHESTRATOR_AUTH_HEADER = "x-orchestrator-auth"
+
+/**
+ * Request header carrying the signed timestamp of a `request` credential.
+ * The `register` and `ping` calls carry their timestamp in the body.
+ */
+export const ORCHESTRATOR_AUTH_TIMESTAMP_HEADER = "x-orchestrator-timestamp"
 
 /** Environment variable holding the collector's key, on both sides. */
 export const ORCHESTRATOR_AUTH_KEY_ENV = "ORCHESTRATOR_KEY"
@@ -61,19 +70,34 @@ export const ORCHESTRATOR_AUTH_DEFAULT_WINDOW_MS = 60_000
 export const ORCHESTRATOR_AUTH_DOMAIN = {
   REGISTER: "register",
   PING: "ping",
+  REQUEST: "request",
 } as const
 
 export type OrchestratorAuthDomain =
   (typeof ORCHESTRATOR_AUTH_DOMAIN)[keyof typeof ORCHESTRATOR_AUTH_DOMAIN]
 
 /**
- * Values covered by the tag. `metricsServerUri` is required for the
- * `register` domain and ignored for `ping`.
+ * Values covered by the tag. `subject` names the collector that signs.
+ * `metricsServerUri` is required for the `register` domain and ignored for
+ * `ping`.
  */
 export type OrchestratorAuthFields = {
-  nodeId: string
+  subject: string
   timestamp: number
   metricsServerUri?: string
+}
+
+/**
+ * Values covered by a `request` credential. `query` is the raw query string
+ * without the leading `?`, and can be empty. `bodySha256` is the hex SHA-256
+ * of the raw body bytes (see `hashRequestBody`).
+ */
+export type RequestAuthFields = {
+  method: string
+  path: string
+  query: string
+  bodySha256: string
+  timestamp: number
 }
 
 export type OrchestratorAuthFailureReason =
@@ -92,7 +116,7 @@ export type OrchestratorAuthResult =
 /**
  * Field separator for the canonical message.
  *
- * Newline is chosen because `nodeId` is already constrained to
+ * Newline is chosen because `subject` is already constrained to
  * `[a-zA-Z0-9_-]` by `sanitizeUrl`, and any field containing the separator is
  * rejected outright (see `buildOrchestratorAuthMessage`). Without that
  * rejection the field boundaries would be ambiguous and two distinct claims
@@ -121,16 +145,16 @@ const isSignableTimestamp = (value: unknown): value is number =>
  * the inputs are attacker-controlled, so malformed fields must produce a
  * rejection rather than an exception.
  *
- *   register:  v1\nregister\n{nodeId}\n{metricsServerUri}\n{timestamp}
- *   ping:      v1\nping\n{nodeId}\n{timestamp}
+ *   register:  v1\nregister\n{subject}\n{metricsServerUri}\n{timestamp}
+ *   ping:      v1\nping\n{subject}\n{timestamp}
  */
 export const buildOrchestratorAuthMessage = (
   domain: OrchestratorAuthDomain,
   fields: OrchestratorAuthFields,
 ): string | null => {
-  const { nodeId, metricsServerUri, timestamp } = fields
+  const { subject, metricsServerUri, timestamp } = fields
 
-  if (!isSignableField(nodeId)) return null
+  if (!isSignableField(subject)) return null
   if (!isSignableTimestamp(timestamp)) return null
 
   if (domain === ORCHESTRATOR_AUTH_DOMAIN.REGISTER) {
@@ -138,7 +162,7 @@ export const buildOrchestratorAuthMessage = (
     return [
       ORCHESTRATOR_AUTH_VERSION,
       domain,
-      nodeId,
+      subject,
       metricsServerUri,
       String(timestamp),
     ].join(FIELD_SEPARATOR)
@@ -148,7 +172,7 @@ export const buildOrchestratorAuthMessage = (
     return [
       ORCHESTRATOR_AUTH_VERSION,
       domain,
-      nodeId,
+      subject,
       String(timestamp),
     ].join(FIELD_SEPARATOR)
   }
@@ -193,13 +217,64 @@ const timingSafeEqualUtf8 = (a: string, b: string): boolean => {
 }
 
 /**
+ * Check a presented credential against a rebuilt canonical message.
+ *
+ * The inputs are attacker-controlled, so every failure is a result, never an
+ * exception. Freshness is checked before the tag so an expired-but-valid
+ * credential is reported as skew rather than as a bad key.
+ */
+const verifySignedMessage = ({
+  key,
+  credential,
+  message,
+  timestamp,
+  nowMs,
+  windowMs,
+}: {
+  key: string | undefined
+  credential: string | undefined | null
+  message: string | null
+  timestamp: number
+  nowMs?: number
+  windowMs?: number
+}): OrchestratorAuthResult => {
+  if (!isSignableField(key)) return { ok: false, reason: "missing_key" }
+  if (typeof credential !== "string" || credential.length === 0) {
+    return { ok: false, reason: "missing_credential" }
+  }
+
+  const separatorIndex = credential.indexOf(CREDENTIAL_SEPARATOR)
+  if (separatorIndex <= 0) return { ok: false, reason: "malformed_credential" }
+
+  const version = credential.slice(0, separatorIndex)
+  const tag = credential.slice(separatorIndex + 1)
+  if (version !== ORCHESTRATOR_AUTH_VERSION) return { ok: false, reason: "unsupported_version" }
+  if (tag.length === 0) return { ok: false, reason: "malformed_credential" }
+
+  if (message === null) return { ok: false, reason: "invalid_fields" }
+
+  const effectiveNowMs = nowMs ?? Date.now()
+  const effectiveWindowMs = windowMs ?? ORCHESTRATOR_AUTH_DEFAULT_WINDOW_MS
+  const skewMs = effectiveNowMs - timestamp
+  if (Math.abs(skewMs) > effectiveWindowMs) {
+    return { ok: false, reason: "stale_timestamp", skewMs }
+  }
+
+  if (!timingSafeEqualUtf8(signOrchestratorAuthMessage(key, message), credential)) {
+    return { ok: false, reason: "invalid_signature" }
+  }
+
+  return { ok: true }
+}
+
+/**
  * Verify a presented credential against the request's own field values.
  *
  * Rebuilding the message from `fields` is what binds the credential to the
  * claim. Alter any signed field in transit and the recomputed tag stops
  * matching.
  *
- * @param key - Resolved key material for this `nodeId`.
+ * @param key - Resolved key material for this `subject`.
  * @param credential - Raw `x-orchestrator-auth` header value.
  * @param domain - Route being authenticated.
  * @param fields - Values taken from the request itself.
@@ -221,38 +296,81 @@ export const verifyOrchestratorAuthCredential = ({
   fields: OrchestratorAuthFields
   nowMs?: number
   windowMs?: number
-}): OrchestratorAuthResult => {
-  if (!isSignableField(key)) return { ok: false, reason: "missing_key" }
-  if (typeof credential !== "string" || credential.length === 0) {
-    return { ok: false, reason: "missing_credential" }
-  }
+}): OrchestratorAuthResult => verifySignedMessage({
+  key,
+  credential,
+  message: buildOrchestratorAuthMessage(domain, fields),
+  timestamp: fields.timestamp,
+  nowMs,
+  windowMs,
+})
 
-  const separatorIndex = credential.indexOf(CREDENTIAL_SEPARATOR)
-  if (separatorIndex <= 0) return { ok: false, reason: "malformed_credential" }
+/** Hex SHA-256 of a request body. An absent body hashes as the empty string. */
+export const hashRequestBody = (body: string | Uint8Array | undefined | null): string =>
+  crypto.createHash("sha256").update(body ?? "").digest("hex")
 
-  const version = credential.slice(0, separatorIndex)
-  const tag = credential.slice(separatorIndex + 1)
-  if (version !== ORCHESTRATOR_AUTH_VERSION) return { ok: false, reason: "unsupported_version" }
-  if (tag.length === 0) return { ok: false, reason: "malformed_credential" }
+const HTTP_METHOD = /^[A-Z]+$/
+const SHA256_HEX = /^[0-9a-f]{64}$/
 
-  const message = buildOrchestratorAuthMessage(domain, fields)
-  if (message === null) return { ok: false, reason: "invalid_fields" }
-
-  // Freshness is checked before the tag so an expired-but-valid credential is
-  // reported as skew rather than as a bad key.
-  const effectiveNowMs = nowMs ?? Date.now()
-  const effectiveWindowMs = windowMs ?? ORCHESTRATOR_AUTH_DEFAULT_WINDOW_MS
-  const skewMs = effectiveNowMs - fields.timestamp
-  if (Math.abs(skewMs) > effectiveWindowMs) {
-    return { ok: false, reason: "stale_timestamp", skewMs }
-  }
-
-  if (!timingSafeEqualUtf8(signOrchestratorAuthMessage(key, message), credential)) {
-    return { ok: false, reason: "invalid_signature" }
-  }
-
-  return { ok: true }
+/**
+ * Build the canonical message of a server-to-collector request, or `null`
+ * when the fields cannot be represented unambiguously.
+ *
+ *   request:  v1\nrequest\n{method}\n{path}\n{query}\n{bodySha256}\n{timestamp}
+ *
+ * `query` is the only field that may be empty. Its position is fixed, so an
+ * empty value cannot shift another field.
+ */
+export const buildRequestAuthMessage = (fields: RequestAuthFields): string | null => {
+  const { method, path, query, bodySha256, timestamp } = fields
+  if (typeof method !== "string" || !HTTP_METHOD.test(method)) return null
+  if (!isSignableField(path) || !path.startsWith("/")) return null
+  if (typeof query !== "string" || query.includes(FIELD_SEPARATOR)) return null
+  if (typeof bodySha256 !== "string" || !SHA256_HEX.test(bodySha256)) return null
+  if (!isSignableTimestamp(timestamp)) return null
+  return [
+    ORCHESTRATOR_AUTH_VERSION,
+    ORCHESTRATOR_AUTH_DOMAIN.REQUEST,
+    method,
+    path,
+    query,
+    bodySha256,
+    String(timestamp),
+  ].join(FIELD_SEPARATOR)
 }
+
+/**
+ * Server-side entry point: sign one request to a collector. Returns `null`
+ * when the fields are not signable, so a caller cannot send an unsigned
+ * request by mistake.
+ */
+export const createRequestCredential = (key: string, fields: RequestAuthFields): string | null => {
+  if (!isSignableField(key)) return null
+  const message = buildRequestAuthMessage(fields)
+  return message === null ? null : signOrchestratorAuthMessage(key, message)
+}
+
+/** Collector-side check of a `request` credential. */
+export const verifyRequestCredential = ({
+  key,
+  credential,
+  fields,
+  nowMs,
+  windowMs,
+}: {
+  key: string | undefined
+  credential: string | undefined | null
+  fields: RequestAuthFields
+  nowMs?: number
+  windowMs?: number
+}): OrchestratorAuthResult => verifySignedMessage({
+  key,
+  credential,
+  message: buildRequestAuthMessage(fields),
+  timestamp: fields.timestamp,
+  nowMs,
+  windowMs,
+})
 
 /** Mint key material for one collector. 32 random bytes, hex encoded. */
 export const generateOrchestratorAuthKey = (): string =>

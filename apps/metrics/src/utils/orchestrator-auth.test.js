@@ -70,7 +70,7 @@ describe("buildRegisterRequest", () => {
       credential: request.headers[ORCHESTRATOR_AUTH_HEADER],
       domain: ORCHESTRATOR_AUTH_DOMAIN.REGISTER,
       fields: {
-        nodeId: body.nodeId,
+        subject: body.nodeId,
         metricsServerUri: body.metricsServerUri,
         timestamp: body.timestamp,
       },
@@ -106,7 +106,7 @@ describe("buildPingRequest", () => {
       key: KEY,
       credential: request.headers[ORCHESTRATOR_AUTH_HEADER],
       domain: ORCHESTRATOR_AUTH_DOMAIN.PING,
-      fields: { nodeId: NODE_ID, timestamp },
+      fields: { subject: NODE_ID, timestamp },
       nowMs: timestamp,
     })).toEqual({ ok: true })
   })
@@ -120,7 +120,7 @@ describe("buildPingRequest", () => {
       key: KEY,
       credential: request.headers[ORCHESTRATOR_AUTH_HEADER],
       domain: ORCHESTRATOR_AUTH_DOMAIN.REGISTER,
-      fields: { nodeId: NODE_ID, metricsServerUri: URI, timestamp },
+      fields: { subject: NODE_ID, metricsServerUri: URI, timestamp },
       nowMs: timestamp,
     })).toEqual({ ok: false, reason: "invalid_signature" })
   })

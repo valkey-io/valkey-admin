@@ -1,5 +1,6 @@
 import { Heap } from "heap-js"
-import { Batch } from "@valkey/valkey-glide"
+import { Batch, Decoder } from "@valkey/valkey-glide"
+import { toDisplayKey, toDisplayText } from "../utils/valkey-bytes.js"
 import { VALKEY_CLIENT } from "../../../../common/src/constants.js"
 
 export const scanBigKeys = async (client, { scanLimit = 10000, topN = 50, batchSize = VALKEY_CLIENT.PIPELINE_CHUNK_SIZE } = {}) => {
@@ -11,8 +12,13 @@ export const scanBigKeys = async (client, { scanLimit = 10000, topN = 50, batchS
   let scanned = 0
 
   do {
-    const [nextCursor, keys] = await client.customCommand(["SCAN", cursor, "COUNT", batchSize.toString()])
-    cursor = nextCursor
+    // Bytes, so a key that is not valid UTF-8 does not fail the scan. Each key
+    // goes back to Valkey as the same bytes.
+    const [nextCursor, keys] = await client.customCommand(
+      ["SCAN", cursor, "COUNT", batchSize.toString()],
+      { decoder: Decoder.Bytes },
+    )
+    cursor = nextCursor.toString()
 
     if (keys.length === 0) continue
 
@@ -23,11 +29,11 @@ export const scanBigKeys = async (client, { scanLimit = 10000, topN = 50, batchS
       batch.customCommand(["TYPE", key])
       batch.customCommand(["TTL", key])
     }
-    const results = await client.exec(batch)
+    const results = await client.exec(batch, undefined, { decoder: Decoder.Bytes })
 
     for (let i = 0; i < keys.length; i++) {
       const [sizeBytes, type, ttl] = results.slice(i * 3, i * 3 + 3)
-      const entry = { key: keys[i], sizeBytes: Number(sizeBytes), type, ttl: Number(ttl) }
+      const entry = { key: keys[i], sizeBytes: Number(sizeBytes), type: toDisplayText(type), ttl: Number(ttl) }
 
       if (heap.size() < topN) {
         heap.push(entry)
@@ -59,7 +65,7 @@ export const scanBigKeys = async (client, { scanLimit = 10000, topN = 50, batchS
 
   const keys = topKeys.map((entry, i) => {
     const freq = Number(freqResults?.[i])
-    return { ...entry, freq: Number.isNaN(freq) ? null : freq }
+    return { ...entry, key: toDisplayKey(entry.key), freq: Number.isNaN(freq) ? null : freq }
   })
 
   return { keys, scanned, totalKeys, scannedAt: Date.now() }

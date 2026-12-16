@@ -1,5 +1,5 @@
 import * as R from "ramda"
-import { InfoOptions } from "@valkey/valkey-glide"
+import { Decoder, InfoOptions } from "@valkey/valkey-glide"
 import { COMMANDLOG_LARGE_REQUEST, COMMANDLOG_SLOW, COMMANDLOG_TYPE, COMMANDLOG_LARGE_REPLY } from "../utils/constants.js"
 import {
   normalizeNodeScopedResponse,
@@ -10,6 +10,7 @@ import {
   toFiniteNumber
 } from "../utils/helpers.js"
 import { createLogger } from "../utils/logger.js"
+import { toDisplayText } from "../utils/valkey-bytes.js"
 
 // todo a proper schema; all this parsing logic with `kv` and `kvPairsToRows` feels extremely fragile
 const kvPairsToRows = R.curry((ts, pairs) =>
@@ -93,25 +94,25 @@ export const makeFetcher = (client, { onInfo } = {}) => {
 
     commandlog_slow: async (count = 50) => {
       const entries = normalizeNodeScopedResponse(
-        await client.customCommand(["COMMANDLOG", "GET", String(count), COMMANDLOG_TYPE.SLOW]),
+        await client.customCommand(["COMMANDLOG", "GET", String(count), COMMANDLOG_TYPE.SLOW], { decoder: Decoder.Bytes }),
       )
-      const values = parseCommandLogs(entries, COMMANDLOG_TYPE.SLOW)
+      const values = parseCommandLogs(entries, COMMANDLOG_TYPE.SLOW, toDisplayText)
       return [{ ts: Date.now(), metric: COMMANDLOG_SLOW, values }]
     },
 
     commandlog_large_reply: async (count = 50) => {
       const entries = normalizeNodeScopedResponse(
-        await client.customCommand(["COMMANDLOG", "GET", String(count), COMMANDLOG_TYPE.LARGE_REPLY]),
+        await client.customCommand(["COMMANDLOG", "GET", String(count), COMMANDLOG_TYPE.LARGE_REPLY], { decoder: Decoder.Bytes }),
       )
-      const values = parseCommandLogs(entries, COMMANDLOG_TYPE.LARGE_REPLY)
+      const values = parseCommandLogs(entries, COMMANDLOG_TYPE.LARGE_REPLY, toDisplayText)
       return [{ ts: Date.now(), metric: COMMANDLOG_LARGE_REPLY, values }]
     },
 
     commandlog_large_request: async (count = 50) => {
       const entries = normalizeNodeScopedResponse(
-        await client.customCommand(["COMMANDLOG", "GET", String(count), COMMANDLOG_TYPE.LARGE_REQUEST]),
+        await client.customCommand(["COMMANDLOG", "GET", String(count), COMMANDLOG_TYPE.LARGE_REQUEST], { decoder: Decoder.Bytes }),
       )
-      const values = parseCommandLogs(entries, COMMANDLOG_TYPE.LARGE_REQUEST)
+      const values = parseCommandLogs(entries, COMMANDLOG_TYPE.LARGE_REQUEST, toDisplayText)
       return [{ ts: Date.now(), metric: COMMANDLOG_LARGE_REQUEST, values }]
     },
   }

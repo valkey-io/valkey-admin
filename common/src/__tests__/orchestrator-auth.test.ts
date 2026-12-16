@@ -6,12 +6,16 @@ import {
   ORCHESTRATOR_AUTH_VERSION,
   ORCHESTRATOR_RATE_LIMIT_DEFAULT_MAX,
   buildOrchestratorAuthMessage,
+  buildRequestAuthMessage,
   createOrchestratorAuthCredential,
+  createRequestCredential,
   generateOrchestratorAuthKey,
+  hashRequestBody,
   resolveOrchestratorAuthWindowMs,
   resolveOrchestratorRateLimitMax,
   signOrchestratorAuthMessage,
-  verifyOrchestratorAuthCredential
+  verifyOrchestratorAuthCredential,
+  verifyRequestCredential
 } from "../orchestrator-auth"
 
 const KEY = "0".repeat(64)
@@ -20,12 +24,12 @@ const NODE_ID = "127-0-0-1-6379"
 const URI = "http://127.0.0.1:54321"
 const NOW = 1_772_404_800_000
 
-const registerFields = { nodeId: NODE_ID, metricsServerUri: URI, timestamp: NOW }
-const pingFields = { nodeId: NODE_ID, timestamp: NOW }
+const registerFields = { subject: NODE_ID, metricsServerUri: URI, timestamp: NOW }
+const pingFields = { subject: NODE_ID, timestamp: NOW }
 
 const credentialFor = (
   domain: typeof ORCHESTRATOR_AUTH_DOMAIN.REGISTER | typeof ORCHESTRATOR_AUTH_DOMAIN.PING,
-  fields: { nodeId: string; timestamp: number; metricsServerUri?: string },
+  fields: { subject: string; timestamp: number; metricsServerUri?: string },
   key = KEY,
 ) => {
   const credential = createOrchestratorAuthCredential(key, domain, fields)
@@ -68,18 +72,18 @@ describe("buildOrchestratorAuthMessage", () => {
     )
   })
 
-  it("rejects an empty nodeId", () => {
+  it("rejects an empty subject", () => {
     assert.strictEqual(
-      buildOrchestratorAuthMessage(ORCHESTRATOR_AUTH_DOMAIN.REGISTER, { ...registerFields, nodeId: "" }),
+      buildOrchestratorAuthMessage(ORCHESTRATOR_AUTH_DOMAIN.REGISTER, { ...registerFields, subject: "" }),
       null,
     )
   })
 
-  it("rejects a nodeId containing the field separator", () => {
+  it("rejects a subject containing the field separator", () => {
     assert.strictEqual(
       buildOrchestratorAuthMessage(ORCHESTRATOR_AUTH_DOMAIN.REGISTER, {
         ...registerFields,
-        nodeId: "a\nb",
+        subject: "a\nb",
       }),
       null,
     )
@@ -163,13 +167,13 @@ describe("verifyOrchestratorAuthCredential", () => {
     assert.deepStrictEqual(result, { ok: false, reason: "invalid_signature" })
   })
 
-  it("rejects a credential replayed for a different nodeId", () => {
+  it("rejects a credential replayed for a different subject", () => {
     const credential = credentialFor(ORCHESTRATOR_AUTH_DOMAIN.REGISTER, registerFields)
     const result = verifyOrchestratorAuthCredential({
       key: KEY,
       credential,
       domain: ORCHESTRATOR_AUTH_DOMAIN.REGISTER,
-      fields: { ...registerFields, nodeId: "10-0-0-9-6379" },
+      fields: { ...registerFields, subject: "10-0-0-9-6379" },
       nowMs: NOW,
     })
     assert.deepStrictEqual(result, { ok: false, reason: "invalid_signature" })
@@ -404,7 +408,7 @@ describe("createOrchestratorAuthCredential", () => {
     assert.strictEqual(
       createOrchestratorAuthCredential(KEY, ORCHESTRATOR_AUTH_DOMAIN.REGISTER, {
         ...registerFields,
-        nodeId: "",
+        subject: "",
       }),
       null,
     )
@@ -471,5 +475,106 @@ describe("resolveOrchestratorRateLimitMax", () => {
         `expected ${JSON.stringify(raw)} to fall back`,
       )
     }
+  })
+})
+
+describe("request domain", () => {
+  const BODY = JSON.stringify({ nonce: "x", page: "dashboard" })
+  const requestFields = {
+    method: "POST",
+    path: "/access",
+    query: "since=1&until=2",
+    bodySha256: hashRequestBody(BODY),
+    timestamp: NOW,
+  }
+  const signRequest = (fields = requestFields, key = KEY) => {
+    const credential = createRequestCredential(key, fields)
+    assert.ok(credential, "expected fields to be signable")
+    return credential
+  }
+  const verify = (fields: typeof requestFields, credential: string, nowMs = NOW) =>
+    verifyRequestCredential({ key: KEY, credential, fields, nowMs })
+
+  it("builds the request message in the pinned wire format", () => {
+    assert.strictEqual(
+      buildRequestAuthMessage(requestFields),
+      `v1\nrequest\nPOST\n/access\nsince=1&until=2\n${hashRequestBody(BODY)}\n${NOW}`,
+    )
+  })
+
+  it("hashes an absent body as the empty string", () => {
+    assert.strictEqual(hashRequestBody(undefined), hashRequestBody(""))
+    assert.strictEqual(
+      hashRequestBody(""),
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    )
+  })
+
+  it("accepts a credential over unmodified fields", () => {
+    assert.deepStrictEqual(verify(requestFields, signRequest()), { ok: true })
+  })
+
+  it("accepts an empty query", () => {
+    const fields = { ...requestFields, query: "" }
+    assert.deepStrictEqual(verify(fields, signRequest(fields)), { ok: true })
+  })
+
+  for (const [name, change] of [
+    ["method", { method: "GET" }],
+    ["path", { path: "/bind" }],
+    ["query", { query: "since=1&until=3" }],
+    ["body", { bodySha256: hashRequestBody(JSON.stringify({ nonce: "y", page: "dashboard" })) }],
+    ["timestamp", { timestamp: NOW + 1 }],
+  ] as const) {
+    it(`rejects a credential when the ${name} changes`, () => {
+      const credential = signRequest()
+      assert.deepStrictEqual(
+        verify({ ...requestFields, ...change }, credential),
+        { ok: false, reason: "invalid_signature" },
+      )
+    })
+  }
+
+  it("rejects a credential signed with another key", () => {
+    assert.deepStrictEqual(
+      verify(requestFields, signRequest(requestFields, OTHER_KEY)),
+      { ok: false, reason: "invalid_signature" },
+    )
+  })
+
+  it("rejects a stale timestamp", () => {
+    const result = verify(requestFields, signRequest(), NOW + ORCHESTRATOR_AUTH_DEFAULT_WINDOW_MS + 1)
+    assert.strictEqual(result.ok, false)
+    assert.strictEqual(!result.ok && result.reason, "stale_timestamp")
+  })
+
+  it("rejects a register or ping credential presented as a request", () => {
+    const register = credentialFor(ORCHESTRATOR_AUTH_DOMAIN.REGISTER, registerFields)
+    const ping = credentialFor(ORCHESTRATOR_AUTH_DOMAIN.PING, pingFields)
+    assert.deepStrictEqual(verify(requestFields, register), { ok: false, reason: "invalid_signature" })
+    assert.deepStrictEqual(verify(requestFields, ping), { ok: false, reason: "invalid_signature" })
+  })
+
+  it("rejects fields that cannot be represented unambiguously", () => {
+    for (const change of [
+      { method: "post" },
+      { method: "" },
+      { path: "access" },
+      { path: "/a\nb" },
+      { query: "a\nb" },
+      { bodySha256: "abc" },
+      { timestamp: -1 },
+    ]) {
+      assert.strictEqual(buildRequestAuthMessage({ ...requestFields, ...change }), null, JSON.stringify(change))
+      assert.strictEqual(createRequestCredential(KEY, { ...requestFields, ...change }), null)
+    }
+  })
+
+  it("returns no credential without a key", () => {
+    assert.strictEqual(createRequestCredential("", requestFields), null)
+    assert.deepStrictEqual(
+      verifyRequestCredential({ key: undefined, credential: signRequest(), fields: requestFields, nowMs: NOW }),
+      { ok: false, reason: "missing_key" },
+    )
   })
 })

@@ -1,6 +1,12 @@
 import { type GlideClient, type GlideClusterClient } from "@valkey/valkey-glide"
-import { FETCH_TIMEOUT_MS } from "valkey-common"
-import { isKubernetes } from "../metrics-orchestrator"
+import {
+  FETCH_TIMEOUT_MS,
+  ORCHESTRATOR_AUTH_HEADER,
+  ORCHESTRATOR_AUTH_TIMESTAMP_HEADER,
+  createRequestCredential,
+  hashRequestBody
+} from "valkey-common"
+import { isKubernetes, resolveCollectorKey } from "../metrics-orchestrator"
 import { ClusterNodeMap, MetricsServerMap } from "../metrics-orchestrator"
 import type { OwnerState } from "../owner"
 import type { SocketBinding } from "../socket-binding"
@@ -108,3 +114,70 @@ export async function fetchWithTimeout(
     clearTimeout(timeout)
   }
 }
+
+/** Where a collector listens, and the key that signs requests to it. */
+export type CollectorTarget = {
+  uri: string | undefined
+  key: string | undefined
+}
+
+/**
+ * Send one signed request to a collector.
+ *
+ * Every server call to a collector goes through this function. The credential
+ * covers the method, the path, the query, the body and a timestamp, so a
+ * captured request cannot be sent again with other values. It throws when
+ * there is no key, so no request goes out unsigned.
+ *
+ * Callers log only `path`, never the URI or the query.
+ */
+export async function collectorFetch(
+  { uri, key }: CollectorTarget,
+  method: "GET" | "POST",
+  path: string,
+  query: Record<string, string | number> = {},
+  body?: unknown,
+  options: { timeoutMs?: number | null; signal?: AbortSignal } = {},
+): Promise<Response> {
+  if (!uri) throw new Error("Metrics server URI not found")
+  const url = new URL(path, uri)
+  for (const [name, value] of Object.entries(query)) url.searchParams.set(name, String(value))
+  const rawBody = body === undefined ? undefined : JSON.stringify(body)
+  const timestamp = Date.now()
+  const credential = key
+    ? createRequestCredential(key, {
+      method,
+      path: url.pathname,
+      query: url.search.slice(1),
+      bodySha256: hashRequestBody(rawBody),
+      timestamp,
+    })
+    : null
+  if (!credential) throw new Error("Collector key not found")
+  const init: RequestInit = {
+    method,
+    headers: {
+      [ORCHESTRATOR_AUTH_HEADER]: credential,
+      [ORCHESTRATOR_AUTH_TIMESTAMP_HEADER]: String(timestamp),
+      ...(rawBody === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+    body: rawBody,
+  }
+  // `null` keeps a long request (a big keys scan) open with no timeout.
+  if (options.timeoutMs === null) return await fetch(url.toString(), { ...init, signal: options.signal })
+  return await fetchWithTimeout(url.toString(), init, options.timeoutMs ?? FETCH_TIMEOUT_MS, options.signal)
+}
+
+/**
+ * The collector of `nodeId` for one owner: its URI and its key.
+ * Both come from the owner state, so one owner never signs with another
+ * owner's key.
+ */
+export const collectorTargetFor = (
+  nodeId: string,
+  metricsServerMap: MetricsServerMap,
+  ownerState: OwnerState | undefined,
+): CollectorTarget => ({
+  uri: metricsServerMap.get(nodeId)?.metricsURI || undefined,
+  key: ownerState ? resolveCollectorKey(nodeId, ownerState) : undefined,
+})

@@ -1,6 +1,14 @@
 import { type WebSocket } from "ws"
-import { VALKEY, type MonitorAction, type NodeReplyId, toNodeId, buildUrl } from "valkey-common"
-import { withDeps, type Deps, fetchWithTimeout, collectorFeaturesDisabled, KUBERNETES_METRICS_UNAVAILABLE } from "./utils"
+import { VALKEY, type MonitorAction, type NodeReplyId, toNodeId } from "valkey-common"
+import {
+  withDeps,
+  type Deps,
+  collectorFeaturesDisabled,
+  collectorFetch,
+  collectorTargetFor,
+  type CollectorTarget,
+  KUBERNETES_METRICS_UNAVAILABLE
+} from "./utils"
 import { getOtherWatchers, scopedId } from "../node-watchers"
 
 type MonitorResponse = {
@@ -44,7 +52,7 @@ const sendMonitorError = (
 }
 
 export const monitorRequested = withDeps<Deps, void>(
-  async ({ ws, metricsServerMap, action, clusterNodesRegistry, ownerKey }) => {
+  async ({ ws, metricsServerMap, action, clusterNodesRegistry, ownerKey, ownerState }) => {
     // Resolved against a bound connection, so the owner is known.
     if (ownerKey === undefined) return
     const { connectionId, clusterId, monitorAction } = action.payload
@@ -66,7 +74,7 @@ export const monitorRequested = withDeps<Deps, void>(
       const registered = targetNodeIds.filter((id) => metricsServerMap.has(id))
       await Promise.all(registered.map((nodeId) =>
         runMonitorForNode(
-          ws, metricsServerMap.get(nodeId)?.metricsURI, monitorAction, { clusterId, nodeId }, scopedId(ownerKey, nodeId),
+          ws, collectorTargetFor(nodeId, metricsServerMap, ownerState), monitorAction, { clusterId, nodeId }, scopedId(ownerKey, nodeId),
         ),
       ))
     } else {
@@ -74,7 +82,7 @@ export const monitorRequested = withDeps<Deps, void>(
       // reply carries { nodeId }.
       const nodeId = toNodeId(connectionId)
       await runMonitorForNode(
-        ws, metricsServerMap.get(nodeId)?.metricsURI, monitorAction, { nodeId }, scopedId(ownerKey, connectionId),
+        ws, collectorTargetFor(nodeId, metricsServerMap, ownerState), monitorAction, { nodeId }, scopedId(ownerKey, connectionId),
       )
     }
   })
@@ -87,21 +95,19 @@ export const monitorRequested = withDeps<Deps, void>(
  */
 async function runMonitorForNode(
   ws: WebSocket,
-  metricsServerURI: string | undefined,
+  target: CollectorTarget,
   monitorAction: unknown,
   replyId: NodeReplyId,
   watcherId: string,
 ) {
-  if (!metricsServerURI) {
+  if (!target.uri) {
     sendMonitorError(ws, replyId, new Error("Metrics server URI not found"))
     return
   }
 
   try {
-    const url = buildUrl(metricsServerURI, "/monitor", { action: monitorAction as MonitorAction })
-
-    console.debug(`[Monitor] ${monitorAction} request to:`, url)
-    const response = await fetchWithTimeout(url)
+    console.debug(`[Monitor] ${monitorAction} request to /monitor for node:`, replyId.nodeId)
+    const response = await collectorFetch(target, "GET", "/monitor", { action: monitorAction as MonitorAction })
     const parsedResponse: MonitorResponse = await response.json() as MonitorResponse
 
     if (!response.ok) {

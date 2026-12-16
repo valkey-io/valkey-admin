@@ -6,11 +6,18 @@ import {
   type CommandLogType,
   type CommandLogsResponse,
   type NodeError,
-  toNodeId,
-  buildUrl
+  toNodeId
 } from "valkey-common"
 import * as R from "ramda"
-import { withDeps, Deps, collectorFeaturesDisabled, KUBERNETES_METRICS_UNAVAILABLE } from "./utils"
+import {
+  withDeps,
+  Deps,
+  collectorFeaturesDisabled,
+  collectorFetch,
+  collectorTargetFor,
+  type CollectorTarget,
+  KUBERNETES_METRICS_UNAVAILABLE
+} from "./utils"
 
 const sendCommandLogsFulfilled = (
   ws: WebSocket,
@@ -51,9 +58,10 @@ const sendCommandLogsError = (
   )
 }
 
-const fetchCommandLogs = async (metricsServerURI: string, commandLogType: CommandLogType, count: number): Promise<CommandLogsResponse> => {
-  const url = buildUrl(metricsServerURI, "/commandlog", { type: commandLogType, count })
-  const initialResponse = await fetch(url)
+const fetchCommandLogs = async (target: CollectorTarget, commandLogType: CommandLogType, count: number): Promise<CommandLogsResponse> => {
+  const fetchOnce = () =>
+    collectorFetch(target, "GET", "/commandlog", { type: commandLogType, count }, undefined, { timeoutMs: null })
+  const initialResponse = await fetchOnce()
   if (!initialResponse.ok) {
     const body = await initialResponse.json().catch(() => ({})) as { error?: string }
     throw new Error(body.error ?? `HTTP ${initialResponse.status}`)
@@ -62,14 +70,14 @@ const fetchCommandLogs = async (metricsServerURI: string, commandLogType: Comman
   if (parsed.checkAt) {
     const delay = parsed.checkAt - Date.now()
     await new Promise((resolve) => setTimeout(resolve, delay))
-    const dataResponse = await fetch(url)
+    const dataResponse = await fetchOnce()
     return await dataResponse.json() as CommandLogsResponse
   }
   return parsed
 }
 
 export const commandLogsRequested = withDeps<Deps, void>(
-  async ({ ws, metricsServerMap, action, clusterNodesRegistry }) => {
+  async ({ ws, metricsServerMap, action, clusterNodesRegistry, ownerState }) => {
     const { connectionId, clusterId } = action.payload
     if (collectorFeaturesDisabled()) {
       sendCommandLogsError(ws, toNodeId(connectionId), KUBERNETES_METRICS_UNAVAILABLE, clusterId)
@@ -82,14 +90,14 @@ export const commandLogsRequested = withDeps<Deps, void>(
     const nodeIds = nodes ? Object.keys(nodes) : [toNodeId(connectionId)]
 
     const promises = nodeIds.map(async (nodeId: string) => {
-      const metricsServerURI = metricsServerMap.get(nodeId)?.metricsURI
-      if (!metricsServerURI) {
+      const target = collectorTargetFor(nodeId, metricsServerMap, ownerState)
+      if (!target.uri) {
         if (!nodes) sendCommandLogsError(ws, nodeId, new Error("Metrics server URI not found"))
         return { nodeId, error: "Metrics server not started" } as NodeError
       }
       try {
-        console.debug(`[Command Logs ${commandLogType}] Fetching from:`, metricsServerURI)
-        return await fetchCommandLogs(metricsServerURI, commandLogType, count)
+        console.debug(`[Command Logs ${commandLogType}] Fetching /commandlog for node:`, nodeId)
+        return await fetchCommandLogs(target, commandLogType, count)
       } catch (error) {
         if (!nodes) sendCommandLogsError(ws, nodeId, error)
         return { nodeId, error: error instanceof Error ? error.message : String(error) } as NodeError

@@ -129,8 +129,9 @@ describe("monitor-stream", () => {
 
       expect(results.length).toBeGreaterThan(0)
       expect(results[0]).toHaveLength(2)
-      expect(results[0][0].command).toBe("GET key1")
-      expect(results[0][1].command).toBe("SET key2 value")
+      expect(results[0][0].args).toEqual(["GET", "key1"])
+      expect(results[0][1].args).toEqual(["SET", "key2", "value"])
+      expect(results[0][0]).not.toHaveProperty("command")
 
       subscription.unsubscribe()
     })

@@ -42,9 +42,9 @@ const makeReq = (body: unknown, credential?: string) => ({
   headers: credential === undefined ? {} : { [ORCHESTRATOR_AUTH_HEADER]: credential },
 }) as unknown as Request
 
-const signRegister = (fields: { nodeId?: string; metricsServerUri?: string; timestamp?: number } = {}, key = SHARED_KEY) =>
+const signRegister = (fields: { subject?: string; metricsServerUri?: string; timestamp?: number } = {}, key = SHARED_KEY) =>
   createOrchestratorAuthCredential(key, ORCHESTRATOR_AUTH_DOMAIN.REGISTER, {
-    nodeId: NODE_ID,
+    subject: NODE_ID,
     metricsServerUri: URI,
     timestamp: Date.now(),
     ...fields,

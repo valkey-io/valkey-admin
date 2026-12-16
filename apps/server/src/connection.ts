@@ -1,7 +1,7 @@
 import { GlideClient, GlideClusterClient, InfoOptions, ServerCredentials, ServiceType } from "@valkey/valkey-glide"
 import WebSocket from "ws"
 import { VALKEY } from "valkey-common"
-import { isValidDatabaseIndex, isValkeyNodeId, normalizeEndpoint, sanitizeUrl, toNodeId, buildUrl, type Endpoint } from "valkey-common"
+import { isValidDatabaseIndex, isValkeyNodeId, normalizeEndpoint, sanitizeUrl, toNodeId, type Endpoint } from "valkey-common"
 import {
   assertIamTransport, mintGcpAccessToken, registerGcpTokenRefresh, signElastiCacheIamToken, unregisterGcpTokenRefresh
 } from "valkey-common"
@@ -14,6 +14,7 @@ import {
   supportsClusterDb } from "./utils"
 import { checkJsonModuleAvailability } from "./check-json-module"
 import { type ConnectionDetails } from "./actions/connection"
+import { collectorFetch } from "./actions/utils"
 import { 
   isWebMode, 
   startMetricsServer, 
@@ -21,6 +22,7 @@ import {
   pruneOwnerCollectors,
   isKubernetes, 
   forgetCollectorKey,
+  resolveCollectorKey,
   ClusterNodeMap,
   type NodeInfo } from "./metrics-orchestrator"
 import { scopedId, subscribe } from "./node-watchers"
@@ -812,11 +814,8 @@ export async function closeMetricsServer(
 
   const metricsServerUri = metricsServerMap.get(nodeId)?.metricsURI
   if (metricsServerUri) {
-    const res = await fetch(buildUrl(metricsServerUri, "/connection/close"), 
-      { method: "POST",
-        headers: { "Content-Type": "application/json" }, 
-        body: JSON.stringify({ connectionId: nodeId }), 
-      })
+    const key = resolveCollectorKey(nodeId, ctx as OwnerState)
+    const res = await collectorFetch({ uri: metricsServerUri, key }, "POST", "/connection/close", {}, { connectionId: nodeId })
     if (res.ok) {
       metricsServerMap.delete(nodeId)
       forgetCollectorKey(nodeId, ctx as OwnerState)

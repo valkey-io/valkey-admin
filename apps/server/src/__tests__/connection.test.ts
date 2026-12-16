@@ -1372,7 +1372,9 @@ describe("closeMetricsServer", () => {
     metricsServerMap.set(expectedNodeId, { metricsURI: "http://localhost:9999", pid: 123, lastSeen: Date.now() })
     const clients: Map<string, any> = new Map()
 
-    await closeMetricsServer(connectionId, { metricsServerMap, clients, collectorKeys: new Map() })
+    await closeMetricsServer(connectionId, {
+      metricsServerMap, clients, collectorKeys: new Map([[expectedNodeId, "f".repeat(64)]]),
+    })
 
     const parsed = JSON.parse(capturedBody!)
     assert.strictEqual(parsed.connectionId, expectedNodeId,

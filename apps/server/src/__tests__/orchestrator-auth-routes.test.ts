@@ -50,20 +50,20 @@ const seedCollector = () => {
 }
 
 const signRegister = (
-  fields: { nodeId?: string; metricsServerUri?: string; timestamp?: number } = {},
+  fields: { subject?: string; metricsServerUri?: string; timestamp?: number } = {},
   key = KEY,
 ) => createOrchestratorAuthCredential(key, ORCHESTRATOR_AUTH_DOMAIN.REGISTER, {
-  nodeId: NODE_ID,
+  subject: NODE_ID,
   metricsServerUri: URI,
   timestamp: Date.now(),
   ...fields,
 }) as string
 
 const signPing = (
-  fields: { nodeId?: string; timestamp?: number } = {},
+  fields: { subject?: string; timestamp?: number } = {},
   key = KEY,
 ) => createOrchestratorAuthCredential(key, ORCHESTRATOR_AUTH_DOMAIN.PING, {
-  nodeId: NODE_ID,
+  subject: NODE_ID,
   timestamp: Date.now(),
   ...fields,
 }) as string
@@ -214,7 +214,7 @@ describe("POST /orchestrator/register", () => {
   it("answers 401, not 404, for an unknown nodeId", () => {
     const timestamp = Date.now()
     const credential = createOrchestratorAuthCredential(KEY, ORCHESTRATOR_AUTH_DOMAIN.REGISTER, {
-      nodeId: "10-0-0-9-6379",
+      subject: "10-0-0-9-6379",
       metricsServerUri: URI,
       timestamp,
     }) as string
@@ -489,7 +489,7 @@ describe("POST /orchestrator/register", () => {
     metricsServerMap.set(nodeId, { metricsURI: "", pid: 1, lastSeen: 0 })
 
     const credential = createOrchestratorAuthCredential(KEY, ORCHESTRATOR_AUTH_DOMAIN.REGISTER, {
-      nodeId, metricsServerUri: URI, timestamp,
+      subject: nodeId, metricsServerUri: URI, timestamp,
     }) as string
     const { res, captured } = makeRes()
 
@@ -565,7 +565,7 @@ describe("POST /orchestrator/ping", () => {
   it("answers 401, not 404, for an unknown nodeId", () => {
     const timestamp = Date.now()
     const credential = createOrchestratorAuthCredential(KEY, ORCHESTRATOR_AUTH_DOMAIN.PING, {
-      nodeId: "10-0-0-9-6379",
+      subject: "10-0-0-9-6379",
       timestamp,
     }) as string
     const { res, captured } = makeRes()

@@ -120,6 +120,10 @@ spec:
               value: valkey-admin-app
             - name: SERVER_PORT
               value: "8080"
+            # The collector binds to loopback by default. The sidecar must
+            # listen on the pod IP, so the server and the kubelet probe reach it.
+            - name: METRICS_BIND_HOST
+              value: "0.0.0.0"
             - name: METRICS_ADVERTISE_HOST
               valueFrom:
                 fieldRef:

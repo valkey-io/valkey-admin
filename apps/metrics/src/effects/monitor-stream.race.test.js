@@ -91,7 +91,7 @@ describe("connectMonitor against a real iovalkey connection", () => {
     // dropped with today's iovalkey; the count isn't asserted so the test keeps
     // passing if iovalkey fixes the race and delivers them.
     const rows = await collectLogs(handle, { monitoringDuration: 2000, maxCommandsPerRun: LATER_LINES })
-    expect(rows.map((r) => r.command)).toEqual(expect.arrayContaining(["GET later:1", "GET later:2", "GET later:3"]))
+    expect(rows.map((r) => r.args.join(" "))).toEqual(expect.arrayContaining(["GET later:1", "GET later:2", "GET later:3"]))
   })
 
   it("rejects when the server does not support MONITOR", async () => {

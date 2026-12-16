@@ -147,6 +147,16 @@ For the full-featured desktop application:
 
 Stop and remove them all with `./tools/build_run_all.sh down`. See [`tools/README.md`](./tools/README.md) for details.
 
+### Tests
+
+| Suite | Command | Needs | In CI |
+|---|---|---|---|
+| Unit tests | `npm test --workspace=<workspace>` | Nothing | `test.yml` |
+| Integration tests | `npm run test:integration` | The compose stack: `docker compose -f docker/docker-compose.test.yml up -d --build --wait` | `integration.yml` |
+| Collector e2e tests | `npm run test:e2e --workspace=apps/metrics` | The local test bed: `tools/collector-e2e/start.sh`. Stop it with `tools/collector-e2e/stop.sh`. | `collector-e2e.yml` |
+
+The collector e2e tests skip when the test bed does not run. Set `COLLECTOR_E2E_REQUIRED=1` to make them fail in place of a skip. The test bed starts `valkey-server` processes with no container, so it needs `valkey-server` and `valkey-cli` 9.0 or later on `PATH`. See [`tools/collector-e2e/README.md`](./tools/collector-e2e/README.md).
+
 ### Windows/WSL Users
 
 Fix line endings before running scripts:

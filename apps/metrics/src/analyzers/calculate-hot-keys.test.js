@@ -52,4 +52,59 @@ describe("calculateHotKeysFromMonitor", () => {
 
     expect(result).toEqual([])
   })
+
+  it("counts a key with a space as one key, from the argument array", () => {
+    const rows = [
+      { ts: 1, args: ["GET", "hot key"] },
+      { ts: 2, args: ["SET", "hot key", "v"] },
+      { ts: 3, args: ["GET", "hot"] },
+    ]
+    expect(calculateHotKeysFromMonitor({ cutoff: 1, limit: 50 })(rows)).toEqual([["hot key", 2]])
+  })
+
+  it("decodes escaped arguments, and counts a non-UTF-8 key under its own bytes", () => {
+    const rows = [
+      { ts: 1, args: ["GET", "a\\nb"] },
+      { ts: 2, args: ["GET", "a\\nb"] },
+      { ts: 3, args: ["GET", "\\xff\\xfe"] },
+      { ts: 4, args: ["GET", "\\xff\\xfe"] },
+      { ts: 5, args: ["GET", "\\xff\\xfd"] },
+    ]
+    const result = calculateHotKeysFromMonitor({ cutoff: 1, limit: 50 })(rows)
+    expect(result).toHaveLength(2)
+    const byName = new Map(result.map(([key, count]) => [Buffer.isBuffer(key) ? key.toString("hex") : key, count]))
+    expect(byName.get("a\nb")).toBe(2)
+    expect(byName.get("fffe")).toBe(2)
+  })
+
+  it("counts every key of MGET and every first key of MSET from the argument array", () => {
+    const rows = [
+      { ts: 1, args: ["MGET", "a b", "c"] },
+      { ts: 2, args: ["MSET", "a b", "v 1", "c", "v2"] },
+    ]
+    expect(calculateHotKeysFromMonitor({ cutoff: 1, limit: 50 })(rows)).toEqual(
+      expect.arrayContaining([["a b", 2], ["c", 2]]),
+    )
+  })
+
+  it("still reads rows from an older version that have a command string", () => {
+    const rows = [
+      { ts: 1, command: "GET foo" },
+      { ts: 2, args: ["GET", "foo"] },
+    ]
+    expect(calculateHotKeysFromMonitor({ cutoff: 1, limit: 50 })(rows)).toEqual([["foo", 2]])
+  })
+
+  it("counts a key named constructor as 1", () => {
+    const rows = [{ ts: 1, args: ["GET", "constructor"] }]
+    expect(calculateHotKeysFromMonitor({ cutoff: 0, limit: 50 })(rows)).toEqual([["constructor", 1]])
+  })
+
+  it("does not use a key named __proto__ as an object key", () => {
+    const rows = [
+      { ts: 1, args: ["GET", "__proto__"] },
+      { ts: 2, args: ["GET", "__proto__"] },
+    ]
+    expect(calculateHotKeysFromMonitor({ cutoff: 1, limit: 50 })(rows)).toEqual([["__proto__", 2]])
+  })
 })

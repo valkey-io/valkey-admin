@@ -95,7 +95,7 @@ How long (in milliseconds) the server waits between cluster topology refresh cyc
 
 ### `ORCHESTRATOR_AUTH_WINDOW_MS`
 
-How far (in milliseconds) a collector's signed timestamp may sit from server time before its credential is refused. Widen this only if collectors and the server run on hosts whose clocks cannot be kept closely in sync.
+How far (in milliseconds) a signed timestamp may sit from the receiver's time before its credential is refused. The server applies it to `register` and `ping`, and each collector applies it to the requests from the server. Widen this only if collectors and the server run on hosts whose clocks cannot be kept closely in sync.
 
 A registration or ping rejected for skew is logged with the measured offset, so a clock problem is distinguishable from a bad credential:
 
@@ -104,7 +104,7 @@ Rejected metrics registration for 127-0-0-1-6379: stale_timestamp (clock skew 94
 ```
 
 - **Default:** `60000`
-- **Read in:** `apps/server/src/metrics-orchestrator.ts`
+- **Read in:** `apps/server/src/metrics-orchestrator.ts`, `apps/metrics/src/index.js`
 
 ### `ORCHESTRATOR_KEY`
 
@@ -162,6 +162,26 @@ Every field in the request body is signed. The server ignores anything else it r
 Beyond authentication, the server validates the advertised URI itself. It must be an `http`/`https` origin with no path, query, or fragment. In every non-Kubernetes mode (Electron, Web, Docker) the collector is a loopback child of the server, so its advertised host must be loopback (`127.0.0.1`, `localhost`, or `::1`); a URI naming any other host is rejected with `400`. This is defense in depth — authentication already restricts *who* may register, and this restricts *where* a registration can point the server's own requests, so a collector whose key leaked still cannot turn the server into an SSRF relay. Kubernetes sidecars legitimately advertise a routable pod address and are not subject to the loopback restriction.
 
 A collector that starts without `ORCHESTRATOR_KEY` logs a single error and shuts down rather than issuing requests that can only be refused.
+
+### Requests from the server to a collector
+
+The server signs every request that it sends to a collector with the same key, under a third domain, `request`. The tag covers the method, the path, the query string, a SHA-256 hash of the body and a timestamp. The credential goes in the `X-Orchestrator-Auth` header, and the timestamp in the `X-Orchestrator-Timestamp` header:
+
+```text
+GET /memory?since=1772404740000&maxPoints=60
+Host: 127.0.0.1:54321
+X-Orchestrator-Auth: v1;<tag>
+X-Orchestrator-Timestamp: 1772404800000
+```
+
+The signed message is `v1`, `request`, the method, the path, the query string without `?`, the hex SHA-256 of the body (of the empty string when there is no body) and the timestamp, joined with newlines.
+
+The collector answers:
+
+- `421` when the `Host` header is not `127.0.0.1`, `localhost` or `[::1]` with the collector's own port. This blocks a web page that uses DNS rebinding to reach the collector through a browser.
+- `401` when the credential is missing, is not valid, is for another method, path, query or body, or has a timestamp outside [`ORCHESTRATOR_AUTH_WINDOW_MS`](#orchestrator_auth_window_ms).
+
+`GET /health` needs no credential and has no `Host` check, because the readiness probe of the Kubernetes sidecar calls it with no credential. It returns only `{"ok":true}`.
 
 Requests to `/orchestrator/*` are rate limited separately from the UI, defaulting to 2000 per minute per source address — see [`ORCHESTRATOR_RATE_LIMIT_MAX`](#orchestrator_rate_limit_max).
 

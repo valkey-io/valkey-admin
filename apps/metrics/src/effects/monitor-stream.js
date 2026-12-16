@@ -99,8 +99,10 @@ export const collectLogs = async ({ monitor }, { monitoringDuration, maxCommands
   const rows = []
   const overflow$ = new Subject()
 
+  // Keep the argument array. Joining it with spaces loses the boundary of an
+  // argument that contains a space.
   const processEvent = (time, args) => {
-    rows.push({ ts: time, command: args.join(" ") })
+    rows.push({ ts: time, args })
     if (rows.length >= maxLogs) overflow$.next()
   }
 

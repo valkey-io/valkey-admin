@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, mock, beforeEach, afterEach } from "node:test"
 import assert from "node:assert"
-import { VALKEY, COMMANDLOG_TYPE } from "valkey-common"
+import { VALKEY, COMMANDLOG_TYPE, ORCHESTRATOR_AUTH_HEADER } from "valkey-common"
 import { hotKeysRequested } from "../actions/hotkeys"
 import { commandLogsRequested } from "../actions/commandLogs"
 import { ClusterNodeMap } from "../metrics-orchestrator"
@@ -13,6 +13,12 @@ function createMockResponse(body: any, ok = true, status = 200) {
     json: async () => body,
   }
 }
+
+// Every collector in these tests signs with one key. The fetch stubs answer
+// 401 to an unsigned request, as a real collector does.
+const TEST_COLLECTOR_KEY = "f".repeat(64)
+const signingOwnerState = { collectorKeys: { get: () => TEST_COLLECTOR_KEY } }
+const isSigned = (init: any) => typeof init?.headers?.[ORCHESTRATOR_AUTH_HEADER] === "string"
 
 describe("hotKeysRequested reply shape", () => {
   let mockWs: any
@@ -36,8 +42,9 @@ describe("hotKeysRequested reply shape", () => {
 
   function mockFetch(body: any, ok = true, status = 200) {
     const fetchCalls: string[] = []
-    globalThis.fetch = (async (url: any) => {
+    globalThis.fetch = (async (url: any, init?: any) => {
       fetchCalls.push(String(url))
+      if (!isSigned(init)) return createMockResponse({ error: "Unauthorized" }, false, 401)
       return createMockResponse(body, ok, status)
     }) as any
     return fetchCalls
@@ -45,6 +52,7 @@ describe("hotKeysRequested reply shape", () => {
 
   const deps = () => ({
     ws: mockWs, metricsServerMap, connectedNodesByCluster, clients: new Map(), connectionId: "", clusterNodesRegistry,
+    ownerState: signingOwnerState,
   } as any)
 
   it("standalone hotKeysFulfilled carries a db-less { nodeId } (db suffix stripped)", async () => {
@@ -137,8 +145,9 @@ describe("commandLogsRequested reply shape", () => {
 
   function mockFetch(body: any, ok = true, status = 200) {
     const fetchCalls: string[] = []
-    globalThis.fetch = (async (url: any) => {
+    globalThis.fetch = (async (url: any, init?: any) => {
       fetchCalls.push(String(url))
+      if (!isSigned(init)) return createMockResponse({ error: "Unauthorized" }, false, 401)
       return createMockResponse(body, ok, status)
     }) as any
     return fetchCalls
@@ -150,6 +159,7 @@ describe("commandLogsRequested reply shape", () => {
 
   const deps = () => ({
     ws: mockWs, metricsServerMap, connectedNodesByCluster, clients: new Map(), connectionId: "", clusterNodesRegistry,
+    ownerState: signingOwnerState,
   } as any)
 
   it("standalone commandLogsFulfilled carries a db-less { nodeId } (db suffix stripped)", async () => {
