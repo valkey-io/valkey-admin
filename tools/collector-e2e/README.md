@@ -1,6 +1,6 @@
 # Collector end-to-end test bed
 
-Local Valkey servers for the collector end-to-end tests (`npm run test:e2e --workspace=apps/metrics`, and later `--workspace=apps/server`). The scripts start `valkey-server` processes directly, with no container. CI keeps the compose stack in `docker/docker-compose.test.yml`.
+Local Valkey servers for the collector end-to-end tests (`npm run test:e2e --workspace=apps/metrics`, and later `--workspace=apps/server`). The scripts start `valkey-server` processes directly, with no container. CI runs the metrics e2e tests in `.github/workflows/collector-e2e.yml`, with the binaries from the `valkey/valkey` image.
 
 ## Requirements
 
