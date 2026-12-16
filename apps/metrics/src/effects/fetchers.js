@@ -10,7 +10,7 @@ import {
   toFiniteNumber
 } from "../utils/helpers.js"
 import { createLogger } from "../utils/logger.js"
-import { toDisplayText } from "./monitor-args.js"
+import { toDisplayText } from "../utils/valkey-bytes.js"
 
 // todo a proper schema; all this parsing logic with `kv` and `kvPairsToRows` feels extremely fragile
 const kvPairsToRows = R.curry((ts, pairs) =>

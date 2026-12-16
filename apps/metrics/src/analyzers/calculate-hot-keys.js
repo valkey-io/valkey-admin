@@ -2,7 +2,8 @@ import * as R from "ramda"
 import { Heap } from "heap-js"
 import { Batch, Decoder } from "@valkey/valkey-glide"
 import { VALKEY_CLIENT } from "../../../../common/src/constants.js"
-import { decodeMonitorArg, toValkeyKey } from "../effects/monitor-args.js"
+import { decodeMonitorArg } from "../effects/monitor-args.js"
+import { toValkeyKey } from "../utils/valkey-bytes.js"
 import { getHotSlots } from "./get-hot-slots.js"
 
 const ACCESS_COMMANDS = [

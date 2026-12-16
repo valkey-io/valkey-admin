@@ -4,7 +4,7 @@ import { ACTION, MONITOR } from "../utils/constants.js"
 import { calculateHotKeysFromMonitor } from "../analyzers/calculate-hot-keys.js"
 import { startMonitor, stopMonitor } from "../init-collectors.js"
 import { enrichHotKeys } from "../analyzers/enrich-hot-keys.js"
-import { toDisplayKey } from "../effects/monitor-args.js"
+import { toDisplayKey } from "../utils/valkey-bytes.js"
 import * as Streamer from "../effects/ndjson-streamer.js"
 
 export const readMonitorMetadata = () => getCollectorMeta(MONITOR)

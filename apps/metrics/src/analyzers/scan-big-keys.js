@@ -1,6 +1,6 @@
 import { Heap } from "heap-js"
 import { Batch, Decoder } from "@valkey/valkey-glide"
-import { toDisplayKey, toDisplayText } from "../effects/monitor-args.js"
+import { toDisplayKey, toDisplayText } from "../utils/valkey-bytes.js"
 import { VALKEY_CLIENT } from "../../../../common/src/constants.js"
 
 export const scanBigKeys = async (client, { scanLimit = 10000, topN = 50, batchSize = VALKEY_CLIENT.PIPELINE_CHUNK_SIZE } = {}) => {

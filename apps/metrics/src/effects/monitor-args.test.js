@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { decodeMonitorArg, toDisplayKey, toValkeyKey } from "./monitor-args.js"
+import { decodeMonitorArg } from "./monitor-args.js"
 
 const bytes = (...values) => Buffer.from(values)
 
@@ -29,23 +29,5 @@ describe("decodeMonitorArg", () => {
     ["a hex escape with no hex digit", "\\xzz", Buffer.from("\\xzz")],
   ])("keeps %s as it is", (_name, escaped, expected) => {
     expect(decodeMonitorArg(escaped).equals(expected)).toBe(true)
-  })
-})
-
-describe("toValkeyKey and toDisplayKey", () => {
-  it("gives a string for valid UTF-8", () => {
-    expect(toValkeyKey(Buffer.from("é key"))).toBe("é key")
-    expect(toDisplayKey(Buffer.from("é key"))).toBe("é key")
-  })
-
-  it("keeps the Buffer for bytes that are not valid UTF-8, and escapes them for display", () => {
-    const key = bytes(0x61, 0xff, 0xfe, 0x0a)
-    expect(Buffer.isBuffer(toValkeyKey(key))).toBe(true)
-    expect(toValkeyKey(key).equals(key)).toBe(true)
-    expect(toDisplayKey(key)).toBe("a\\xff\\xfe\\x0a")
-  })
-
-  it("keeps a string as it is", () => {
-    expect(toDisplayKey("plain")).toBe("plain")
   })
 })

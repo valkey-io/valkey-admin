@@ -2,7 +2,7 @@ import net from "node:net"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { calculateHotKeysFromMonitor } from "../analyzers/calculate-hot-keys.js"
 import { collectLogs, connectMonitor } from "../effects/monitor-stream.js"
-import { toDisplayKey } from "../effects/monitor-args.js"
+import { toDisplayKey } from "../utils/valkey-bytes.js"
 import { readTestBed } from "./test-bed.js"
 
 const bed = readTestBed()

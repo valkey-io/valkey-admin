@@ -4,7 +4,7 @@ import { ORCHESTRATOR_AUTH_KEY_ENV, ORCHESTRATOR_AUTH_WINDOW_ENV, buildUrl, reso
 import { registerGcpTokenRefresh, unregisterGcpTokenRefresh } from "valkey-common"
 import { getConfig } from "./config.js"
 import * as Streamer from "./effects/ndjson-streamer.js"
-import { toDisplayKey } from "./effects/monitor-args.js"
+import { toDisplayKey } from "./utils/valkey-bytes.js"
 import { setupCollectors, stopCollectors } from "./init-collectors.js"
 import { getCommandLogs } from "./handlers/commandlog-handler.js"
 import { getDashboardInfo } from "./handlers/info-handler.js"
