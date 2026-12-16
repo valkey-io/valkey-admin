@@ -1,6 +1,6 @@
 import { useState } from "react"
+import { CodeEditor } from "../../ui/code-editor"
 import { EditActionButtons } from "../../ui/edit-action-buttons"
-import { Textarea } from "../../ui/textarea"
 import { Typography } from "../../ui/typography"
 import { BinaryNotice } from "./binary-value"
 import { useAppDispatch } from "@/hooks/hooks"
@@ -30,11 +30,9 @@ export default function KeyDetailsString(
 
   const handleEdit = () => {
     if (isEditable) {
-      // Cancel edit
       setIsEditable(false)
       setEditedValue("")
     } else {
-      // Start editing
       setEditedValue(selectedKeyInfo.elements)
       setIsEditable(true)
     }
@@ -50,6 +48,7 @@ export default function KeyDetailsString(
     setIsEditable(false)
     setEditedValue("")
   }
+
   return (
     <div className="flex items-center justify-center w-full p-4">
       <table className="table-auto w-full overflow-hidden">
@@ -81,11 +80,10 @@ export default function KeyDetailsString(
           <tr>
             <td className={cn("py-3 px-4 text-foreground")} colSpan={2}>
               {isEditable ? (
-                <Textarea
+                <CodeEditor
                   aria-label="Edit string value"
                   autoFocus
-                  className="min-h-[100px]"
-                  onChange={(e) => setEditedValue(e.target.value)}
+                  onChange={(value) => setEditedValue(value)}
                   value={editedValue}
                 />
               ) : (
@@ -100,4 +98,3 @@ export default function KeyDetailsString(
     </div>
   )
 }
-
