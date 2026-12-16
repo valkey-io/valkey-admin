@@ -5,6 +5,13 @@ on:
     branches: [ main ]
     paths:
       - 'docs-site/**'
+      - 'examples/**'
+      - 'README.md'
+      - 'TROUBLESHOOTING.md'
+      - 'CONTRIBUTING.md'
+      - 'docker/description.md'
+      - 'apps/mcp/README.md'
+      - 'scripts/check-collector-docs.sh'
       - '.github/workflows/docs-site.yml'
 
 permissions:
@@ -21,6 +28,9 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Check the docs for the old collector model
+        working-directory: .
+        run: sh scripts/check-collector-docs.sh
       - name: Set up Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
