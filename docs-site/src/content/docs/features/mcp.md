@@ -104,6 +104,7 @@ The rule starts with `reset`, so it always produces the same read-only user, eve
 The MCP user is a separate Valkey identity, so Valkey Admin runs its own metrics collectors for it, about 150 MB of RAM per primary node, even when the UI already monitors the same deployment. See [Resource Sizing](/deployment/resource-sizing/).
 
 - Reading values, such as `GET`, `HGETALL` or `JSON.GET`, is blocked. Writes, `FLUSHALL`, `CONFIG GET`, `CONFIG SET`, `KEYS`, `MONITOR` and `CLIENT KILL` stay blocked.
+- `COMMANDLOG GET` is allowed for command logs. Valkey keeps up to 128 bytes of each argument of slow or large commands in that log, so parts of values can appear there. `get_command_logs` returns only the command name and argument count.
 - New tools may need more commands, so check this rule after upgrading.
 - Create the user on every node. A cluster does not replicate ACL users.
 - Persist it with `ACL SAVE` when the node uses an ACL file, or `CONFIG REWRITE` when users live in `valkey.conf`. Otherwise it is lost on restart.
