@@ -278,6 +278,14 @@ export const runCollector = async (collector) => {
   }
   process.on("SIGINT", shutdown)
   process.on("SIGTERM", shutdown)
+  // The server starts the collector with an IPC channel. The channel closes
+  // when the server exits, also on a crash, so the collector stops too.
+  if (process.connected) {
+    process.on("disconnect", () => {
+      log.info("the Valkey Admin server is gone, shutting down")
+      shutdown()
+    })
+  }
 
   const port = Number(cfg.server.port || 0)
   const bindHost = process.env.METRICS_BIND_HOST ?? "127.0.0.1"

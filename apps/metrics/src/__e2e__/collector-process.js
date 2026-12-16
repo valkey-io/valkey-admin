@@ -80,7 +80,7 @@ export const fastConfig = (pollMs = 1000) => ({
  * @param {object} [options.config] - a config object; the default is apps/metrics/config.yml
  * @param {object} [options.env] - more environment variables
  */
-export const startMultiNodeCollector = async ({ name, seedPort, password, config, env: extraEnv = {} }) => {
+export const startMultiNodeCollector = async ({ name, seedPort, password, config, env: extraEnv = {}, ipc = false }) => {
   if (!fs.existsSync(collectorEntry)) throw new Error("Build the collector first: npm run build --workspace=apps/metrics")
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `collector-e2e-${name}-`))
   const dataDir = path.join(dir, "collectors", name)
@@ -113,7 +113,8 @@ export const startMultiNodeCollector = async ({ name, seedPort, password, config
       VALKEY_ADMIN_COLLECTOR_PASSWORD: password,
       ...extraEnv,
     },
-    stdio: ["ignore", "pipe", "pipe"],
+    // `ipc` gives the child the channel that the server gives it.
+    stdio: ipc ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
   })
   let output = ""
   child.stdout.on("data", (chunk) => { output += chunk })
@@ -144,6 +145,8 @@ export const startMultiNodeCollector = async ({ name, seedPort, password, config
     get: (route) => request("GET", route),
     post: (route, body) => request("POST", route, body),
     pid: child.pid,
+    child,
+    exited,
     stop: async () => {
       if (child.exitCode === null) {
         child.kill("SIGTERM")

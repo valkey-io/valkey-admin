@@ -33,6 +33,14 @@ const BACKOFF_MAX_MS = 60_000
 /** The topology interval when the settings set no `poll_ms`: the default of `config.yml`. */
 const DEFAULT_TOPOLOGY_MS = 5_000
 
+/**
+ * A ready collector that sends no ping for this long is stopped and started
+ * again: 3 pings at the default `ping_interval` of 10 s.
+ */
+export const LIVENESS_TIMEOUT_MS = 30_000
+/** A child that does not exit this long after SIGTERM gets SIGKILL. A stopped process ignores SIGTERM. */
+export const KILL_GRACE_MS = 5_000
+
 /** The prefix of the register and ping subject of a configured collector. */
 export const COLLECTOR_SUBJECT_PREFIX = "collector:"
 
@@ -146,6 +154,7 @@ export const createCollectorSupervisor = ({
   const children = new Map<string, ChildProcess>()
   const retryTimers = new Map<string, NodeJS.Timeout>()
   const topologyTimers = new Map<string, NodeJS.Timeout>()
+  const livenessTimers = new Map<string, NodeJS.Timeout>()
   const backoff = new Map<string, number>()
   /** The reason of the last `error` that was logged, so a repeated failure logs nothing. */
   const loggedError = new Map<string, string>()
@@ -190,7 +199,9 @@ export const createCollectorSupervisor = ({
     handle.metricsURI = ""
     handle.topology = undefined
     const env = childEnvFor({ entry: handle.config, password, key: handle.key, dataDir, baseConfigPath, serverPort, secrets })
-    const child = spawn(process.execPath, [entryPath], { env, stdio: ["ignore", "ignore", "pipe"] })
+    // The IPC channel carries no message. It closes when the server exits, also
+    // on a crash, so the child can stop and not hold its Valkey connections.
+    const child = spawn(process.execPath, [entryPath], { env, stdio: ["ignore", "ignore", "pipe", "ipc"] })
     children.set(handle.name, child)
     handle.pid = child.pid
     setState(handle, "starting")
@@ -207,6 +218,7 @@ export const createCollectorSupervisor = ({
       handle.pid = undefined
       handle.metricsURI = ""
       stopTopology(handle.name)
+      stopLiveness(handle.name)
       if (stopped) return
       if (code === AUTH_FAILED_EXIT_CODE) {
         setState(handle, "error", "the collector account failed AUTH on the seed.")
@@ -218,6 +230,38 @@ export const createCollectorSupervisor = ({
       setState(handle, "starting")
       schedule(handle, delay)
     })
+  }
+
+  const stopLiveness = (name: string) => {
+    const id = livenessTimers.get(name)
+    if (id) timers.clearTimeout(id)
+    livenessTimers.delete(name)
+  }
+
+  /**
+   * Check that a ready child pings. A child that hangs after its register
+   * (a blocked event loop, a stuck process) is stopped, and its exit starts
+   * a new child. The handle is not ready meanwhile, so no data request and
+   * no access check goes to it.
+   */
+  const watchLiveness = (handle: CollectorHandle) => {
+    stopLiveness(handle.name)
+    const child = children.get(handle.name)
+    livenessTimers.set(handle.name, timers.setTimeout(() => {
+      livenessTimers.delete(handle.name)
+      if (stopped || children.get(handle.name) !== child || handle.state !== "ready") return
+      if (timers.now() - handle.lastSeen < LIVENESS_TIMEOUT_MS) return watchLiveness(handle)
+      log.warn(`Collector ${handle.name} sent no ping for ${LIVENESS_TIMEOUT_MS / 1000} s. It is started again.`)
+      handle.metricsURI = ""
+      stopTopology(handle.name)
+      setState(handle, "starting")
+      try { child?.kill("SIGTERM") } catch { /* already gone */ }
+      livenessTimers.set(handle.name, timers.setTimeout(() => {
+        livenessTimers.delete(handle.name)
+        if (children.get(handle.name) !== child) return
+        try { child?.kill("SIGKILL") } catch { /* already gone */ }
+      }, KILL_GRACE_MS))
+    }, LIVENESS_TIMEOUT_MS - (timers.now() - handle.lastSeen)))
   }
 
   const stopTopology = (name: string) => {
@@ -259,6 +303,7 @@ export const createCollectorSupervisor = ({
       for (const id of retryTimers.values()) timers.clearTimeout(id)
       retryTimers.clear()
       for (const name of [...topologyTimers.keys()]) stopTopology(name)
+      for (const name of [...livenessTimers.keys()]) stopLiveness(name)
       for (const [name, child] of children) {
         try { child.kill("SIGTERM") } catch { /* already gone */ }
         const handle = handles.get(name)
@@ -266,8 +311,8 @@ export const createCollectorSupervisor = ({
       }
       children.clear()
       for (const handle of handles.values()) {
-        handle.state = "stopped"
         handle.metricsURI = ""
+        setState(handle, "stopped")
       }
     },
 
@@ -285,6 +330,7 @@ export const createCollectorSupervisor = ({
       setState(handle, "ready")
       stopTopology(name)
       pollTopology(handle)
+      watchLiveness(handle)
       return true
     },
 

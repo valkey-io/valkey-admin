@@ -8,6 +8,8 @@ import {
   AUTH_FAILED_EXIT_CODE,
   AUTH_RETRY_MS,
   COLLECTOR_SECRET_ENV,
+  KILL_GRACE_MS,
+  LIVENESS_TIMEOUT_MS,
   childEnvFor,
   createCollectorSupervisor,
   secretEnvNames,
@@ -21,13 +23,15 @@ const CACHE_PASSWORD = "cache-password-secret"
 class FakeChild extends EventEmitter {
   pid: number
   killed = false
+  signals: string[] = []
   stderr = new EventEmitter()
   constructor(pid: number) {
     super()
     this.pid = pid
   }
-  kill() {
+  kill(signal = "SIGTERM") {
     this.killed = true
+    this.signals.push(signal)
     return true
   }
   exit(code: number | null, signal: NodeJS.Signals | null = null) {
@@ -84,7 +88,7 @@ const fakeTimers = () => {
 
 const setup = (list = entries()) => {
   const timers = fakeTimers()
-  const spawned: { name: string; env: NodeJS.ProcessEnv; args: string[]; child: FakeChild }[] = []
+  const spawned: { name: string; env: NodeJS.ProcessEnv; args: string[]; child: FakeChild; stdio: unknown }[] = []
   const lines: string[] = []
   const log = {
     info: (...args: unknown[]) => { lines.push(args.map(String).join(" ")) },
@@ -101,7 +105,7 @@ const setup = (list = entries()) => {
     spawn: (_command, args, options) => {
       const child = new FakeChild(++pid)
       const env = options.env as NodeJS.ProcessEnv
-      spawned.push({ name: String(env.VALKEY_ADMIN_COLLECTOR_NAME), env, args, child })
+      spawned.push({ name: String(env.VALKEY_ADMIN_COLLECTOR_NAME), env, args, child, stdio: options.stdio })
       return child as unknown as import("node:child_process").ChildProcess
     },
     timers,
@@ -201,6 +205,14 @@ describe("collector supervisor", () => {
       "GOOGLE_APPLICATION_CREDENTIALS", "HOME", "ELECTRON_RUN_AS_NODE", "NODE_EXTRA_CA_CERTS", "HTTPS_PROXY", "NO_PROXY",
       "POD_NAME", "OTEL_EXPORTER_OTLP_ENDPOINT"]) {
       assert.strictEqual(spawned[0].env[name], process.env[name], name)
+    }
+  })
+
+  it("gives each child an IPC channel, so a child can see that the server is gone", () => {
+    const { supervisor, spawned } = setup()
+    supervisor.start()
+    for (const { stdio } of spawned) {
+      assert.ok(Array.isArray(stdio) && stdio.includes("ipc"), `stdio ${JSON.stringify(stdio)}`)
     }
   })
 
@@ -315,6 +327,54 @@ describe("collector supervisor", () => {
     assert.strictEqual(supervisor.onPing("__proto__"), false)
   })
 
+  it("restarts a ready child that sends no ping for 30 s, with one log line", () => {
+    const { supervisor, timers, spawned, lines, last } = setup([entries()[0]])
+    supervisor.start()
+    supervisor.onRegister("prod", "http://127.0.0.1:41000")
+    const first = last("prod").child
+    // Pings in time keep the child.
+    for (let i = 0; i < 4; i++) {
+      timers.advance(10_000)
+      supervisor.onPing("prod")
+    }
+    assert.strictEqual(first.killed, false)
+    assert.strictEqual(supervisor.get("prod")?.state, "ready")
+    // No ping for 30 s: the child is stopped and its handle is not ready.
+    timers.advance(LIVENESS_TIMEOUT_MS + 1)
+    assert.strictEqual(first.killed, true)
+    assert.strictEqual(supervisor.get("prod")?.state, "starting")
+    assert.strictEqual(supervisor.get("prod")?.metricsURI, "")
+    assert.ok(lines.some((l) => l.includes("Collector prod sent no ping for 30 s")), lines.join("\n"))
+    // The exit of the stopped child starts a new one.
+    first.exit(null, "SIGTERM")
+    timers.advance(1000)
+    assert.strictEqual(spawned.length, 2)
+    assert.notStrictEqual(last("prod").child, first)
+    assert.deepStrictEqual(first.signals, ["SIGTERM"], "a child that exits after SIGTERM gets no SIGKILL")
+  })
+
+  it("kills a hung child that does not exit after SIGTERM, and starts a new one", () => {
+    const { supervisor, timers, spawned, last } = setup([entries()[0]])
+    supervisor.start()
+    supervisor.onRegister("prod", "http://127.0.0.1:41000")
+    const hung = last("prod").child
+    timers.advance(LIVENESS_TIMEOUT_MS + 1)
+    assert.deepStrictEqual(hung.signals, ["SIGTERM"])
+    // A stopped process does not act on SIGTERM.
+    timers.advance(KILL_GRACE_MS + 1)
+    assert.deepStrictEqual(hung.signals, ["SIGTERM", "SIGKILL"])
+    hung.exit(null, "SIGKILL")
+    timers.advance(1000)
+    assert.strictEqual(spawned.length, 2)
+  })
+
+  it("does not check the pings of a child that is not ready", () => {
+    const { supervisor, timers } = setup([entries()[0]])
+    supervisor.start()
+    timers.advance(LIVENESS_TIMEOUT_MS * 3)
+    assert.strictEqual(supervisor.get("prod")?.state, "starting")
+  })
+
   it("stops every child and starts no more after stop", () => {
     const { supervisor, timers, spawned, last } = setup()
     supervisor.start()
@@ -325,6 +385,15 @@ describe("collector supervisor", () => {
     timers.advance(120_000)
     assert.strictEqual(spawned.length, 2)
     assert.strictEqual(supervisor.get("prod")?.state, "stopped")
+  })
+
+  it("logs one line for each collector that stop() stops", () => {
+    const { supervisor, lines } = setup()
+    supervisor.start()
+    supervisor.onRegister("prod", "http://127.0.0.1:41000")
+    lines.length = 0
+    supervisor.stop()
+    assert.deepStrictEqual(lines.filter((l) => /^Collector \w+ is stopped$/.test(l)).sort(), ["Collector cache is stopped", "Collector prod is stopped"])
   })
 
   it("reads the topology of a ready collector on the shortest poll interval", async () => {

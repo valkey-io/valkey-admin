@@ -305,3 +305,21 @@ describe.skipIf(!bed)("one collector for a standalone node", () => {
     expect(JSON.stringify(body)).not.toContain(collector.dataDir)
   })
 })
+
+describe.skipIf(!bed)("a collector whose server is gone", () => {
+  it("exits when its IPC channel to the server closes, and closes its Valkey connection", async () => {
+    const collector = await startMultiNodeCollector({ name: "orphan", seedPort: bed.standalonePort, password: bed.collectorPassword, ipc: true })
+    const clientNames = () => execFileSync("valkey-cli", ["-p", String(bed.standalonePort), "--user", "alice", "--pass", bed.userPassword,
+      "--no-auth-warning", "CLIENT", "LIST"], { encoding: "utf8" })
+    try {
+      expect(clientNames()).toContain("valkey_admin_collector_orphan")
+      // A server that dies closes the channel. `disconnect` closes it the same way.
+      collector.child.disconnect()
+      const code = await Promise.race([collector.exited, sleep(10_000).then(() => "still running")])
+      expect(code).toBe(0)
+      await waitFor(() => !clientNames().includes("valkey_admin_collector_orphan"), 5_000, "the Valkey connection to close")
+    } finally {
+      await collector.stop()
+    }
+  }, 30_000)
+})
