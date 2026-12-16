@@ -126,7 +126,8 @@ const rank = (entry: z.infer<typeof entrySchema>) => entry.durationMicroseconds 
 // collectors are starting, either as the whole reply's error or when every node
 // fails with that error.
 const fetchCommandLogs = async (admin: AdminClient, { type, count }: z.infer<typeof inputSchema>) => {
-  const reply = await admin.request(
+  const reply = await admin.requestWithAccess(
+    { page: "activity", feature: "commandLogs" },
     VALKEY.COMMANDLOGS.commandLogsRequested,
     ({ clusterId }) => {
       const payload: CommandLogsRequestPayload = { connectionId: admin.connectionId, clusterId, commandLogType: type, count: FETCH_COUNT }

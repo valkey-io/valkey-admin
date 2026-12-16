@@ -63,7 +63,8 @@ const outputSchema = responseSchema.omit({ nodeId: true }).extend({
 // Throws NotReadyError while collectors are starting, either as the whole
 // reply's error or when every node fails with that error.
 const fetchBigKeys = async (admin: AdminClient, { topN, scanLimit }: z.infer<typeof inputSchema>) => {
-  const reply = await admin.request(
+  const reply = await admin.requestWithAccess(
+    { page: "activity", feature: "bigKeys" },
     VALKEY.BIGKEYS.bigKeysRequested,
     ({ clusterId }) => {
       const payload: BigKeysRequestPayload = { connectionId: admin.connectionId, clusterId, topN, scanLimit }

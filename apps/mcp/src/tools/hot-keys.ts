@@ -78,7 +78,8 @@ const missingRequirements = ({ clusterId, keyEvictionPolicy, clusterSlotStatsEna
 // the server's tuples into named fields. Throws NotReadyError while every
 // node's collector is still starting.
 const fetchHotKeys = async (admin: AdminClient, { count }: z.infer<typeof inputSchema>) => {
-  const reply = await admin.request(
+  const reply = await admin.requestWithAccess(
+    { page: "activity", feature: "hotKeysSlots" },
     VALKEY.HOTKEYS.hotKeysRequested,
     (details) => {
       const missing = missingRequirements(details)

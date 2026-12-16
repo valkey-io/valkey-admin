@@ -174,7 +174,7 @@ Assistants may store headers in plain text in their config files. To keep passwo
 
 ## Read-only Valkey user
 
-Connect as a dedicated user that can see key names, types and sizes, but cannot read values or write. The rule allows only the commands the tools and the metrics collector use. Rules apply in order: `-@dangerous` must come after `+@connection`, to take away `CLIENT KILL` and `CLIENT LIST`:
+Connect as a dedicated user that can see key names, types and sizes, but cannot read values or write. The rule allows only the commands the tools use. Rules apply in order: `-@dangerous` must come after `+@connection`, to take away `CLIENT KILL` and `CLIENT LIST`:
 
 ```
 ACL SETUSER mcp_readonly reset on >password ~* +@connection -@dangerous +dbsize +scan +type +ttl +memory|usage +object|freq +hlen +llen +scard +zcard +xlen +info +memory|stats +cluster|slots +cluster|slot-stats +commandlog|get +command|info
@@ -189,20 +189,37 @@ The rule starts with `reset`, so it always produces the same read-only user, eve
 | `HLEN`, `LLEN`, `SCARD`, `ZCARD`, `XLEN` | Element counts in key metadata |
 | `INFO`, `MEMORY STATS` | Server info and the dashboard data |
 | `CLUSTER SLOTS`, `CLUSTER SLOT-STATS` | Finding cluster nodes, cluster topology, hot keys |
-| `COMMANDLOG GET`, `COMMAND INFO` | The metrics collector, command logs |
+| `COMMANDLOG GET`, `COMMAND INFO` | Command logs |
 
 Reading values, such as `GET`, `HGETALL` or `JSON.GET`, is blocked. Writes, `FLUSHALL`, `CONFIG GET`, `CONFIG SET`, `KEYS`, `MONITOR`, `CLIENT KILL` and the other admin commands stay blocked.
 
 `COMMANDLOG GET` is allowed for command logs. Valkey keeps up to 128 bytes of each argument of slow or large commands in that log, so parts of values can appear there. `get_command_logs` returns only the command name and argument count.
 
-The MCP user is a separate Valkey identity, so Valkey Admin runs its own metrics collectors for it, about 150 MB of RAM per primary node, even when the UI already monitors the same deployment. See [Resource Sizing](../../docs-site/src/content/docs/deployment/resource-sizing.md).
+The collector tools read the shared metrics collectors, and the [access check](#access-check) tests the MCP user's privileges for the data of each tool on each node that the data comes from. The user needs the commands of that data, as in the table above.
 
 - Create the user on every node. A cluster does not replicate ACL users.
 - Persist it with `ACL SAVE` when the node uses an ACL file, or `CONFIG REWRITE` when users live in `valkey.conf`. Otherwise it is lost on restart.
 - On ElastiCache, create the user in the console or with the AWS CLI. Use the rule without the user name, `reset` and `>password` as its access string, and add the user to the cluster's user group. User groups need in-transit encryption, so use `valkeys://` in the target.
 - Give the MCP server the same username and password for every target, with `VALKEY_ADMIN_MCP_USERNAME` and `VALKEY_ADMIN_MCP_PASSWORD`.
 - New tools may need more commands, so check this rule after upgrading.
-- If `get_big_keys` fails with `NOPERM`, the error names the command; add it with `+<command>`. `get_cluster_topology` and `get_key_metadata` also return the `NOPERM` message. `get_server_info` and `get_hot_keys` do not pass it through yet and fail with a generic error, so check the user against the rule above.
+- If a collector tool fails with `does not have the privileges`, the error names the command and the node; add it with `+<command>`. `get_cluster_topology` and `get_key_metadata` return the `NOPERM` message.
+
+## Access check
+
+The tools that read collector data (`get_server_info`, `get_big_keys`, `get_hot_keys` and `get_command_logs`) read the shared metrics collectors of the Valkey Admin server. The deployment needs an entry in the collector file. See [Collectors](../../docs-site/src/content/docs/configuration/collectors.md).
+
+Before each call, the tool asks for the access check of the page that shows the same data, as the UI does. The check tests the MCP user's privileges for that data on every node that the data comes from. The tool reads the data only when the check allows it. Otherwise it fails with the text of the state:
+
+| State | Tool error | What to do |
+|---|---|---|
+| `denied` | `The Valkey user <user> does not have the privileges for this data. <reason> (node <host:port>)` | Add the command in the reason to the user on that node |
+| `not-configured` | `Metrics collection is not configured in Valkey Admin ...` | Add a collector file to the Valkey Admin server |
+| `not-bound` | `No metrics collector of Valkey Admin covers this target ...` | Add the deployment to the collector file |
+| `not-ready` | `Metrics collection is starting ...` | The tool tries again for a few seconds. Try again shortly |
+| `check-unavailable` | `Valkey Admin cannot check the privileges ...` | The service blocks the check for this data, for example big keys and hot keys on Memorystore |
+| `not-verified` | `Valkey Admin could not check the privileges ... on <host:port>` | A node did not answer the check. Try again later |
+
+`get_cluster_topology` and `get_key_metadata` read no collector data, so they have no access check.
 
 ## Check the connection
 
@@ -221,10 +238,11 @@ If a cluster result is correct, `nodeId` shows keys from more than one node and 
 | `400 X-Valkey-* headers are not accepted ...` | Remove the `X-Valkey-*` headers from the client. With targets, the URL chooses the deployment |
 | `503` from `/mcp` | The MCP server is not running. Check the Valkey Admin server log: a missing token or targets, a short token or an invalid target entry stops it |
 | `Cannot reach Valkey Admin at ...` | Start the Valkey Admin server and check `VALKEY_ADMIN_URL`. If it is running, add the MCP origin to its `VALKEY_ADMIN_ALLOWED_WS_ORIGINS`, because a rejected origin shows this same error |
-| `No reply from Valkey Admin for ...` | The request passed the 10-second limit. Lower `scanLimit` and try again |
+| `No reply from Valkey Admin for ...` | The request passed its time limit: 20 seconds for the connect and the access check, 10 seconds for the data. Lower `scanLimit` and try again |
 | `Hot keys use cluster slot stats, which need ...` | Apply the settings listed in the error |
 | `Command logs need Valkey 8.1 or later ...` | `get_command_logs` needs Valkey 8.1 or later. Upgrade the nodes, or use the other tools |
-| `Metrics server not started` | Metrics are still starting. Tools retry for a few seconds, so try again shortly |
+| `Metrics collection is starting ...` | The collector is still starting. Tools retry for a few seconds, so try again shortly |
+| `... does not have the privileges for this data ...`, or another access state | See [Access check](#access-check) |
 | `NOPERM ...` | The Valkey user lacks a command the tools use. See [Read-only Valkey user](#read-only-valkey-user) |
 
 ## Security
