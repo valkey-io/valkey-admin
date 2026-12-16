@@ -1,5 +1,6 @@
 import { useRef, useState } from "react"
 import { insertNewline } from "@codemirror/commands"
+import { Prec } from "@codemirror/state"
 import { keymap } from "@codemirror/view"
 import { CodeEditor } from "../../ui/code-editor"
 import { detectSeparator } from "../../ui/code-editor-utils"
@@ -97,7 +98,7 @@ export default function KeyDetailsString(
                   aria-label="Edit string value"
                   autoFocus
                   basicSetup={{ closeBrackets: false }}
-                  extensions={[keymap.of([{ key: "Enter", run: insertNewline }])]}
+                  extensions={[Prec.high(keymap.of([{ key: "Enter", run: insertNewline }]))]}
                   indentWithTab={false}
                   onChange={(value) => { isDirty.current = true; setEditedValue(value) }}
                   value={editedValue}
