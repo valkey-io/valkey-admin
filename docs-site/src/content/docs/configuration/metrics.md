@@ -100,7 +100,7 @@ One collector process covers a whole cluster or one standalone node. It reads th
 
 The client uses a request timeout of 2 s and the client name `valkey_admin_collector_<name>`.
 
-Before it opens the client, the collector sends `AUTH` to the seed. When Valkey rejects the account, the collector exits with code 78, and the server tries again in 60 s. `VALKEY_ADMIN_COLLECTOR_SETTINGS` holds the `settings` block of the collector file as JSON. The collector removes `VALKEY_ADMIN_COLLECTOR_PASSWORD` and `ORCHESTRATOR_KEY` from its environment after it reads them.
+Before it opens the client, the collector sends `AUTH` to the seed. When Valkey rejects the account, the collector exits with code 78, and the server tries again in 60 s. `VALKEY_ADMIN_COLLECTOR_SETTINGS` holds the `settings` block of the collector file as JSON. After it reads `VALKEY_ADMIN_COLLECTOR_PASSWORD` and `ORCHESTRATOR_KEY`, the collector deletes them from `process.env`, so no child process and no later log line of the collector gets them. The operating system still shows the start environment of the process to the same OS user and to root, for example with `ps eww` or `/proc/<pid>/environ`. See [Security](/reference/security/).
 
 ## TLS
 
