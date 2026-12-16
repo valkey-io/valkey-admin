@@ -1,4 +1,6 @@
 import { useRef, useState } from "react"
+import { insertNewline } from "@codemirror/commands"
+import { keymap } from "@codemirror/view"
 import { CodeEditor } from "../../ui/code-editor"
 import { detectSeparator } from "../../ui/code-editor-utils"
 import { EditActionButtons } from "../../ui/edit-action-buttons"
@@ -29,6 +31,7 @@ export default function KeyDetailsString(
   const [isEditable, setIsEditable] = useState(false)
   const [editedValue, setEditedValue] = useState("")
   const originalSep = useRef<string | undefined>(undefined)
+  const isDirty = useRef(false)
 
   const handleEdit = () => {
     if (isEditable) {
@@ -37,6 +40,7 @@ export default function KeyDetailsString(
     } else {
       const elements = selectedKeyInfo.elements ?? ""
       originalSep.current = detectSeparator(elements)
+      isDirty.current = false
       setEditedValue(elements.replace(/\r\n|\r/g, "\n"))
       setIsEditable(true)
     }
@@ -48,8 +52,9 @@ export default function KeyDetailsString(
       connectionId: connectionId,
       key: selectedKey,
       keyType: "string",
-      // editedValue is LF-only (CodeEditor normalizes internally); re-apply the original separator.
-      value: sep ? editedValue.replace(/\n/g, sep) : editedValue,
+      // If the user typed nothing, dispatch the original bytes unchanged.
+      // Otherwise editedValue is LF-only (CodeEditor normalizes internally); re-apply the original separator.
+      value: isDirty.current && sep ? editedValue.replace(/\n/g, sep) : selectedKeyInfo.elements ?? editedValue,
     }))
     setIsEditable(false)
     setEditedValue("")
@@ -89,7 +94,10 @@ export default function KeyDetailsString(
                 <CodeEditor
                   aria-label="Edit string value"
                   autoFocus
-                  onChange={(value) => setEditedValue(value)}
+                  basicSetup={{ closeBrackets: false }}
+                  extensions={[keymap.of([{ key: "Enter", run: insertNewline }])]}
+                  indentWithTab={false}
+                  onChange={(value) => { isDirty.current = true; setEditedValue(value) }}
                   value={editedValue}
                 />
               ) : (
