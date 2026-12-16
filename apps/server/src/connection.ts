@@ -1,7 +1,7 @@
 import { GlideClient, GlideClusterClient, InfoOptions, ServerCredentials, ServiceType } from "@valkey/valkey-glide"
 import WebSocket from "ws"
 import { VALKEY } from "valkey-common"
-import { isValidDatabaseIndex, isValkeyNodeId, normalizeEndpoint, sanitizeUrl, toNodeId, buildUrl, type Endpoint } from "valkey-common"
+import { isValidDatabaseIndex, isValkeyNodeId, normalizeEndpoint, sanitizeUrl, toNodeId, type Endpoint } from "valkey-common"
 import {
   assertIamTransport, mintGcpAccessToken, registerGcpTokenRefresh, signElastiCacheIamToken, unregisterGcpTokenRefresh
 } from "valkey-common"
