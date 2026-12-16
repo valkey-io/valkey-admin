@@ -35,8 +35,9 @@ export default function KeyDetailsString(
       setIsEditable(false)
       setEditedValue("")
     } else {
-      originalSep.current = detectSeparator(selectedKeyInfo.elements ?? "")
-      setEditedValue(selectedKeyInfo.elements)
+      const elements = selectedKeyInfo.elements ?? ""
+      originalSep.current = detectSeparator(elements)
+      setEditedValue(elements.replace(/\r\n|\r/g, "\n"))
       setIsEditable(true)
     }
   }
