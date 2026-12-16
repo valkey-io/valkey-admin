@@ -61,7 +61,7 @@ export const valkeyUserOf = (details: IdentityDetails): string => {
   return details.password && details.username ? details.username : "default"
 }
 
-type ClientEntry = {
+export type ClientEntry = {
   client: GlideClient | GlideClusterClient
   clusterId?: string
   /** The nonce client name of the user client (`mintClientName`). Never sent to a browser or a log. */

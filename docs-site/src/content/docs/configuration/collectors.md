@@ -92,15 +92,15 @@ Each feature shows one of these states:
 |-------|------------|
 | `allowed` | The data |
 | `denied` | "Your Valkey user `<user>` does not have the privileges for this data", with the missing permission and the node |
-| `not-bound` | "This connection is not part of a cluster or node with metrics collection." No collector bound the connection when it connected, or the binding check failed. |
+| `not-bound` | "This connection is not part of a cluster or node with metrics collection." No collector bound the connection when it connected, or the binding check failed. A collector that was in `error` or still starting when you connected also gives this state. Connect again when the collector is ready. |
 | `not-configured` | "Metrics collection is not configured for this cluster or node." The collector file has no entry. |
-| `not-ready` | "Metrics collection is starting." The collector is starting or in `error`. The page tries again. |
+| `not-ready` | "Metrics collection is starting." The collector that bound the connection is starting again or is in `error`, for example after a restart. The page tries again. |
 | `check-unavailable` | "Valkey Admin cannot check your privileges for this data on this service." |
 | `not-verified` | "Valkey Admin could not check your privileges on `<node>`." A node did not answer the check. The page tries again at the next check. |
 
 **Client names.** The server gives each user connection a random client name, `valkey_admin_` and 24 hex characters, and the binding check looks for it. The server never sends it to a browser. The collector masks these names as `valkey_admin_…` in the command logs it stores, in the client name and in the command arguments, because all users who may read command logs share them. Your own `CLIENT LIST` or `CLIENT INFO` in Send Command still shows the name of your own connection, because that reply comes from Valkey.
 
-A connection gets its collector when it connects. A collector that starts after the connection, or a node that restarts, needs a new connect. See [Limitations](/reference/limitations/).
+A connection gets its collector when it connects. When no collector bound it, the next connect of the same connection tries again, also from the same tab. A collector that starts after the connection, or a node that restarts, needs a new connect. For a cluster, the new connect can change the cluster id from a server id to the collector name, and the page opens with the new id. See [Limitations](/reference/limitations/).
 
 ## Managed services
 

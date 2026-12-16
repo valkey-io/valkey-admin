@@ -25,15 +25,16 @@ A collector exists, but it did not bind this connection when it connected. Commo
 
 - The collector covers another cluster, or another standalone node. A standalone connection binds by the node's `run_id`, so a replica of the seed does not bind.
 - The collector was still starting when you connected (the server waits at most 10 s), or the node restarted between the collector's topology reads.
+- The collector was in `error` when you connected, for example because of a wrong password for the collector account.
 - Your connection runs as another Valkey user than the one you typed. With no password, a connection runs as `default`.
 
-**Fix:** Check the server log for the collector state (`Collector <name> is ready`), then disconnect and connect again.
+**Fix:** Check the server log for the collector state (`Collector <name> is ready`), then connect again. Each connect of a connection that has no collector tries the binding again.
 
 ---
 
 ## The page shows "Metrics collection is starting"
 
-The collector of the connection is `starting` or in `error`. The page tries again. A collector in `error` failed AUTH on the seed, or its password source cannot be read: the server log has one line with the reason, and the server tries again every 60 s.
+The collector that bound the connection is starting again or is in `error`, for example after a restart of the collector. The page tries again. A collector that was in `error` when you connected gives "not part of a cluster or node with metrics collection" in place of this message. A collector in `error` failed AUTH on the seed, or its password source cannot be read: the server log has one line with the reason, and the server tries again every 60 s.
 
 **Fix:** Check the collector account and the password source in the collector file. See [How collectors run](/configuration/collectors/#how-collectors-run).
 

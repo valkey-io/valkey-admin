@@ -24,7 +24,7 @@ import { clusterRecordOf, joinRecord, leaveRecord } from "./cluster-records"
 import { accessSessions } from "./user-collectors"
 import { openAuthProbe, type AuthProbe, type AuthProbeOptions, type ProbeCredentials } from "./auth-probe"
 import { withAuthLimit } from "./auth-limiter"
-import { removeOwnerStateIfUnused, valkeyUserOf, type OwnerState } from "./owner"
+import { removeOwnerStateIfUnused, valkeyUserOf, type ClientEntry, type OwnerState } from "./owner"
 import type { ClusterNodeMap, NodeInfo } from "./cluster-records"
 
 type ClusterCommit = {
@@ -331,10 +331,12 @@ async function connectToValkeyLocked(
     if (existingConnection) {
       if (existingConnection.clusterId) {
         const clusterClient = existingConnection.client as GlideClusterClient
-        const { clusterId } = existingConnection
         const discoveredClusterNodes =
-          clusterRecordOf(ctx.identity, clusterId)?.topology ??
+          clusterRecordOf(ctx.identity, existingConnection.clusterId)?.topology ??
           (await discoverCluster(clusterClient, payload)).discoveredClusterNodes
+        const { clusterId, collectorName } = await bindAgain(ctx, connectionId, existingConnection, {
+          seed: endpoint, topology: discoveredClusterNodes, valkeyUser,
+        })
         return commitClusterConnection(ctx, ws, {
           clusterClient,
           clusterId,
@@ -342,9 +344,19 @@ async function connectToValkeyLocked(
           seedAddress: addresses[0],
           discoveredClusterNodes,
           clientName: existingConnection.clientName,
-          collectorName: existingConnection.collectorName,
+          collectorName,
           valkeyUser,
         })
+      }
+      if (!existingConnection.collectorName && existingConnection.clientName && !probed.cluster) {
+        const collectorName = await resolveStandaloneCollector(
+          { runId: probed.runId, valkeyUser, nonce: existingConnection.clientName },
+          getCollectorDeps(),
+        )
+        if (collectorName && clients.get(connectionId) === existingConnection) {
+          accessSessions().releaseConnection(ctx, connectionId)
+          existingConnection.collectorName = collectorName
+        }
       }
       const existingStandalone = existingConnection.client as GlideClient
       const [keyEvictionPolicy, jsonModuleAvailable, existingDatabasesCount] = await Promise.all([
@@ -660,6 +672,32 @@ async function commitClusterConnection(
   })
 
   return clusterClient
+}
+
+/**
+ * A reconnect reuses the client of a cluster connection. When no collector
+ * bound the connection at its first connect (the collector was in `error`,
+ * or still starting after the wait), choose and bind a collector again, with
+ * the same client and nonce. A bind that passes moves the connection to the
+ * collector's record, so its cluster id becomes the collector name, and ends
+ * its access sessions, which hold the state of no collector.
+ */
+async function bindAgain(
+  ctx: OwnerState,
+  connectionId: string,
+  entry: ClientEntry,
+  { seed, topology, valkeyUser }: { seed: Endpoint; topology: ClusterNodeMap; valkeyUser: string },
+): Promise<{ clusterId: string; collectorName: string | undefined }> {
+  const current = { clusterId: entry.clusterId!, collectorName: entry.collectorName }
+  if (entry.collectorName || !entry.clientName) return current
+  const resolved = await resolveClusterId({
+    identity: ctx.identity, valkeyUser, seed, topology, nonce: entry.clientName,
+  }, getCollectorDeps())
+  if (!resolved.collectorName || ctx.clients.get(connectionId) !== entry) return current
+  leaveRecord(ctx, connectionId, current.clusterId)
+  joinRecord(resolved.record, { owner: ctx, connectionId, seed })
+  accessSessions().releaseConnection(ctx, connectionId)
+  return { clusterId: resolved.clusterId, collectorName: resolved.collectorName }
 }
 
 function sendStandaloneConnectFulfilled(ws: WebSocket, payload: StandaloneConnectFulfilledPayload) {
