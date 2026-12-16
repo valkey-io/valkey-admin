@@ -11,10 +11,10 @@ import {
   ORCHESTRATOR_AUTH_DOMAIN,
   ORCHESTRATOR_AUTH_HEADER,
   ORCHESTRATOR_AUTH_WINDOW_ENV,
+  isCollectorName,
   resolveOrchestratorAuthWindowMs,
   verifyOrchestratorAuthCredential
 } from "valkey-common"
-import { COLLECTOR_NAME_PATTERN } from "./collector-file"
 import { COLLECTOR_SUBJECT_PREFIX } from "./collector-supervisor"
 
 /**
@@ -38,7 +38,7 @@ const MAX_SUBJECT_LENGTH = 320
 function collectorNameOf(subject: string): string | undefined {
   if (!subject.startsWith(COLLECTOR_SUBJECT_PREFIX)) return undefined
   const name = subject.slice(COLLECTOR_SUBJECT_PREFIX.length)
-  return COLLECTOR_NAME_PATTERN.test(name) && !/^[0-9a-f]{40}$/.test(name) ? name : undefined
+  return isCollectorName(name) ? name : undefined
 }
 
 /** The supervisor's view for register and ping: the key of each collector, and the callbacks. */

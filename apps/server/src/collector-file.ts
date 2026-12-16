@@ -12,7 +12,7 @@ import fs from "node:fs"
 import path from "node:path"
 import YAML from "yaml"
 import { z } from "zod"
-import { EPIC_FIELD_BOUNDS } from "valkey-common"
+import { COLLECTOR_NAME_PATTERN, EPIC_FIELD_BOUNDS, isCollectorName } from "valkey-common"
 
 /** Environment variable with the path of the collector file. */
 export const COLLECTORS_FILE_ENV = "VALKEY_ADMIN_COLLECTORS_FILE"
@@ -20,10 +20,6 @@ export const COLLECTORS_FILE_ENV = "VALKEY_ADMIN_COLLECTORS_FILE"
 /** The file name in the Electron user data directory. */
 export const ELECTRON_COLLECTORS_FILE = "collectors.yml"
 
-/** A collector name: the collector id, part of a path, a route and a cluster id. */
-export const COLLECTOR_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,62}$/
-
-const HEX40 = /^[0-9a-f]{40}$/
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 /** The epics that the collector knows (`apps/metrics/src/utils/constants.js`). */
@@ -42,8 +38,8 @@ const settingsSchema = z.strictObject({
 })
 
 const nameSchema = z.string()
-  .regex(COLLECTOR_NAME_PATTERN, "must match ^[a-z0-9][a-z0-9_-]{0,62}$")
-  .refine((name) => !HEX40.test(name), "must not be 40 hex characters, which is the form of a Valkey node id")
+  .regex(COLLECTOR_NAME_PATTERN, `must match ${COLLECTOR_NAME_PATTERN.source}`)
+  .refine(isCollectorName, "must not be 40 hex characters, which is the form of a Valkey node id")
 
 const passwordAuthSchema = z.strictObject({
   type: z.literal("password"),
@@ -111,7 +107,7 @@ type Issue = { path: PropertyKey[]; message: string }
 const safeEntryName = (raw: unknown, index: number): string | undefined => {
   const entries = (raw as { collectors?: unknown })?.collectors
   const name = Array.isArray(entries) ? (entries[index] as { name?: unknown } | undefined)?.name : undefined
-  return typeof name === "string" && COLLECTOR_NAME_PATTERN.test(name) ? name : undefined
+  return isCollectorName(name) ? name : undefined
 }
 
 const describeIssue = (raw: unknown, { path: issuePath, message }: Issue): string => {

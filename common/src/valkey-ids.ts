@@ -15,6 +15,17 @@ export const MAX_VALKEY_USER_NAME_BYTES = 512
 export const isValkeyNodeId = (value: unknown): value is string =>
   typeof value === "string" && HEX40.test(value)
 
+/**
+ * A collector name, from the collector file. It is the collector id, part of
+ * a path, a route, a register subject and a cluster id. 1 to 63 characters
+ * from `[a-z0-9_-]`, starting with a letter or a digit. 40 hex characters are
+ * refused, because that is the form of a Valkey node id.
+ */
+export const COLLECTOR_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,62}$/
+
+export const isCollectorName = (value: unknown): value is string =>
+  typeof value === "string" && COLLECTOR_NAME_PATTERN.test(value) && !HEX40.test(value)
+
 /** The `run_id` field of `INFO server`: 40 lower-case hex characters. */
 export const isRunId = (value: unknown): value is string =>
   typeof value === "string" && HEX40.test(value)

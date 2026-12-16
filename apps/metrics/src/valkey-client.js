@@ -1,6 +1,6 @@
 import { GlideClient, GlideClusterClient, InfoOptions, ServiceType, NodeDiscoveryMode } from "@valkey/valkey-glide"
 import { readFileSync } from "node:fs"
-import { APP_VERSION, assertIamTransport, deploymentSuffix, mintGcpAccessToken } from "valkey-common"
+import { APP_VERSION, assertIamTransport, deploymentSuffix, isCollectorName, mintGcpAccessToken } from "valkey-common"
 
 const clientInfoTag = `valkey-admin-metrics-${deploymentSuffix()}:${APP_VERSION}`
 
@@ -18,9 +18,6 @@ export const COLLECTOR_ENV = {
   VERIFY_CERT: "VALKEY_ADMIN_COLLECTOR_VERIFY_CERT",
 }
 
-// The same rules as the collector file on the server (`collector-file.ts`).
-const COLLECTOR_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,62}$/
-const HEX40 = /^[0-9a-f]{40}$/
 const PORT_PATTERN = /^[1-9][0-9]{0,4}$/
 const AUTH_TYPES = new Set(["password", "iam", "gcp-iam"])
 
@@ -34,7 +31,7 @@ const envError = (name, problem) => new Error(`Collector environment: ${name} ${
 export const readCollectorEnv = (env) => {
   const name = env[COLLECTOR_ENV.NAME]
   if (name === undefined) return null
-  if (!COLLECTOR_NAME_PATTERN.test(name) || HEX40.test(name)) throw envError(COLLECTOR_ENV.NAME, "is not a valid collector name")
+  if (!isCollectorName(name)) throw envError(COLLECTOR_ENV.NAME, "is not a valid collector name")
   const host = (env[COLLECTOR_ENV.SEED_HOST] ?? "").trim()
   if (host === "") throw envError(COLLECTOR_ENV.SEED_HOST, "is not set")
   const portText = env[COLLECTOR_ENV.SEED_PORT] ?? ""

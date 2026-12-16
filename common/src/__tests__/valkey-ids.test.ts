@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert"
-import { isRunId, isValkeyNodeId, isValkeyUserName } from "../valkey-ids"
+import { COLLECTOR_NAME_PATTERN, isCollectorName, isRunId, isValkeyNodeId, isValkeyUserName } from "../valkey-ids"
 
 const HEX40 = "0123456789abcdef0123456789abcdef01234567"
 
@@ -67,4 +67,36 @@ describe("isValkeyUserName", () => {
       assert.strictEqual(isValkeyUserName(value), false)
     })
   }
+})
+
+describe("isCollectorName", () => {
+  for (const value of ["prod", "a", "eu-west-1", "cache_2", "0abc", "a".repeat(63), "constructor"]) {
+    it(`accepts ${JSON.stringify(value.slice(0, 20))}`, () => {
+      assert.strictEqual(isCollectorName(value), true)
+    })
+  }
+
+  for (const [name, value] of [
+    ["the empty string", ""],
+    ["64 characters", "a".repeat(64)],
+    ["upper case", "Prod"],
+    ["a leading dash", "-prod"],
+    ["a leading underscore", "_prod"],
+    ["__proto__", "__proto__"],
+    ["a dot", "prod.eu"],
+    ["a slash", "prod/eu"],
+    ["a space", "prod eu"],
+    ["a server id", "~k3x9a0bq"],
+    ["40 hex characters, the form of a Valkey node id", HEX40],
+    ["a number", 7],
+    ["undefined", undefined],
+  ] as const) {
+    it(`rejects ${name}`, () => {
+      assert.strictEqual(isCollectorName(value), false)
+    })
+  }
+
+  it("exports the pattern that the collector file messages show", () => {
+    assert.strictEqual(COLLECTOR_NAME_PATTERN.source, "^[a-z0-9][a-z0-9_-]{0,62}$")
+  })
 })
