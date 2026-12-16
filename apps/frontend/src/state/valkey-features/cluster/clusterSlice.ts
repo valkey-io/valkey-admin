@@ -66,7 +66,13 @@ interface ClusterState {
     topologyError?: string;
   };
 }
-const initialClusterState: ClusterState = {}
+// Cluster ids come from a Valkey reply. A record with no prototype keeps an id
+// such as `__proto__` or `toString` as an own key, and `clusterOf` reads only
+// own keys, so no id can reach `Object.prototype`.
+const initialClusterState: ClusterState = Object.create(null)
+
+const clusterOf = (clusters: ClusterState, clusterId: string) =>
+  Object.hasOwn(clusters, clusterId) ? clusters[clusterId] : undefined
 
 export const updateClusterData = createAction<{connectionId: string, clusterId: string}>("updateClusterData")
 export const stopClusterDataPolling = createAction<{clusterId: string}>("stopClusterDataPolling")
@@ -79,34 +85,37 @@ const clusterSlice = createSlice({
   reducers: {
     addCluster: (state, action) => {
       const { clusterId, clusterNodes } = action.payload
-      if (!state.clusters[clusterId]) {
-        state.clusters[clusterId] = {
-          clusterNodes: {},
-          data: {},
-          utilization: {},
-          searchableText: {},
-        }
+      const cluster = clusterOf(state.clusters, clusterId)
+      if (cluster) {
+        cluster.clusterNodes = clusterNodes
+        return
       }
-      state.clusters[clusterId].clusterNodes = clusterNodes
+      state.clusters[clusterId] = {
+        clusterNodes,
+        data: {},
+        utilization: {},
+        searchableText: {},
+      }
     },
     updateClusterInfo: (state, action) => {
       const { clusterId, clusterNodes } = action.payload
-      if (state.clusters[clusterId]) {
-        state.clusters[clusterId].clusterNodes = clusterNodes
-      }
+      const cluster = clusterOf(state.clusters, clusterId)
+      if (cluster) cluster.clusterNodes = clusterNodes
     },
     removeCluster: (state, action) => {
-      delete state.clusters[action.payload.clusterId]
+      const { clusterId } = action.payload
+      if (Object.hasOwn(state.clusters, clusterId)) delete state.clusters[clusterId]
     },
     setClusterData: (state, action: PayloadAction<ClusterDataPayload>) => {
       const { clusterId, info, utilization, clusterNodes, topologyError } = action.payload
 
-      if (!state.clusters[clusterId]) return
+      const cluster = clusterOf(state.clusters, clusterId)
+      if (!cluster) return
 
-      state.clusters[clusterId].topologyError = topologyError
+      cluster.topologyError = topologyError
 
-      if (clusterNodes && !R.equals(current(state.clusters[clusterId].clusterNodes), clusterNodes)) {
-        state.clusters[clusterId].clusterNodes = clusterNodes as Record<string, PrimaryNode>
+      if (clusterNodes && !R.equals(current(cluster.clusterNodes), clusterNodes)) {
+        cluster.clusterNodes = clusterNodes as Record<string, PrimaryNode>
       }
 
       const parseNodeInfo = R.applySpec({
@@ -129,12 +138,12 @@ const clusterSlice = createSlice({
       for (const [nodeAddress, nodeInfo] of Object.entries(info)) {
         result[nodeAddress] = parseNodeInfo(nodeInfo) as ParsedNodeInfo
       }
-      state.clusters[clusterId].data = result
-      state.clusters[clusterId].utilization = utilization ?? {}
+      cluster.data = result
+      cluster.utilization = utilization ?? {}
 
       // Precompute searchable text for both primaries and replicas
       const searchableText: Record<string, string> = {}
-      for (const [primaryKey, primary] of Object.entries(state.clusters[clusterId].clusterNodes)) {
+      for (const [primaryKey, primary] of Object.entries(cluster.clusterNodes)) {
         searchableText[primaryKey] = [
           primaryKey,
           primary.host,
@@ -150,7 +159,7 @@ const clusterSlice = createSlice({
           ].join(" ").toLowerCase()
         }
       }
-      state.clusters[clusterId].searchableText = searchableText
+      cluster.searchableText = searchableText
     },
   },
 })
