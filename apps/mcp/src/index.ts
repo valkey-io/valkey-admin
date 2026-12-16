@@ -18,6 +18,7 @@ import { registerBigKeys } from "./tools/big-keys"
 import { registerClusterTopology } from "./tools/cluster-topology"
 import { registerCommandLogs } from "./tools/command-logs"
 import { registerHotKeys } from "./tools/hot-keys"
+import { registerKeyMetadata } from "./tools/key-metadata"
 import { registerServerInfo } from "./tools/server-info"
 
 const HOSTNAME = "127.0.0.1"
@@ -37,6 +38,7 @@ const main = () => {
     registerHotKeys(server, admin)
     registerCommandLogs(server, admin)
     registerClusterTopology(server, admin)
+    registerKeyMetadata(server, admin)
     return server
   }, { onerror })
   const handle = toNodeHandler(mcp, { onerror })

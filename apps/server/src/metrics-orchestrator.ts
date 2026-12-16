@@ -56,6 +56,8 @@ export type MetricsServerMap = Map<string,
 >
 
 export type NodeInfo = {
+  /** The Valkey node id (40 hex), when it came from `CLUSTER SLOTS`. */
+  id?: string;
   host: string;
   port: number | string;
   username?: string;

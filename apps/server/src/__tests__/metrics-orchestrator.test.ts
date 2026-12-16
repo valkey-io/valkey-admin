@@ -330,8 +330,9 @@ describe("metrics-orchestrator", () => {
     })
 
     it("updateClusterNodeRegistry replaces stale topology with the freshly discovered one", async () => {
-      // Seed a stale registry: cluster "node-1" knows only one node.
-      clusterNodesRegistry.set("node-1", {
+      // Seed a stale registry: the cluster knows only one node.
+      const clusterId = "1".repeat(40)
+      clusterNodesRegistry.set(clusterId, {
         "192-168-1-1-6379": { host: "192.168.1.1", port: 6379, tls: false, verifyTlsCertificate: false },
       })
 
@@ -341,18 +342,18 @@ describe("metrics-orchestrator", () => {
         customCommand: async (args: string[]) =>
           args[0] === "CLUSTER" && args[1] === "SLOTS"
             ? [
-              [0, 5460, ["192.168.1.1", 6379, "node-1"]],
-              [5461, 10922, ["192.168.1.3", 6379, "node-2"]],
-              [10923, 16383, ["192.168.1.4", 6379, "node-3"]],
+              [0, 5460, ["192.168.1.1", 6379, clusterId]],
+              [5461, 10922, ["192.168.1.3", 6379, "2".repeat(40)]],
+              [10923, 16383, ["192.168.1.4", 6379, "3".repeat(40)]],
             ]
             : [],
       } as never
 
-      const sampleNode = Object.values(clusterNodesRegistry.get("node-1") ?? {})[0]
+      const sampleNode = Object.values(clusterNodesRegistry.get(clusterId) ?? {})[0]
       await updateClusterNodeRegistry(client, sampleNode)
 
       assert.deepStrictEqual(
-        Object.keys(clusterNodesRegistry.get("node-1") ?? {}).sort(),
+        Object.keys(clusterNodesRegistry.get(clusterId) ?? {}).sort(),
         ["192-168-1-1-6379", "192-168-1-3-6379", "192-168-1-4-6379"],
         "registry should reflect the newly discovered topology, not the stale snapshot",
       )
@@ -365,11 +366,11 @@ describe("metrics-orchestrator", () => {
       })
 
       // After a failover, CLUSTER SLOTS now lists a different first primary, so the
-      // derived clusterId would be "new-first-primary" — which would orphan "orig-id".
+      // derived clusterId would be the new first primary's id, which would orphan "orig-id".
       const client = {
         customCommand: async (args: string[]) =>
           args[0] === "CLUSTER" && args[1] === "SLOTS"
-            ? [[0, 16383, ["192.168.1.9", 6379, "new-first-primary"]]]
+            ? [[0, 16383, ["192.168.1.9", 6379, "9".repeat(40)]]]
             : [],
       } as never
 

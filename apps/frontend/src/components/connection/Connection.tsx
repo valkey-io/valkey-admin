@@ -15,6 +15,7 @@ import { Typography } from "../ui/typography.tsx"
 import { wasRefreshedFrom } from "@/history.ts"
 import { type ConnectionState, connectPending } from "@/state/valkey-features/connection/connectionSlice.ts"
 import { selectConnections } from "@/state/valkey-features/connection/connectionSelectors.ts"
+import { groupConnectionsByCluster } from "@/state/valkey-features/cluster/groupConnectionsByCluster.ts"
 import { ConnectionEntry } from "@/components/connection/ConnectionEntry.tsx"
 import { ClusterConnectionGroup } from "@/components/connection/ClusterConnectionGroup.tsx"
 import { useAppDispatch } from "@/hooks/hooks.ts"
@@ -85,26 +86,13 @@ export function Connection() {
     )
 
   // grouping connections
-  const { clusterGroups, standaloneConnections } = connectionsWithHistory.reduce<{
-    clusterGroups: Record<string, Array<{ connectionId: string; connection: ConnectionState }>>
-    standaloneConnections: Array<{ connectionId: string; connection: ConnectionState }>
-  }>(
-    (acc, [connectionId, connection]) => {
-      const clusterId = connection.connectionDetails.clusterId
-      if (clusterId)
-        (acc.clusterGroups[clusterId] ??= []).push({ connectionId, connection })
-      else
-        acc.standaloneConnections.push({ connectionId, connection })
-      return acc
-    },
-    { clusterGroups: {}, standaloneConnections: [] },
-  )
+  const { clusterGroups, standaloneConnections } = groupConnectionsByCluster(connectionsWithHistory)
 
   const hasConnectionsWithHistory = connectionsWithHistory.length > 0
 
   // Filter by search query
   const q = searchQuery.toLowerCase()
-  const filteredClusterGroups: typeof clusterGroups = {}
+  const filteredClusterGroups: typeof clusterGroups = Object.create(null)
   if (q) {
     for (const [clusterId, conns] of Object.entries(clusterGroups)) {
       const matched = conns.filter(({ connection }) => matchesSearch(q, connection))

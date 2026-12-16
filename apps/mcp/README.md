@@ -98,12 +98,15 @@ The `VALKEY_*` connection variables apply only in header mode, to requests that 
 | `get_hot_keys` | Most frequently accessed keys | `count` (default 20) | No | All nodes |
 | `get_command_logs` | Recent slow commands, large requests or large replies, largest first | `type` (`slow`, `large-request` or `large-reply`, default `slow`), `count` (default 20, max 100) | Yes | All nodes |
 | `get_cluster_topology` | Every node's address, role and primary, with memory, CPU and warnings per primary | None | No | All nodes |
+| `get_key_metadata` | Type, TTL, memory use and element count of named keys, never their values | `keys` (1 to 100 key names) | Yes | All nodes |
 
 `get_hot_keys` requires cluster mode, `cluster-slot-stats-enabled yes` and an LFU `maxmemory-policy` such as `allkeys-lfu`.
 
 `get_command_logs` reads `COMMANDLOG`, which needs Valkey 8.1 or later. Each node keeps its latest entries per log, so results show recent activity, not a time range. Results include the command name and argument count only, never the arguments, so key names and values stay out.
 
 `get_cluster_topology` returns the same data as the Cluster Topology view. Memory and CPU come from `INFO` on the primaries, so replicas are listed with their role and primary but no figures. CPU use compares two samples, so the first call after connecting waits about a second for the second sample.
+
+`get_key_metadata` runs `TYPE`, `TTL`, `MEMORY USAGE` and, for hash, list, set, sorted set and stream keys, the matching length command (`HLEN`, `LLEN`, `SCARD`, `ZCARD` or `XLEN`). It never reads values. `MEMORY USAGE` samples large collections, so memory use is approximate. Keys that do not exist are returned with `exists: false`. In cluster mode each key is read from the node that owns it.
 
 `get_big_keys` adds load to each node it scans. `scanLimit` applies per node, so a three-node cluster with the default limit can scan up to about 30,000 keys.
 
@@ -171,22 +174,26 @@ Assistants may store headers in plain text in their config files. To keep passwo
 
 ## Read-only Valkey user
 
-Connect as a dedicated user that can read but not write. The rule grants `@read` and `@connection`, then removes `@dangerous`, which takes away commands such as `KEYS`, `CLIENT KILL` and `CLIENT LIST`. It then adds back only what the tools and the metrics collector use: `INFO` and `COMMANDLOG GET`, which are in `@dangerous`, and `MEMORY STATS`, `CLUSTER SLOTS` and `CLUSTER SLOT-STATS`, which are not in `@read`. Rules apply in order: `reset` comes first, and `-@dangerous` comes after the category grants:
+Connect as a dedicated user that can see key names, types and sizes, but cannot read values or write. The rule allows only the commands the tools and the metrics collector use. Rules apply in order: `-@dangerous` must come after `+@connection`, to take away `CLIENT KILL` and `CLIENT LIST`:
 
 ```
-ACL SETUSER mcp_readonly reset on >password ~* +@read +@connection -@dangerous +info +memory|stats +cluster|slots +cluster|slot-stats +commandlog|get +command|info
+ACL SETUSER mcp_readonly reset on >password ~* +@connection -@dangerous +dbsize +scan +type +ttl +memory|usage +object|freq +hlen +llen +scard +zcard +xlen +info +memory|stats +cluster|slots +cluster|slot-stats +commandlog|get +command|info
 ```
 
 The rule starts with `reset`, so it always produces the same read-only user, even when run again. If a user with that name already exists, it loses its earlier grants and passwords, and any client that logs in as it stops working. Pick a user name that nothing else uses.
 
 | Allowed | Used for |
 |---|---|
-| `@read`, `@connection` | Big keys (`SCAN`, `TYPE`, `TTL`, `MEMORY USAGE`, `OBJECT FREQ`), connecting |
+| `@connection` | Connecting |
+| `DBSIZE`, `SCAN`, `TYPE`, `TTL`, `MEMORY USAGE`, `OBJECT FREQ` | Big keys, hot keys, key metadata |
+| `HLEN`, `LLEN`, `SCARD`, `ZCARD`, `XLEN` | Element counts in key metadata |
 | `INFO`, `MEMORY STATS` | Server info and the dashboard data |
 | `CLUSTER SLOTS`, `CLUSTER SLOT-STATS` | Finding cluster nodes, cluster topology, hot keys |
 | `COMMANDLOG GET`, `COMMAND INFO` | The metrics collector, command logs |
 
-Writes, `FLUSHALL`, `CONFIG GET`, `CONFIG SET`, `KEYS`, `MONITOR`, `CLIENT KILL` and the other admin commands stay blocked.
+Reading values, such as `GET`, `HGETALL` or `JSON.GET`, is blocked. Writes, `FLUSHALL`, `CONFIG GET`, `CONFIG SET`, `KEYS`, `MONITOR`, `CLIENT KILL` and the other admin commands stay blocked.
+
+`COMMANDLOG GET` is allowed for command logs. Valkey keeps up to 128 bytes of each argument of slow or large commands in that log, so parts of values can appear there. `get_command_logs` returns only the command name and argument count.
 
 The MCP user is a separate Valkey identity, so Valkey Admin runs its own metrics collectors for it, about 150 MB of RAM per primary node, even when the UI already monitors the same deployment. See [Resource Sizing](../../docs-site/src/content/docs/deployment/resource-sizing.md).
 
@@ -194,7 +201,8 @@ The MCP user is a separate Valkey identity, so Valkey Admin runs its own metrics
 - Persist it with `ACL SAVE` when the node uses an ACL file, or `CONFIG REWRITE` when users live in `valkey.conf`. Otherwise it is lost on restart.
 - On ElastiCache, create the user in the console or with the AWS CLI. Use the rule without the user name, `reset` and `>password` as its access string, and add the user to the cluster's user group. User groups need in-transit encryption, so use `valkeys://` in the target.
 - Give the MCP server the same username and password for every target, with `VALKEY_ADMIN_MCP_USERNAME` and `VALKEY_ADMIN_MCP_PASSWORD`.
-- If `get_big_keys` fails with `NOPERM`, the error names the command; add it with `+<command>`. `get_cluster_topology` also returns the `NOPERM` message. `get_server_info` and `get_hot_keys` do not pass it through yet and fail with a generic error, so check the user against the rule above.
+- New tools may need more commands, so check this rule after upgrading.
+- If `get_big_keys` fails with `NOPERM`, the error names the command; add it with `+<command>`. `get_cluster_topology` and `get_key_metadata` also return the `NOPERM` message. `get_server_info` and `get_hot_keys` do not pass it through yet and fail with a generic error, so check the user against the rule above.
 
 ## Check the connection
 

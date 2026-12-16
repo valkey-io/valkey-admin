@@ -55,11 +55,12 @@ describe("integration / fake cluster node", async () => {
       const from = Math.floor((16384 / primaries.length) * i)
       const to = i === primaries.length - 1 ? 16383 : Math.floor((16384 / primaries.length) * (i + 1)) - 1
       // Node ids: the first primary keeps the real id so the clusterId matches.
-      return [from, to, [n.host, Number(n.port), i === 0 ? clusterId : `fake-${i}`]]
+      // The other ids are valid 40-hex ids, so discovery accepts the reply.
+      return [from, to, [n.host, Number(n.port), i === 0 ? clusterId : String(i).repeat(40)]]
     })
     fake = await startFakeClusterNode(slots)
     // Give the fake its own slot range so it appears in its own topology.
-    slots.push([16383, 16383, [FAKE_NODE_HOST, fake.port, "fake-self"]])
+    slots.push([16383, 16383, [FAKE_NODE_HOST, fake.port, "f".repeat(40)]])
     // Collectors register a moment after connect.
     await new Promise((r) => setTimeout(r, 8000))
   })
