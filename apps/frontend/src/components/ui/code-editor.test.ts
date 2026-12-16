@@ -32,40 +32,37 @@ describe("detectSeparator", () => {
   })
 })
 
+// Simulates the full round-trip: normalize input to LF (as CodeEditor does),
+// apply an edit, then re-apply the original separator at save time (as key-details-string does).
 describe("line separator round-trip", () => {
-  function roundtrip(original: string): string {
+  function roundtrip(original: string, edit: (lfDoc: string) => string): string {
     const sep = detectSeparator(original)
-    const state = EditorState.create({
-      doc: original,
-      extensions: sep ? [EditorState.lineSeparator.of(sep)] : [],
-    })
-    return state.doc.sliceString(0, state.doc.length, state.lineBreak)
+    const lf = original.replace(/\r\n|\r/g, "\n")
+    const state = EditorState.create({ doc: lf })
+    const edited = edit(state.doc.toString())
+    return sep ? edited.replace(/\n/g, sep) : edited
   }
 
-  it("preserves CRLF endings unchanged", () => {
-    expect(roundtrip("a\r\nb\r\nc")).toBe("a\r\nb\r\nc")
+  it("preserves CRLF endings after an edit", () => {
+    expect(roundtrip("a\r\nb\r\nc", (d) => d.replace("a\n", "A\n"))).toBe("A\r\nb\r\nc")
   })
 
-  it("preserves LF endings unchanged", () => {
-    expect(roundtrip("a\nb\nc")).toBe("a\nb\nc")
+  it("preserves LF endings after an edit", () => {
+    expect(roundtrip("a\nb\nc", (d) => d.replace("a\n", "A\n"))).toBe("A\nb\nc")
   })
 
-  it("preserves lone CR endings unchanged", () => {
-    expect(roundtrip("a\rb\rc")).toBe("a\rb\rc")
+  it("preserves lone CR endings after an edit", () => {
+    expect(roundtrip("a\rb\rc", (d) => d.replace("a\n", "A\n"))).toBe("A\rb\rc")
   })
 
-  it("normalizes mixed CRLF and lone CR to CRLF", () => {
-    // mixed is unusual; CRLF wins and lone CR is treated as content
-    expect(roundtrip("a\r\nb\rc")).toBe("a\r\nb\rc")
+  it("normalizes mixed endings to CRLF (dominant style)", () => {
+    expect(roundtrip("a\r\nb\rc", (d) => d.replace("a\n", "A\n"))).toBe("A\r\nb\r\nc")
   })
 
-  it("preserves CRLF when lines are edited (simulated by doc replacement)", () => {
-    const sep = detectSeparator("a\r\nb\r\nc")!
-    const state = EditorState.create({
-      doc: "a\r\nb\r\nc",
-      extensions: [EditorState.lineSeparator.of(sep)],
-    })
-    const edited = state.update({ changes: { from: 0, to: 1, insert: "A" } }).state
-    expect(edited.doc.sliceString(0, edited.doc.length, edited.lineBreak)).toBe("A\r\nb\r\nc")
+  it("doc.toString() matches the LF-normalized value passed in (no UIW mismatch)", () => {
+    const original = "a\r\nb\r\nc"
+    const lf = original.replace(/\r\n|\r/g, "\n")
+    const state = EditorState.create({ doc: lf })
+    expect(state.doc.toString()).toBe(lf)
   })
 })

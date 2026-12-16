@@ -1,5 +1,6 @@
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { CodeEditor } from "../../ui/code-editor"
+import { detectSeparator } from "../../ui/code-editor-utils"
 import { EditActionButtons } from "../../ui/edit-action-buttons"
 import { Typography } from "../../ui/typography"
 import { BinaryNotice } from "./binary-value"
@@ -27,23 +28,27 @@ export default function KeyDetailsString(
   const dispatch = useAppDispatch()
   const [isEditable, setIsEditable] = useState(false)
   const [editedValue, setEditedValue] = useState("")
+  const originalSep = useRef<string | undefined>(undefined)
 
   const handleEdit = () => {
     if (isEditable) {
       setIsEditable(false)
       setEditedValue("")
     } else {
+      originalSep.current = detectSeparator(selectedKeyInfo.elements ?? "")
       setEditedValue(selectedKeyInfo.elements)
       setIsEditable(true)
     }
   }
 
   const handleSave = () => {
+    const sep = originalSep.current
     dispatch(updateKeyRequested({
       connectionId: connectionId,
       key: selectedKey,
       keyType: "string",
-      value: editedValue,
+      // editedValue is LF-only (CodeEditor normalizes internally); re-apply the original separator.
+      value: sep ? editedValue.replace(/\n/g, sep) : editedValue,
     }))
     setIsEditable(false)
     setEditedValue("")

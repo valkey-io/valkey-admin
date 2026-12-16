@@ -1,8 +1,6 @@
-import { useCallback, useMemo } from "react"
-import CodeMirror, { type ReactCodeMirrorProps, type ViewUpdate } from "@uiw/react-codemirror"
-import { EditorState } from "@codemirror/state"
+import { useMemo } from "react"
+import CodeMirror, { type ReactCodeMirrorProps } from "@uiw/react-codemirror"
 import { EditorView } from "@codemirror/view"
-import { detectSeparator } from "./code-editor-utils"
 import { cn } from "@/lib/utils"
 
 const appTheme = EditorView.theme({
@@ -13,26 +11,16 @@ const appTheme = EditorView.theme({
   ".cm-cursor": { borderLeftColor: "var(--foreground)" },
 })
 
-function CodeEditor({ value = "", onChange, extensions = [], basicSetup, className, ...props }: ReactCodeMirrorProps) {
-  // Detect separator once on mount from the initial value.
-  // The component is conditionally rendered, so this is always the original stored value.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const sep = useMemo(() => detectSeparator(value as string), [])
+function CodeEditor({ value = "", extensions = [], basicSetup, className, "aria-label": ariaLabel, ...props }: ReactCodeMirrorProps) {
+  // Normalize to LF so CodeMirror's internal doc.toString() always matches the value prop.
+  // Callers receive LF from onChange; apply detectSeparator + replace at save time if needed.
+  const lfValue = useMemo(() => (value as string).replace(/\r\n|\r/g, "\n"), [value])
 
-  const allExtensions = useMemo(
-    () => [appTheme, ...(sep ? [EditorState.lineSeparator.of(sep)] : []), ...extensions],
-    // sep is stable (computed once); extensions identity is the caller's responsibility
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sep],
-  )
-
-  // Read back via sliceString so the separator set above is used in the output.
-  const handleChange = useCallback((_: string, viewUpdate: ViewUpdate) => {
-    if (onChange) {
-      const { doc, lineBreak } = viewUpdate.state
-      onChange(doc.sliceString(0, doc.length, lineBreak), viewUpdate)
-    }
-  }, [onChange])
+  const allExtensions = useMemo(() => [
+    appTheme,
+    ...(ariaLabel ? [EditorView.contentAttributes.of({ "aria-label": ariaLabel as string })] : []),
+    ...extensions,
+  ], [ariaLabel, extensions])
 
   return (
     <CodeMirror
@@ -50,9 +38,8 @@ function CodeEditor({ value = "", onChange, extensions = [], basicSetup, classNa
         className,
       )}
       extensions={allExtensions}
-      onChange={handleChange}
       theme="none"
-      value={value}
+      value={lfValue}
       {...props}
     />
   )
