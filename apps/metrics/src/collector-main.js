@@ -136,7 +136,8 @@ export const runCollector = async (collector) => {
       otel?.removeNode(nodeId).catch(() => {})
     }
   })
-  const stopTopology = tracker.start(topologyIntervalMs(cfg))
+  const topologyMs = topologyIntervalMs(cfg)
+  const stopTopology = tracker.start(topologyMs)
 
   setupNdjsonCleaner({ ...cfg, nodeDirs: true })
 
@@ -183,7 +184,8 @@ export const runCollector = async (collector) => {
 
   app.get("/health", (req, res) => res.json({ ok: true }))
 
-  app.get("/topology", (req, res) => res.json({ name: collector.name, mode, nodes: tracker.topology() }))
+  // `intervalMs` is how often the collector reads the topology. The server reads `/topology` on it.
+  app.get("/topology", (req, res) => res.json({ name: collector.name, mode, intervalMs: topologyMs, nodes: tracker.topology() }))
 
   app.get("/settings", (req, res) => res.json(effectiveSettings(cfg)))
 

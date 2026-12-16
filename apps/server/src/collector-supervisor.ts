@@ -18,7 +18,7 @@
  */
 import { type ChildProcess, spawn as nodeSpawn, type SpawnOptions } from "node:child_process"
 import path from "node:path"
-import { generateOrchestratorAuthKey } from "valkey-common"
+import { EPIC_FIELD_BOUNDS, generateOrchestratorAuthKey } from "valkey-common"
 import { readCollectorPassword, type CollectorEntry } from "./collector-file"
 import { secretEnvNames, withoutSecrets } from "./child-env"
 
@@ -49,6 +49,8 @@ export type CollectorState = "starting" | "ready" | "error" | "stopped"
 export type CollectorTopology = {
   name: string
   mode: "cluster" | "standalone"
+  /** How often the collector reads its topology, from its merged settings. */
+  intervalMs?: number
   nodes: Array<{ nodeId: string; collected: boolean; [field: string]: unknown }>
 }
 
@@ -112,6 +114,19 @@ export const childEnvFor = ({
     // After the copy of the server env, so the child never gets a shared key.
     ORCHESTRATOR_KEY: key,
   }
+}
+
+/**
+ * The interval of the `/topology` reads: the interval that the collector
+ * reports, from its merged settings. Before its first reply, or with a
+ * value that is not valid, the shortest `poll_ms` of the entry settings.
+ */
+const topologyPollMs = (handle: CollectorHandle): number => {
+  const reported = handle.topology?.intervalMs
+  const { min, max } = EPIC_FIELD_BOUNDS.poll_ms
+  return Number.isInteger(reported) && reported! >= min && reported! <= max
+    ? reported!
+    : topologyIntervalMs(handle.config)
 }
 
 /** The shortest `poll_ms` of an entry's settings, or the config default. */
@@ -287,7 +302,7 @@ export const createCollectorSupervisor = ({
       .catch((err) => log.warn(`Collector ${handle.name}: GET /topology failed: ${(err as Error).message}`))
       .finally(() => {
         if (children.get(handle.name) !== child || handle.state !== "ready") return
-        topologyTimers.set(handle.name, timers.setTimeout(() => pollTopology(handle), topologyIntervalMs(handle.config)))
+        topologyTimers.set(handle.name, timers.setTimeout(() => pollTopology(handle), topologyPollMs(handle)))
       })
   }
 

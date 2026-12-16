@@ -396,6 +396,24 @@ describe("collector supervisor", () => {
     assert.deepStrictEqual(lines.filter((l) => /^Collector \w+ is stopped$/.test(l)).sort(), ["Collector cache is stopped", "Collector prod is stopped"])
   })
 
+  it("reads the topology again on the interval that the collector reports", async () => {
+    const { supervisor, timers } = setup([entries()[0]])
+    const fetched: string[] = []
+    // The entry settings give 2000 ms, and the collector reports 7000 ms.
+    supervisor.setTopologyFetch(async (handle) => {
+      fetched.push(handle.name)
+      return { name: handle.name, mode: "cluster", intervalMs: 7000, nodes: [{ nodeId: "10-0-0-1-7001", collected: true }] }
+    })
+    supervisor.start()
+    supervisor.onRegister("prod", "http://127.0.0.1:41000")
+    await new Promise((r) => setImmediate(r))
+    timers.advance(6999)
+    assert.strictEqual(fetched.length, 1)
+    timers.advance(1)
+    assert.strictEqual(fetched.length, 2)
+    supervisor.stop()
+  })
+
   it("reads the topology of a ready collector on the shortest poll interval", async () => {
     const { supervisor, timers } = setup([entries()[0]])
     const fetched: string[] = []

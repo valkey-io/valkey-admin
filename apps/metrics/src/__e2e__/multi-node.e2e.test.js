@@ -282,6 +282,8 @@ describe.skipIf(!bed)("one collector for a standalone node", () => {
     const { status, body } = await collector.get("/topology")
     expect(status).toBe(200)
     expect(body).toMatchObject({ name: "solo", mode: "standalone" })
+    // The topology interval: the shortest poll_ms of the epics (fastConfig gives 1000 ms).
+    expect(body.intervalMs).toBe(1000)
     expect(body.nodes).toEqual([expect.objectContaining({
       nodeId: nodeIdOf(bed.standalonePort), runId, role: "primary", collected: true,
     })])
