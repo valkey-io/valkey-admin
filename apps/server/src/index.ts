@@ -34,6 +34,7 @@ import { cpuUsageRequested } from "./actions/cpuUsage"
 import { memoryUsageRequested } from "./actions/memoryUsage"
 import { monitorRequested } from "./actions/monitorAction"
 import { unsubscribeAll } from "./node-watchers"
+import { replyToRejectedAction } from "./action-rejected"
 import { Handler, ReduxAction, safeSend, unknownHandler, type WsActionMessage } from "./actions/utils"
 import {
   createMetricsOrchestratorRouter,
@@ -377,6 +378,7 @@ wss.on("connection", (ws: AliveWebSocket) => {
       const resolved = resolveAction(ws.binding, action)
       if (!resolved.ok) {
         console.warn(`Rejected ${action.type}: ${resolved.reason}`)
+        replyToRejectedAction(ws, action, resolved.reason)
         return
       }
       const { ownerKey, state } = resolved

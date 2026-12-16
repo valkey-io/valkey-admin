@@ -96,6 +96,19 @@ export const isAutoResumeEligible = (connection: ConnectionState): boolean => {
   return R.isNil(password)
 }
 
+/**
+ * True when the reconnect epics will send a connect for this connection after
+ * the WebSocket reconnects: `autoReconnectEpic` for a broken connection with
+ * a stored or empty password or IAM, and `autoResumeEpic` for the rest.
+ */
+export const willAutoConnect = (connection: ConnectionState): boolean => {
+  const { status, connectionDetails: { password, authType } } = connection
+  if (status === DISCONNECTED) {
+    return R.isNotNil(password) || authType === "iam" || authType === "gcp-iam"
+  }
+  return isAutoResumeEligible(connection)
+}
+
 // Drops a saved password that isn't known to be encrypted, so it re-prompts on next use.
 export const stripUnencryptedPassword = (connection: ConnectionState): ConnectionState =>
   connection.isPasswordEncrypted === true || !connection.connectionDetails?.password
