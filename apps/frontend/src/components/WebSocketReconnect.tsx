@@ -19,11 +19,15 @@ export function WebSocketReconnect() {
     // redirect to previous location on successful connection
     if (status === CONNECTED) {
       const redirectTo = sessionStorage.getItem("previousLocation") || "/connect"
-      sessionStorage.removeItem("previousLocation")
       // The cluster id in a stored route can be old. The connect reply knows
-      // the current one, so restoreRouteEpic navigates.
-      if (clusterRouteConnection(redirectTo)) dispatch(restoreRouteRequested({ path: redirectTo }))
-      else navigate(redirectTo, { replace: true })
+      // the current one, so restoreRouteEpic navigates. The epic removes the
+      // saved route when the restore ends, so a second drop keeps it.
+      if (clusterRouteConnection(redirectTo)) {
+        dispatch(restoreRouteRequested({ path: redirectTo }))
+        return
+      }
+      sessionStorage.removeItem("previousLocation")
+      navigate(redirectTo, { replace: true })
     }
   }, [status, navigate, dispatch])
 

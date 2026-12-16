@@ -65,13 +65,17 @@ In the web app, the browser does not keep the password across a page reload. Aft
 
 ### Saved pages after a reconnect
 
-After a page reload, or after the connection to the Valkey Admin server comes back, Valkey Admin opens the page that you had open. A cluster page has the cluster id in its address (`/<clusterId>/<connectionId>/...`), and the cluster id can change between two connects. For a cluster page, Valkey Admin waits for the connect reply and opens the page with the cluster id from that reply. It opens the connection page in place of the saved page when:
+A cluster page has the cluster id in its address (`/<clusterId>/<connectionId>/...`), and the cluster id can change between two connects. So Valkey Admin opens a saved cluster page with the cluster id from the connect reply.
 
-- the connection does not reconnect automatically,
-- the server rejects the connect, for example because the web app needs the password again, or
-- no connect reply comes in 10 seconds.
+- **After a page reload**, Valkey Admin shows the connection page at once. When the connection reconnects automatically, the saved page opens after the connect reply. If the connection does not reconnect automatically, you stay on the connection page.
+- **After the connection to the Valkey Admin server comes back**, the reconnect page waits for the connect reply, then opens the saved page. It opens the connection page in place of the saved page when:
+  - the connection does not reconnect automatically,
+  - the server rejects the connect, for example because the web app needs the password again, or
+  - no connect reply comes in 10 seconds.
 
-When the server rejects a request on a page, for example a request for a connection that the browser tab did not open, the page shows the reason from the server.
+  If you open another page during the wait, Valkey Admin keeps that page.
+
+When the server rejects a request on a page, for example a request for a connection that the browser tab did not open, the page shows the reason from the server. The message goes away when you close it, when the connection connects again, or when cluster data for the connection arrives.
 
 ### AWS IAM Authentication
 

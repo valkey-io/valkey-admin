@@ -3,7 +3,7 @@ import { render } from "@testing-library/react"
 import { Provider } from "react-redux"
 import { MemoryRouter } from "react-router"
 import { configureStore, type PayloadAction } from "@reduxjs/toolkit"
-import { CONNECTED, VALKEY } from "@common/src/constants"
+import { CONNECTED, CONNECTING, DISCONNECTED, NOT_CONNECTED, RECONNECTING, VALKEY } from "@common/src/constants"
 import { WebSocketReconnect } from "./WebSocketReconnect"
 import { mockWebSocketState } from "@/test/utils/mocks"
 import history from "@/history"
@@ -75,7 +75,8 @@ describe("WebSocketReconnect", () => {
     expect(mockNavigate).not.toHaveBeenCalled()
     expect(dispatched.filter((a) => a.type === restoreRouteRequested.type).map((a) => a.payload))
       .toEqual([{ path: PATH }])
-    expect(sessionStorage.getItem("previousLocation")).toBeNull()
+    // The epic removes the saved route when the restore ends, so a second drop of the WebSocket keeps it.
+    expect(sessionStorage.getItem("previousLocation")).toBe(PATH)
   })
 })
 
@@ -87,13 +88,16 @@ describe("restoreRouteEpic", () => {
     vi.useFakeTimers()
     navigate.mockClear()
     history.navigate = navigate as never
+    history.location = { pathname: "/reconnect" } as never
     history.refreshedFrom = null
+    sessionStorage.setItem("previousLocation", PATH)
   })
 
   afterEach(() => {
     sub?.unsubscribe()
     vi.useRealTimers()
     history.refreshedFrom = null
+    sessionStorage.clear()
   })
 
   const start = (connections: Record<string, unknown>) => {
@@ -103,7 +107,7 @@ describe("restoreRouteEpic", () => {
   }
 
   const resumable = {
-    status: "RECONNECTING",
+    status: RECONNECTING,
     connectionDetails: { ...details, password: "" },
     connectionHistory: [{ timestamp: 1, event: CONNECTED }],
   }
@@ -114,6 +118,7 @@ describe("restoreRouteEpic", () => {
     expect(history.refreshedFrom).toBe(PATH)
     vi.advanceTimersByTime(9_999)
     expect(navigate).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem("previousLocation")).toBe(PATH)
   })
 
   it("stops waiting when the connect reply arrives", () => {
@@ -123,6 +128,7 @@ describe("restoreRouteEpic", () => {
     store.dispatch(clusterConnectFulfilled({ connectionId: CONN, connectionDetails: { clusterId: NEW } }))
     vi.advanceTimersByTime(10_000)
     expect(navigate).not.toHaveBeenCalledWith("/connect", { replace: true })
+    expect(sessionStorage.getItem("previousLocation")).toBeNull()
   })
 
   it("goes to /connect when no connect reply comes in 10 s", () => {
@@ -131,6 +137,38 @@ describe("restoreRouteEpic", () => {
     vi.advanceTimersByTime(10_000)
     expect(navigate).toHaveBeenCalledWith("/connect", { replace: true })
     expect(history.refreshedFrom).toBeNull()
+    expect(sessionStorage.getItem("previousLocation")).toBeNull()
+  })
+
+  it("does not leave a page that the user opened while it waits, and stops the restore at the timeout", () => {
+    const store = start({ [CONN]: resumable })
+    store.dispatch(restoreRouteRequested({ path: PATH }))
+    history.location = { pathname: "/settings" } as never
+    vi.advanceTimersByTime(10_000)
+    expect(navigate).not.toHaveBeenCalled()
+    expect(history.refreshedFrom).toBeNull()
+    expect(sessionStorage.getItem("previousLocation")).toBeNull()
+  })
+
+  it("keeps waiting when the WebSocket drops again, and restores the route on the next request", () => {
+    const store = start({ [CONN]: resumable })
+    store.dispatch(restoreRouteRequested({ path: PATH }))
+    vi.advanceTimersByTime(6_000)
+    store.dispatch(restoreRouteRequested({ path: PATH }))
+    vi.advanceTimersByTime(6_000)
+    expect(navigate).not.toHaveBeenCalled()
+    expect(history.refreshedFrom).toBe(PATH)
+    expect(sessionStorage.getItem("previousLocation")).toBe(PATH)
+  })
+
+  it("waits for a connection that is connecting, for example after the auto-reconnect timer", () => {
+    const store = start({ [CONN]: { ...resumable, status: CONNECTING } })
+    store.dispatch(restoreRouteRequested({ path: PATH }))
+    expect(navigate).not.toHaveBeenCalled()
+    expect(history.refreshedFrom).toBe(PATH)
+    store.dispatch(clusterConnectFulfilled({ connectionId: CONN, connectionDetails: { clusterId: NEW } }))
+    vi.advanceTimersByTime(10_000)
+    expect(navigate).not.toHaveBeenCalledWith("/connect", { replace: true })
   })
 
   it("goes to /connect when the connection gets connectRejected", () => {
@@ -143,16 +181,17 @@ describe("restoreRouteEpic", () => {
 
   it("goes to /connect at once when the connection does not auto-connect", () => {
     const store = start({
-      [CONN]: { status: "NOT_CONNECTED", connectionDetails: { ...details }, connectionHistory: [], userDisconnected: true },
+      [CONN]: { status: NOT_CONNECTED, connectionDetails: { ...details }, connectionHistory: [], userDisconnected: true },
     })
     store.dispatch(restoreRouteRequested({ path: PATH }))
     expect(navigate).toHaveBeenCalledWith("/connect", { replace: true })
+    expect(sessionStorage.getItem("previousLocation")).toBeNull()
   })
 
   it("waits for a broken passwordless connection, which autoReconnectEpic reconnects", () => {
     const store = start({
       [CONN]: {
-        status: "DISCONNECTED",
+        status: DISCONNECTED,
         connectionDetails: { ...details, password: "" },
         connectionHistory: [{ timestamp: 1, event: CONNECTED }],
       },
@@ -162,9 +201,17 @@ describe("restoreRouteEpic", () => {
     expect(history.refreshedFrom).toBe(PATH)
   })
 
+  it("goes to /connect at once for a broken web connection with no stored password, which does not reconnect", () => {
+    const store = start({
+      [CONN]: { status: DISCONNECTED, connectionDetails: { ...details }, connectionHistory: [{ timestamp: 1, event: CONNECTED }] },
+    })
+    store.dispatch(restoreRouteRequested({ path: PATH }))
+    expect(navigate).toHaveBeenCalledWith("/connect", { replace: true })
+  })
+
   it("waits for a web connection with no stored password, which resumes and gets connectRejected", () => {
     const store = start({
-      [CONN]: { status: "DISCONNECTED", connectionDetails: { ...details }, connectionHistory: [{ timestamp: 1, event: CONNECTED }] },
+      [CONN]: { status: RECONNECTING, connectionDetails: { ...details }, connectionHistory: [{ timestamp: 1, event: CONNECTED }] },
     })
     store.dispatch(restoreRouteRequested({ path: PATH }))
     expect(navigate).not.toHaveBeenCalled()
@@ -182,6 +229,7 @@ describe("restoreRouteEpic", () => {
     const store = start({ [CONN]: { status: CONNECTED, connectionDetails: { ...details, clusterId: NEW } } })
     store.dispatch(restoreRouteRequested({ path: PATH }))
     expect(navigate).toHaveBeenCalledWith(`/${NEW}/${CONN}/dashboard`, { replace: true })
+    expect(sessionStorage.getItem("previousLocation")).toBeNull()
   })
 
   it("ignores a connectRejected for another connection", () => {
