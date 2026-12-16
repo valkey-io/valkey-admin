@@ -54,7 +54,9 @@ export default function KeyDetailsString(
       keyType: "string",
       // If the user typed nothing, dispatch the original bytes unchanged.
       // Otherwise editedValue is LF-only (CodeEditor normalizes internally); re-apply the original separator.
-      value: isDirty.current && sep ? editedValue.replace(/\n/g, sep) : selectedKeyInfo.elements ?? editedValue,
+      value: !isDirty.current
+        ? (selectedKeyInfo.elements ?? editedValue)
+        : (sep ? editedValue.replace(/\n/g, sep) : editedValue),
     }))
     setIsEditable(false)
     setEditedValue("")
