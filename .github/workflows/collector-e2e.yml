@@ -51,6 +51,13 @@ jobs:
           COLLECTOR_E2E_REQUIRED: "1"
         run: npm run test:e2e --workspace=apps/metrics
 
+      # Starts the server's collector supervisor with the collector build
+      # (`apps/metrics/dist`) from the step above.
+      - name: Run the server e2e tests
+        env:
+          COLLECTOR_E2E_REQUIRED: "1"
+        run: npm run test:e2e --workspace=apps/server
+
       - name: Stop the test bed
         if: always()
         run: tools/collector-e2e/stop.sh
