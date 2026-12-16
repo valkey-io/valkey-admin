@@ -45,7 +45,7 @@ function CodeEditor({ value = "", onChange, extensions = [], basicSetup, classNa
       }}
       className={cn(
         "min-h-[100px] w-full rounded-md border border-input bg-transparent",
-        "dark:bg-input/30 text-sm shadow-xs",
+        "dark:bg-input/30 text-sm shadow-xs resize-y overflow-auto",
         "focus-within:ring-[3px] focus-within:ring-ring/50 focus-within:border-ring",
         className,
       )}
