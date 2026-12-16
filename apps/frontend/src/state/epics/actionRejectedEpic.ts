@@ -7,12 +7,18 @@ import { setClusterData } from "../valkey-features/cluster/clusterSlice"
 import type { ConnectionState } from "../valkey-features/connection/connectionSlice"
 import type { Store } from "@reduxjs/toolkit"
 
-/** Show each action that the server rejected, so a page does not wait in silence. */
+/**
+ * Show each action that the server rejected, so a page does not wait in
+ * silence. The toast id is the connection and the reason, so a repeat
+ * replaces the open toast in place of a new one.
+ */
 export const actionRejectedEpic = () =>
   action$.pipe(
     select(actionRejected),
-    tap(({ payload: { reason } }) => {
-      toast.error(`The server rejected the request: ${reason}`)
+    tap(({ payload: { connectionId, reason } }) => {
+      toast.error(`The server rejected the request: ${reason}`, {
+        id: `action-rejected:${connectionId ?? ""}:${reason}`,
+      })
     }),
     ignoreElements(),
   )

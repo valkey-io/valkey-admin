@@ -39,6 +39,7 @@ import { bigKeysRequested } from "../valkey-features/bigkeys/bigKeysSlice.ts"
 import { commandLogsRequested } from "../valkey-features/commandlogs/commandLogsSlice.ts"
 import history, { wasRefreshedFrom, withClusterId } from "../../history.ts"
 import { setClusterData, updateClusterData, stopClusterDataPolling } from "../valkey-features/cluster/clusterSlice.ts"
+import { actionRejected } from "../valkey-features/errors/actionRejectedSlice"
 import { setConfig, updateConfig, updateConfigFulfilled } from "../valkey-features/config/configSlice.ts"
 import { cpuUsageRequested } from "../valkey-features/cpu/cpuSlice.ts"
 import { memoryUsageRequested } from "../valkey-features/memory/memorySlice.ts"
@@ -661,7 +662,13 @@ export const monitorEpic = () =>
     ignoreElements(),
   )
 
-// Epic to poll cluster data every 5 seconds for a given clusterId 
+/**
+ * Poll the cluster data every 5 s for a cluster page. Stop when the page
+ * stops it, or when the server rejects the request of this connection, for
+ * example for a cluster id in the address that is not the connection's own.
+ * The same request can only get the same rejection. The next page visit
+ * starts the polling again.
+ */
 export const clusterDataPollingEpic = () =>
   action$.pipe(
     select(updateClusterData),
@@ -674,9 +681,15 @@ export const clusterDataPollingEpic = () =>
               getSocket().next({ type: setClusterData.type, payload: { clusterId, connectionId } })
             }),
             takeUntil(
-              action$.pipe(
-                select(stopClusterDataPolling),
-                filter((a) => a.payload.clusterId === clusterId),
+              merge(
+                action$.pipe(
+                  select(stopClusterDataPolling),
+                  filter((a) => a.payload.clusterId === clusterId),
+                ),
+                action$.pipe(
+                  select(actionRejected),
+                  filter((a) => a.payload.actionType === setClusterData.type && a.payload.connectionId === connectionId),
+                ),
               ),
             ),
             ignoreElements(),
