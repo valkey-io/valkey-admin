@@ -6,7 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import { GlideClient, GlideClusterClient, InfoOptions } from "@valkey/valkey-glide"
 import {
-  buildConnectionId, KEY_EVICTION_POLICY, VALKEY,
+  buildConnectionId, buildNormalizedConnectionId, KEY_EVICTION_POLICY, VALKEY,
   gcpTokenRefreshInternals as refreshInternals, registerGcpTokenRefresh, unregisterGcpTokenRefresh
 } from "valkey-common"
 import { GoogleAuth } from "google-auth-library"
@@ -19,7 +19,7 @@ import {
 import { checkJsonModuleAvailability } from "../check-json-module"
 import { ConnectionDetails } from "../actions/connection"
 import { createOwnerState, type OwnerState } from "../owner"
-import { _resetClusterRecords as resetClusterRecords, allClusterRecords, clusterRecordOf } from "../cluster-records"
+import { _resetClusterRecords as resetClusterRecords, allClusterRecords, clusterRecordOf, seedNodeIdOf } from "../cluster-records"
 import { _reset as resetNodeWatchers } from "../node-watchers"
 import { setCollectorDeps, type CollectorDeps } from "../cluster-id"
 import { mockAuthProbe, wrongPassReply } from "./auth-probe-mock"
@@ -688,6 +688,20 @@ describe("connectToValkey", () => {
       { id: REPLICA_1, host: "192.168.1.2", port: 6379 },
     ])
     assert.deepStrictEqual([...nodeIds].sort(), [NODE_1, NODE_2, NODE_3, REPLICA_1].sort())
+  })
+
+  it("keys each primary like the connection id and the collector: lower case, so a mixed-case host finds its seed", async () => {
+    const reply = [
+      [0, 8191, ["Valkey-0.Example", 6379, NODE_1]],
+      [8192, 16383, ["Valkey-1.Example", 6379, NODE_2]],
+    ]
+    const client = { customCommand: async () => reply } as any
+    const { discoveredClusterNodes } = await discoverCluster(client, { connectionDetails: DEFAULT_PAYLOAD.connectionDetails })
+    assert.deepStrictEqual(Object.keys(discoveredClusterNodes), ["valkey-0-example-6379", "valkey-1-example-6379"])
+    // The host keeps the case that the node announces.
+    assert.strictEqual(discoveredClusterNodes["valkey-1-example-6379"].host, "Valkey-1.Example")
+    const connectionId = buildNormalizedConnectionId("Valkey-1.Example", 6379)
+    assert.strictEqual(seedNodeIdOf(discoveredClusterNodes as never, connectionId), "valkey-1-example-6379")
   })
 
   for (const [name, badId, position] of [

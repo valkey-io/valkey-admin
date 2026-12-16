@@ -2,7 +2,7 @@ import net from "node:net"
 import { InfoOptions } from "@valkey/valkey-glide"
 import { Subject, timer } from "rxjs"
 import { exhaustMap } from "rxjs/operators"
-import { buildNormalizedConnectionId, isRunId, isValkeyNodeId, toNodeId } from "valkey-common"
+import { isRunId, isValkeyNodeId, nodeIdOf } from "valkey-common"
 
 /** The most nodes that one topology may have. A larger reply is not valid. */
 export const MAX_TOPOLOGY_NODES = 1000
@@ -20,8 +20,8 @@ export class TopologyError extends Error {
 const HEALTH = new Set(["online", "failed", "loading"])
 const HOSTNAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,252})$/
 
-/** The node id of an address, as the server builds it: `<host>-<port>`, sanitized, with the host in lower case. */
-export const nodeIdOf = (host, port) => toNodeId(buildNormalizedConnectionId(host, port))
+/** The node id of an address, the same as the server's topology key (`nodeIdOf` in `valkey-common`). */
+export { nodeIdOf }
 
 const isHost = (value) => typeof value === "string" && (HOSTNAME.test(value) || net.isIP(value) !== 0)
 const isPort = (value) => Number.isInteger(value) && value >= 1 && value <= 65535

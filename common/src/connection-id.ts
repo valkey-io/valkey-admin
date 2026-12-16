@@ -103,3 +103,10 @@ export const buildNormalizedConnectionId = (host: string, port: number | string,
     return buildConnectionId(host, port, db)
   }
 }
+
+/**
+ * The node id of a cluster node, from its host and port: the db-less id of
+ * `buildNormalizedConnectionId`, so the host is in lower case. The server keys
+ * the cluster topology by it, and the collector keys its nodes by it.
+ */
+export const nodeIdOf = (host: string, port: number | string): string => toNodeId(buildNormalizedConnectionId(host, port))

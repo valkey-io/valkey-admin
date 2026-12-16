@@ -2,7 +2,7 @@ import { GlideClient, GlideClusterClient, InfoOptions, ServerCredentials, Servic
 import WebSocket from "ws"
 import { VALKEY } from "valkey-common"
 import {
-  isRunId, isValidDatabaseIndex, isValkeyNodeId, normalizeEndpoint, sanitizeUrl, type Endpoint
+  isRunId, isValidDatabaseIndex, isValkeyNodeId, nodeIdOf, normalizeEndpoint, type Endpoint
 } from "valkey-common"
 import {
   assertIamTransport, mintGcpAccessToken, registerGcpTokenRefresh, signElastiCacheIamToken, unregisterGcpTokenRefresh
@@ -750,7 +750,9 @@ export async function discoverCluster(
       const [primary, ...replicas] = rawNodes.map(readSlotNode)
       clusterId ??= primary.id
       nodeIds.add(primary.id)
-      const primaryKey = sanitizeUrl(`${primary.host}-${primary.port}`)
+      // The same key as the connection id and the collector node id: the
+      // normalized (lower-case) host and the port.
+      const primaryKey = nodeIdOf(primary.host, primary.port)
 
       if (!Object.hasOwn(discoveredClusterNodes, primaryKey)) {
         discoveredClusterNodes[primaryKey] = {
