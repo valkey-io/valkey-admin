@@ -20,6 +20,9 @@ import { type ChildProcess, spawn as nodeSpawn, type SpawnOptions } from "node:c
 import path from "node:path"
 import { generateOrchestratorAuthKey } from "valkey-common"
 import { readCollectorPassword, type CollectorEntry } from "./collector-file"
+import { secretEnvNames, withoutSecrets } from "./child-env"
+
+export { COLLECTOR_SECRET_ENV, collectorPasswordEnvNames, secretEnvNames, withoutSecrets } from "./child-env"
 
 /** The exit code of a collector whose account failed AUTH on the seed (`EX_CONFIG`). */
 export const AUTH_FAILED_EXIT_CODE = 78
@@ -32,21 +35,6 @@ const DEFAULT_TOPOLOGY_MS = 5_000
 
 /** The prefix of the register and ping subject of a configured collector. */
 export const COLLECTOR_SUBJECT_PREFIX = "collector:"
-
-/**
- * Variables that no collector child and no MCP child may get: the user
- * credentials of the old env connection, the shared orchestrator key, and
- * the WebSocket and MCP tokens.
- */
-export const COLLECTOR_SECRET_ENV = [
-  "VALKEY_USERNAME",
-  "VALKEY_PASSWORD",
-  "ORCHESTRATOR_KEY",
-  "ELECTRON_WS_TOKEN",
-  "VALKEY_ADMIN_WS_TOKEN",
-  "VALKEY_ADMIN_MCP_TOKEN",
-  "VALKEY_ADMIN_MCP_PASSWORD",
-] as const
 
 export type CollectorState = "starting" | "ready" | "error" | "stopped"
 
@@ -69,26 +57,6 @@ export type CollectorHandle = {
   topology: CollectorTopology | undefined
 }
 
-/** The variables that hold a collector password: each `passwordEnv` of the collector file. */
-export const collectorPasswordEnvNames = (entries: CollectorEntry[]): Set<string> => new Set<string>(
-  entries.flatMap(({ auth }) => (auth.type === "password" && auth.passwordEnv ? [auth.passwordEnv] : [])),
-)
-
-/**
- * The variable names to remove from a collector child env: the fixed list
- * and every collector password variable. Only for collector children. The
- * MCP child and the per-user collectors need some of the fixed list, so they
- * remove only `collectorPasswordEnvNames`.
- */
-export const secretEnvNames = (entries: CollectorEntry[]): Set<string> => new Set<string>([
-  ...COLLECTOR_SECRET_ENV,
-  ...collectorPasswordEnvNames(entries),
-])
-
-/** A copy of `env` with no variable in `secrets`. */
-export const withoutSecrets = (env: NodeJS.ProcessEnv, secrets: Set<string>): NodeJS.ProcessEnv =>
-  Object.fromEntries(Object.entries(env).filter(([name]) => !secrets.has(name)))
-
 /** The env of one collector child. */
 export const childEnvFor = ({
   entry, password, key, dataDir, baseConfigPath, serverPort, baseEnv = process.env, secrets,
@@ -100,7 +68,7 @@ export const childEnvFor = ({
   baseConfigPath: string
   serverPort: number
   baseEnv?: NodeJS.ProcessEnv
-  secrets: Set<string>
+  secrets: ReadonlySet<string>
 }): NodeJS.ProcessEnv => {
   const { auth } = entry
   return {
@@ -124,9 +92,6 @@ export const childEnvFor = ({
       VALKEY_ADMIN_COLLECTOR_REPLICATION_GROUP_ID: auth.replicationGroupId,
     }),
     ...(entry.settings && { VALKEY_ADMIN_COLLECTOR_SETTINGS: JSON.stringify(entry.settings) }),
-    // The per-user collectors still export the same nodes, so the configured
-    // collectors keep OTel off until they replace the per-user collectors.
-    METRICS_OTEL_ENABLED: "false",
     // After the copy of the server env, so the child never gets a shared key.
     ORCHESTRATOR_KEY: key,
   }

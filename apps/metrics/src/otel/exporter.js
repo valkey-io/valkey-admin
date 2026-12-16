@@ -49,32 +49,6 @@ export const exportIntervalMs = (cfg) => {
 }
 
 /**
- * The resource that identifies this collector's Valkey node.
- *
- * Every attribute comes from the node, never from the process, so a collector
- * that the server restarts keeps exporting the same series.
- *
- * Cluster id: this collector exports one node and does not know its cluster, so
- * `service.namespace` is not set here. An operator can set it with
- * OTEL_RESOURCE_ATTRIBUTES. When collectors become one per cluster, the cluster
- * id goes here as `service.namespace`.
- */
-export const buildResource = ({ env, nodeId }) => {
-  const own = {
-    "service.name": "valkey",
-    "service.instance.id": nodeId,
-    "db.system.name": "valkey",
-    "server.address": env.VALKEY_HOST,
-    "server.port": Number(env.VALKEY_PORT),
-    ...(env.POD_NAME && { "k8s.pod.name": env.POD_NAME }),
-    ...(env.POD_NAMESPACE && { "k8s.namespace.name": env.POD_NAMESPACE }),
-  }
-  // envDetector reads OTEL_RESOURCE_ATTRIBUTES and OTEL_SERVICE_NAME. The node
-  // identity is merged last, so the environment cannot replace it.
-  return detectResources({ detectors: [envDetector] }).merge(resourceFromAttributes(own))
-}
-
-/**
  * The resource of one node of a collector for a cluster or a standalone node.
  *
  * `service.namespace` is the collector name, and it replaces any value from
@@ -214,35 +188,6 @@ const otelIntervalOrNull = ({ cfg, env, log }) => {
     return null
   }
   return intervalMs
-}
-
-/**
- * Starts the export when METRICS_OTEL_ENABLED is "true" and there is data to
- * export. Returns `null` otherwise, and nothing OTel-related is created.
- */
-export const maybeStartOtel = ({ cfg, env, nodeId, log }) => {
-  const intervalMs = otelIntervalOrNull({ cfg, env, log })
-  if (intervalMs == null) return null
-
-  const cache = makeInfoCache()
-  let otel
-  try {
-    otel = startOtelExporter({ intervalMs, resource: buildResource({ env, nodeId }), cache, log })
-  } catch (err) {
-    // Export must never stop collection, so an SDK setup error turns export off.
-    log.error(`OTel metrics export is off: it could not start: ${describe(err)}`)
-    return null
-  }
-  log.info(`OTel metrics export is on, every ${intervalMs} ms`)
-
-  return {
-    onInfo: (kind, data) => {
-      if (kind === MEMORY) cache.setMemory(data)
-      else if (kind === CPU) cache.setCpu(data)
-    },
-    forceFlush: otel.forceFlush,
-    shutdown: otel.shutdown,
-  }
 }
 
 /**

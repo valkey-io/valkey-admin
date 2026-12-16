@@ -21,6 +21,7 @@ import KeyDetails from "../key-browser/key-details/key-details"
 import RouteContainer from "../ui/route-container"
 import { Button } from "../ui/button"
 import { Typography } from "../ui/typography"
+import { CollectorAccessNotice } from "../ui/collector-access-notice"
 import type { RootState } from "@/store"
 import { commandLogsRequested, selectCommandLogs, selectCommandLogsNodeErrors } from "@/state/valkey-features/commandlogs/commandLogsSlice"
 import { useAppDispatch } from "@/hooks/hooks"
@@ -40,6 +41,8 @@ import {
 } from "@/state/valkey-features/monitor/monitorSlice"
 import { selectConnectionDetails, selectClusterAlias } from "@/state/valkey-features/connection/connectionSelectors"
 import { getKeyTypeRequested } from "@/state/valkey-features/keys/keyBrowserSlice"
+import { selectFeatureAccess } from "@/state/valkey-features/collectorAccess/collectorAccessSlice"
+import { useCollectorAccess } from "@/hooks/useCollectorAccess"
 import { selectKeys } from "@/state/valkey-features/keys/keyBrowserSelectors"
 
 type TabType = "hot-keys" | "big-keys" | "command-logs"
@@ -76,6 +79,13 @@ export const ActivityView = () => {
   // db-suffixed connectionId.)
   const nodeId = toNodeId(id!)
   const targetId = clusterId ?? nodeId
+  useCollectorAccess({ connectionId: id, clusterId, page: "activity" })
+  const accessOf = (feature: string) => selectFeatureAccess({ connectionId: id, page: "activity", feature })
+  const commandLogsAccess = useSelector(accessOf("commandLogs"))
+  const bigKeysAccess = useSelector(accessOf("bigKeys"))
+  const hotKeysSlotsAccess = useSelector(accessOf("hotKeysSlots"))
+  const hotKeysMonitorAccess = useSelector(accessOf("hotKeysMonitor"))
+  const monitorAccess = useSelector(accessOf("monitor"))
   const commandLogsSlowData = useSelector((state: RootState) => selectCommandLogs(targetId, COMMANDLOG_TYPE.SLOW)(state))
   const commandLogsLargeRequestData = useSelector((state: RootState) => selectCommandLogs(targetId, COMMANDLOG_TYPE.LARGE_REQUEST)(state))
   const commandLogsLargeReplyData = useSelector((state: RootState) => selectCommandLogs(targetId, COMMANDLOG_TYPE.LARGE_REPLY)(state))
@@ -95,11 +105,15 @@ export const ActivityView = () => {
   const monitorRunning = useSelector((state: RootState) =>
     clusterId ? selectClusterMonitorRunning(clusterId)(state) : selectMonitorRunning(nodeId)(state),
   )
-  const monitorError = useSelector(selectMonitorError(nodeId))
+  const monitorError = useSelector(selectMonitorError(targetId))
   const connectionDetails = useSelector((state: RootState) => selectConnectionDetails(id!)(state))
   const clusterAlias = useSelector(selectClusterAlias(id!))
   const useHotSlots = isLfuPolicy(connectionDetails?.keyEvictionPolicy) && connectionDetails?.clusterSlotStatsEnabled
   const keys: KeyInfo[] = useSelector(selectKeys(id!))
+  const hotKeysAccess = useHotSlots ? hotKeysSlotsAccess : hotKeysMonitorAccess
+  // A notice for a feature that is not allowed. `not-ready` keeps the normal loading view.
+  const blocked = (access: typeof commandLogsAccess) =>
+    (access && access.state !== "allowed" && access.state !== "not-ready" ? access : undefined)
 
   useEffect(() => {
     if (id) {
@@ -260,7 +274,7 @@ export const ActivityView = () => {
             )}
             {!useHotSlots && (
               <Button
-                disabled={monitorRunning}
+                disabled={monitorRunning || !!blocked(monitorAccess)}
                 onClick={() => setConfigOpen(true)}
                 size={"sm"}
                 variant={"default"}
@@ -352,7 +366,13 @@ export const ActivityView = () => {
       </div>
 
       {/* Tab Content */}
-      {activeTab === "command-logs" ? (
+      {activeTab === "command-logs" && blocked(commandLogsAccess) ? (
+        <CollectorAccessNotice access={blocked(commandLogsAccess)} />
+      ) : activeTab === "big-keys" && blocked(bigKeysAccess) ? (
+        <CollectorAccessNotice access={blocked(bigKeysAccess)} />
+      ) : activeTab === "hot-keys" && blocked(hotKeysAccess) ? (
+        <CollectorAccessNotice access={blocked(hotKeysAccess)} />
+      ) : activeTab === "command-logs" ? (
         <div className="flex-1 h-full overflow-hidden border border-input rounded-md shadow-xs">
           <CommandLogTable
             data={getCurrentCommandLogData()}

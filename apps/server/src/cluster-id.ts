@@ -19,7 +19,7 @@
 import { isRunId, type Endpoint } from "valkey-common"
 import { findRecord, primaryNodeIds, recordFor, type ClusterRecord } from "./cluster-records"
 import type { CollectorHandle } from "./collector-supervisor"
-import type { ClusterNodeMap } from "./metrics-orchestrator"
+import type { ClusterNodeMap } from "./cluster-records"
 
 /** The longest wait for a configured collector that has no topology yet. */
 export const COLLECTOR_WAIT_MS = 10_000

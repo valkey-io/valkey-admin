@@ -19,15 +19,30 @@
  * A record named after a collector is never matched by rules 2 and 3.
  * A match shares only the topology and the name, never a client. The record
  * goes away when its last member leaves.
- *
- * For now, each member owner keeps a copy of the topology in its
- * `clusterNodesRegistry`, for the old readers (per-user collectors, data
- * actions). `setTopology` and `leaveRecord` keep the copies in step.
  */
 import crypto from "node:crypto"
 import { isValkeyNodeId, normalizeEndpoint, toNodeId, type Endpoint } from "valkey-common"
-import type { ClusterNodeMap } from "./metrics-orchestrator"
 import type { OwnerState } from "./owner"
+
+/** One primary of a cluster topology, from `CLUSTER SLOTS`, with the connection's auth fields. */
+export type NodeInfo = {
+  /** The Valkey node id (40 hex), when it came from `CLUSTER SLOTS`. */
+  id?: string;
+  host: string;
+  port: number | string;
+  username?: string;
+  password?: string;
+  tls: boolean;
+  verifyTlsCertificate: boolean;
+  caCertPath?: string;
+  replicas?: { id: string; host: string; port: number }[];
+  authType?: "password" | "iam" | "gcp-iam";
+  awsRegion?: string;
+  awsReplicationGroupId?: string;
+}
+
+/** The primaries of a cluster, keyed by node id (`<host>-<port>`). */
+export type ClusterNodeMap = Record<string, NodeInfo>;
 
 /** A server id: `~` and 8 characters from `[a-z0-9]`. A collector name cannot start with `~`. */
 export const SERVER_ID_PATTERN = /^~[a-z0-9]{8}$/
@@ -139,36 +154,28 @@ export const recordFor = ({ identity, topology, collectorName }: {
 
 const memberKey = (ownerKey: string, connectionId: string) => `${ownerKey}|${connectionId}`
 
-/** Add a connection to a record, and write the record's topology into its owner's view. */
+/** Add a connection to a record. */
 export const joinRecord = (record: ClusterRecord, member: RecordMember): void => {
   record.members.set(memberKey(member.owner.ownerKey, member.connectionId), member)
   record.lastConnectAt = ++connectSeq
-  member.owner.clusterNodesRegistry.set(record.clusterId, record.topology)
 }
 
-/** Replace the topology and the node ids together, and every member owner's view. */
+/** Replace the topology and the node ids together. */
 export const setTopology = (record: ClusterRecord, topology: ClusterNodeMap): void => {
   record.topology = topology
   record.nodeIds = primaryNodeIds(topology)
-  for (const { owner } of record.members.values()) owner.clusterNodesRegistry.set(record.clusterId, topology)
 }
 
 /**
- * Remove a connection from its record. When the owner has no member left in
- * the record, its view and its stored password for the record go. When the
- * record has no member left, it goes. Returns true when the owner left the
- * record, so the caller can clear the owner's samples.
+ * Remove a connection from its record. When the record has no member left,
+ * it goes. Returns true when the owner has no member left in the record, so
+ * the caller can clear the owner's samples.
  */
 export const leaveRecord = (owner: OwnerState, connectionId: string, clusterId: string): boolean => {
   const byId = clusters.get(owner.identity)
   const record = byId?.get(clusterId)
   if (!record || !record.members.delete(memberKey(owner.ownerKey, connectionId))) return false
-  // By key: callers pass copies of the owner state (`{ ...state, ... }`) that share its maps.
   const ownerLeft = ![...record.members.values()].some((m) => m.owner.ownerKey === owner.ownerKey)
-  if (ownerLeft) {
-    owner.clusterNodesRegistry.delete(clusterId)
-    owner.clusterCredentials.delete(clusterId)
-  }
   if (record.members.size === 0) {
     byId!.delete(clusterId)
     if (byId!.size === 0) clusters.delete(owner.identity)
@@ -179,13 +186,9 @@ export const leaveRecord = (owner: OwnerState, connectionId: string, clusterId: 
 export const clusterRecordOf = (identity: string, clusterId: string): ClusterRecord | undefined =>
   clusters.get(identity)?.get(clusterId)
 
-/**
- * The topology of the cluster of `clusterId` for `owner`: the record's, or the
- * owner's own view when the cluster has no record (the env owner's
- * preconfigured cluster).
- */
+/** The topology of the cluster of `clusterId` for `owner`, from its record. */
 export const topologyOf = (owner: OwnerState, clusterId: string): ClusterNodeMap | undefined =>
-  clusterRecordOf(owner.identity, clusterId)?.topology ?? owner.clusterNodesRegistry.get(clusterId)
+  clusterRecordOf(owner.identity, clusterId)?.topology
 
 /** True when `nodeId` names a primary in `topology`. Only own keys count. */
 export const isPrimaryOf = (topology: ClusterNodeMap | undefined, nodeId: unknown): nodeId is string =>

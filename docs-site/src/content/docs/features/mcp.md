@@ -84,7 +84,7 @@ In Claude Code, run `/mcp` to confirm the entry is connected, then ask for the b
 
 ## Read-only Valkey user
 
-Connect as a dedicated Valkey user that can see key names, types and sizes, but cannot read values or write. The rule allows only the commands the tools and the metrics collector use. Rules apply in order: `-@dangerous` must come after `+@connection`, to take away `CLIENT KILL` and `CLIENT LIST`:
+Connect as a dedicated Valkey user that can see key names, types and sizes, but cannot read values or write. The rule allows only the commands the tools use. Rules apply in order: `-@dangerous` must come after `+@connection`, to take away `CLIENT KILL` and `CLIENT LIST`:
 
 ```
 ACL SETUSER mcp_readonly reset on >password ~* +@connection -@dangerous +dbsize +scan +type +ttl +memory|usage +object|freq +hlen +llen +scard +zcard +xlen +info +memory|stats +cluster|slots +cluster|slot-stats +commandlog|get +command|info
@@ -97,11 +97,11 @@ ACL SETUSER mcp_readonly reset on >password ~* +@connection -@dangerous +dbsize 
 | `HLEN`, `LLEN`, `SCARD`, `ZCARD`, `XLEN` | Element counts in key metadata |
 | `INFO`, `MEMORY STATS` | Server info and the dashboard data |
 | `CLUSTER SLOTS`, `CLUSTER SLOT-STATS` | Finding cluster nodes, cluster topology, hot keys |
-| `COMMANDLOG GET`, `COMMAND INFO` | The metrics collector, command logs |
+| `COMMANDLOG GET`, `COMMAND INFO` | Command logs |
 
 The rule starts with `reset`, so it always produces the same read-only user, even when run again. If a user with that name already exists, it loses its earlier grants and passwords, and any client that logs in as it stops working. Pick a user name that nothing else uses.
 
-The MCP user is a separate Valkey identity, so Valkey Admin runs its own metrics collectors for it, about 150 MB of RAM per primary node, even when the UI already monitors the same deployment. See [Resource Sizing](/deployment/resource-sizing/).
+The tools that read collector data (server info, big keys, hot keys, command logs) read the shared [collectors](/configuration/collectors/). They need a collector for the target in the collector file.
 
 - Reading values, such as `GET`, `HGETALL` or `JSON.GET`, is blocked. Writes, `FLUSHALL`, `CONFIG GET`, `CONFIG SET`, `KEYS`, `MONITOR` and `CLIENT KILL` stay blocked.
 - `COMMANDLOG GET` is allowed for command logs. Valkey keeps up to 128 bytes of each argument of slow or large commands in that log, so parts of values can appear there. `get_command_logs` returns only the command name and argument count.

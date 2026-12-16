@@ -1,146 +1,111 @@
 import { type WebSocket } from "ws"
-import { VALKEY, type MonitorAction, type NodeReplyId, toNodeId } from "valkey-common"
-import {
-  withDeps,
-  type Deps,
-  collectorFeaturesDisabled,
-  collectorFetch,
-  collectorTargetFor,
-  type CollectorTarget,
-  KUBERNETES_METRICS_UNAVAILABLE
-} from "./utils"
-import { getOtherWatchers, scopedId } from "../node-watchers"
+import { VALKEY, MONITOR_ACTION, toNodeId } from "valkey-common"
+import { withDeps, type Deps, collectorFetch, safeSend } from "./utils"
+import { accessSessions, denialText, featureGate, targetOf, type AccessDenied } from "../user-collectors"
+import type { OwnerState } from "../owner"
+
+/** The state of the shared MONITOR run of one collector, from `GET /monitor`. */
+type CollectorMonitorState = {
+  running: boolean
+  startedBy: string | null
+  startedAt: number | null
+  stoppedBy: string | null
+  stoppedAt: number | null
+  willCompleteAt: number | null
+  nodes?: Array<{ nodeId: string; lastRunAt?: number | null; error?: string | null }>
+}
 
 type MonitorResponse = {
   monitorRunning: boolean
   checkAt: number | null
   startedAt: number | null
-  error?: string
+  startedBy: string | null
+  stoppedAt: number | null
+  stoppedBy: string | null
+  willCompleteAt: number | null
+  nodes: Array<{ nodeId: string; lastRunAt: number | null; error: string | null }>
 }
 
 /**
- * Monitor stores state per node. Every reply also names the connection of the
- * request, so the banner can send its Stop and settings actions with a bound
- * `connectionId`.
+ * One reply for each collector: `{ connectionId, clusterId }` for a cluster,
+ * `{ connectionId, nodeId }` for standalone, where `nodeId` is the db-less
+ * node id of the connection (the frontend key).
  */
-type MonitorReplyId = NodeReplyId & { connectionId: string }
+type MonitorReplyId = { connectionId: string; clusterId: string } | { connectionId: string; nodeId: string }
 
-const sendMonitorFulfilled = (
-  ws: WebSocket,
-  replyId: MonitorReplyId,
-  parsedResponse: MonitorResponse,
-) => {
-  ws.send(
-    JSON.stringify({
-      type: VALKEY.MONITOR.monitorFulfilled,
-      payload: {
-        ...replyId,
-        parsedResponse,
-      },
-    }),
-  )
+const replyIdOf = (owner: OwnerState, connectionId: string): MonitorReplyId => {
+  const clusterId = owner.clients.get(connectionId)?.clusterId
+  return clusterId ? { connectionId, clusterId } : { connectionId, nodeId: toNodeId(connectionId) }
 }
 
-const sendMonitorError = (
-  ws: WebSocket,
-  replyId: MonitorReplyId,
-  error: unknown,
-) => {
-  console.error(error)
-  ws.send(
-    JSON.stringify({
-      type: VALKEY.MONITOR.monitorError,
-      payload: {
-        ...replyId,
-        error: error instanceof Error ? error.message : String(error),
-      },
-    }),
-  )
+const toResponse = (state: CollectorMonitorState): MonitorResponse => ({
+  monitorRunning: state.running,
+  checkAt: state.willCompleteAt,
+  startedAt: state.startedAt,
+  startedBy: state.startedBy,
+  stoppedAt: state.stoppedAt,
+  stoppedBy: state.stoppedBy,
+  willCompleteAt: state.willCompleteAt,
+  nodes: (state.nodes ?? []).map(({ nodeId, lastRunAt, error }) => ({ nodeId, lastRunAt: lastRunAt ?? null, error: error ?? null })),
+})
+
+const sendMonitorFulfilled = (ws: WebSocket, replyId: MonitorReplyId, parsedResponse: MonitorResponse) => {
+  safeSend(ws, JSON.stringify({ type: VALKEY.MONITOR.monitorFulfilled, payload: { ...replyId, parsedResponse } }))
 }
 
+const sendMonitorError = (ws: WebSocket, replyId: MonitorReplyId, error: unknown, denied?: AccessDenied) => {
+  if (!denied) console.error(error)
+  safeSend(ws, JSON.stringify({
+    type: VALKEY.MONITOR.monitorError,
+    payload: {
+      ...replyId,
+      error: error instanceof Error ? error.message : String(error),
+      ...(denied && { errorKind: "collector-access", accessState: denied.state }),
+    },
+  }))
+}
+
+/**
+ * MONITOR status, start and stop of the shared run of the connection's
+ * collector. A start or a stop names the Valkey user of the connection, not a
+ * user from the browser. The new state goes to every other socket whose own
+ * verdict allows MONITOR on that collector, with that socket's connection.
+ */
 export const monitorRequested = withDeps<Deps, void>(
-  async ({ ws, metricsServerMap, action, clusterNodesRegistry, ownerKey, ownerState }) => {
-    // Resolved against a bound connection, so the owner is known.
-    if (ownerKey === undefined) return
-    const { connectionId, clusterId, monitorAction } = action.payload
-    if (collectorFeaturesDisabled()) {
-      const nodeId = toNodeId(connectionId)
-      const replyId = typeof clusterId === "string" && clusterId ? { connectionId, clusterId, nodeId } : { connectionId, nodeId }
-      sendMonitorError(ws, replyId, new Error(KUBERNETES_METRICS_UNAVAILABLE))
+  async ({ ws, action, ownerState }) => {
+    if (!ownerState) return
+    const { connectionId, monitorAction } = action.payload
+    const replyId = replyIdOf(ownerState, connectionId)
+
+    const gate = await featureGate(ws, ownerState, connectionId, "monitor")
+    if ("denied" in gate) {
+      sendMonitorError(ws, replyId, new Error(denialText(gate.denied)), gate.denied)
       return
     }
-    // Internal restriction used by the save flow to toggle only the nodes
-    // whose config push succeeded.
-    const restrictToNodeIds = action.payload.targetNodeIds as string[] | undefined
+    const { handle } = gate
+    const user = ownerState.clients.get(connectionId)?.valkeyUser
+    const change = monitorAction === MONITOR_ACTION.START || monitorAction === MONITOR_ACTION.STOP
 
-    if (typeof clusterId === "string") {
-      const allNodeIds = Object.keys(clusterNodesRegistry.get(clusterId) ?? {})
-      const targetNodeIds = restrictToNodeIds
-        ? allNodeIds.filter((id) => restrictToNodeIds.includes(id))
-        : allNodeIds
-      const registered = targetNodeIds.filter((id) => metricsServerMap.has(id))
-      await Promise.all(registered.map((nodeId) =>
-        runMonitorForNode(
-          ws, collectorTargetFor(nodeId, metricsServerMap, ownerState), monitorAction, { connectionId, clusterId, nodeId },
-          scopedId(ownerKey, nodeId),
-        ),
-      ))
-    } else {
-      // Standalone path. Monitor state is keyed by the db-less nodeId.
-      const nodeId = toNodeId(connectionId)
-      await runMonitorForNode(
-        ws, collectorTargetFor(nodeId, metricsServerMap, ownerState), monitorAction, { connectionId, nodeId }, scopedId(ownerKey, connectionId),
-      )
-    }
-  })
+    try {
+      console.debug(`[Monitor] ${String(monitorAction)} on collector ${handle.name}`)
+      const response = change
+        ? await collectorFetch(targetOf(handle), "POST", `/monitor/${monitorAction === MONITOR_ACTION.START ? "start" : "stop"}`, {}, { user })
+        : await collectorFetch(targetOf(handle), "GET", "/monitor")
+      const body = await response.json() as CollectorMonitorState & { error?: string }
+      if (!response.ok) {
+        sendMonitorError(ws, replyId, new Error(body.error ?? `HTTP ${response.status}`))
+        return
+      }
+      const parsedResponse = toResponse(body)
+      sendMonitorFulfilled(ws, replyId, parsedResponse)
 
-/**
- * Issue a single node's monitor request and emit the reply.
- * @param replyId  the explicit id-space for the reply payload
- * @param watcherId the id watchers are subscribed under (db-suffixed
- *   `connectionId` on standalone, db-less `nodeId` on cluster)
- */
-async function runMonitorForNode(
-  ws: WebSocket,
-  target: CollectorTarget,
-  monitorAction: unknown,
-  replyId: MonitorReplyId,
-  watcherId: string,
-) {
-  if (!target.uri) {
-    sendMonitorError(ws, replyId, new Error("Metrics server URI not found"))
-    return
-  }
-
-  try {
-    console.debug(`[Monitor] ${monitorAction} request to /monitor for node:`, replyId.nodeId)
-    const response = await collectorFetch(target, "GET", "/monitor", { action: monitorAction as MonitorAction })
-    const parsedResponse: MonitorResponse = await response.json() as MonitorResponse
-
-    if (!response.ok) {
-      sendMonitorError(ws, replyId, new Error(parsedResponse.error ?? `HTTP ${response.status}`))
-      return
-    }
-
-    sendMonitorFulfilled(ws, replyId, parsedResponse)
-
-    // No need to broadcast on status as no state change.
-    if (monitorAction === "start" || monitorAction === "stop") {
-      getOtherWatchers(watcherId, ws).forEach((watcher) => {
-        sendMonitorFulfilled(watcher, replyId, parsedResponse)
-      })
-    }
-  } catch (error) {
-    // If we were trying to stop and the metrics server is dead,
-    // report monitor as stopped — it's not running anywhere.
-    if (monitorAction === "stop") {
-      sendMonitorFulfilled(ws, replyId, { monitorRunning: false, checkAt: null, startedAt: null })
-      getOtherWatchers(watcherId, ws).forEach((watcher) => {
-        sendMonitorFulfilled(watcher, replyId, { monitorRunning: false, checkAt: null, startedAt: null })
-      })
-    } else {
+      // No push for a status, because nothing changed.
+      if (!change) return
+      for (const target of accessSessions().allowedTargets(handle.name, "monitor")) {
+        if (target.ws === ws && target.connectionId === connectionId) continue
+        sendMonitorFulfilled(target.ws, replyIdOf(target.owner, target.connectionId), parsedResponse)
+      }
+    } catch (error) {
       sendMonitorError(ws, replyId, error)
     }
-  }
-}
-
+  })

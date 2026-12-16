@@ -63,6 +63,14 @@ services:
       - "+@all"
       - "-acl"
       - "-commandlog"
+      # A user with a key pattern, for the key gate of the access check.
+      - --user
+      - "keyscoped"
+      - "on"
+      - ">keyscoped"
+      - "~app:*"
+      - "&*"
+      - "+@all"
       # The collector account from the collector docs.
       - --user
       - "va_collector"
@@ -417,6 +425,8 @@ services:
       SECOND_CLUSTER_NODES: "valkey-u7011:7011 valkey-u7012:7012 valkey-u7013:7013"
       COLLECTOR_USER: va_collector
       COLLECTOR_PASS: collector
+      KEYSCOPED_USER: keyscoped
+      KEYSCOPED_PASS: keyscoped
       # Used only by node-pages.integration.test.ts, which counts its connections.
       EXTRA_USER: nodepages
       EXTRA_PASS: nodepages
@@ -464,20 +474,14 @@ services:
     environment:
       DEPLOYMENT_MODE: Web
       NODE_ENV: production
-      VALKEY_HOST: valkey-7001
-      VALKEY_PORT: "7001"
-      VALKEY_USERNAME: appuser
-      VALKEY_PASSWORD: admin
-      VALKEY_TLS: "false"
-      VALKEY_VERIFY_CERT: "false"
       # One configured collector for the cluster and one for the standalone node.
-      # They run next to the per-user collectors, with OTel off.
       VALKEY_ADMIN_COLLECTORS_FILE: /etc/valkey-admin/collectors.yml
       INTEGRATION_COLLECTOR_PASSWORD: collector
-      # Spawned metrics collectors inherit these and push OTLP to otel-collector.
+      # The configured collectors inherit these and push OTLP to otel-collector.
       METRICS_OTEL_ENABLED: "true"
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
-      OTEL_RESOURCE_ATTRIBUTES: service.namespace=integration
+      # The collectors replace service.namespace with their own name.
+      OTEL_RESOURCE_ATTRIBUTES: service.namespace=from-env
     # Lets the server reach a listener on the host, which the fake-cluster
     # integration test starts. Works on Docker (Linux and Desktop) and Podman.
     extra_hosts:

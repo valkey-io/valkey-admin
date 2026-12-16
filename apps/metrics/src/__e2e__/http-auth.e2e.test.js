@@ -16,6 +16,7 @@ import { readTestBed } from "./test-bed.js"
 const here = path.dirname(fileURLToPath(import.meta.url))
 const collectorEntry = path.resolve(here, "../../dist/index.cjs")
 const KEY = "e".repeat(64)
+const COLLECTOR_NAME = "auth"
 
 const bed = readTestBed()
 let collector
@@ -66,16 +67,24 @@ const sendWithHost = (url, host) => new Promise((resolve, reject) => {
   req.end()
 })
 
+// Every data route of the collector. The node is the test bed's standalone node.
+const NODE = () => `127-0-0-1-${bed.standalonePort}`
 const ROUTES = [
-  ["GET", "/memory", "since=1"],
-  ["GET", "/cpu", "since=1"],
-  ["GET", "/info", ""],
-  ["GET", "/big-keys", "scanLimit=10"],
-  ["GET", "/commandlog", "type=slow&count=5"],
-  ["GET", "/slowlog_len", ""],
-  ["GET", "/monitor", "action=status"],
-  ["GET", "/hot-keys", "count=5"],
-  ["POST", "/update-config", ""],
+  ["GET", () => `/nodes/${NODE()}/memory`, "since=1"],
+  ["GET", () => `/nodes/${NODE()}/cpu`, "since=1"],
+  ["GET", () => `/nodes/${NODE()}/info`, ""],
+  ["GET", () => `/nodes/${NODE()}/big-keys`, "scanLimit=10"],
+  ["GET", () => `/nodes/${NODE()}/commandlog`, "type=slow&count=5"],
+  ["GET", () => `/nodes/${NODE()}/slowlog_len`, ""],
+  ["GET", () => `/nodes/${NODE()}/hot-keys`, "count=5"],
+  ["GET", () => "/cluster/commandlog", "type=slow&count=5"],
+  ["GET", () => "/monitor", ""],
+  ["GET", () => "/topology", ""],
+  ["GET", () => "/settings", ""],
+  ["POST", () => "/monitor/start", ""],
+  ["POST", () => "/monitor/stop", ""],
+  ["POST", () => "/bind", ""],
+  ["POST", () => "/access", ""],
 ]
 
 describe.skipIf(!bed)("collector HTTP authentication on a real collector", () => {
@@ -92,10 +101,12 @@ describe.skipIf(!bed)("collector HTTP authentication on a real collector", () =>
         ...env,
         PORT: "0",
         DATA_DIR: path.join(dataDir, "node"),
-        VALKEY_HOST: "127.0.0.1",
-        VALKEY_PORT: String(bed.standalonePort),
-        VALKEY_USERNAME: "va_collector",
-        VALKEY_PASSWORD: bed.collectorPassword,
+        VALKEY_ADMIN_COLLECTOR_NAME: COLLECTOR_NAME,
+        VALKEY_ADMIN_COLLECTOR_SEED_HOST: "127.0.0.1",
+        VALKEY_ADMIN_COLLECTOR_SEED_PORT: String(bed.standalonePort),
+        VALKEY_ADMIN_COLLECTOR_AUTH_TYPE: "password",
+        VALKEY_ADMIN_COLLECTOR_USERNAME: "va_collector",
+        VALKEY_ADMIN_COLLECTOR_PASSWORD: bed.collectorPassword,
         SERVER_HOST: "127.0.0.1",
         SERVER_PORT: String(serverPort),
         ORCHESTRATOR_KEY: KEY,
@@ -141,13 +152,13 @@ describe.skipIf(!bed)("collector HTTP authentication on a real collector", () =>
   })
 
   it.each(ROUTES)("answers 401 to an unsigned %s %s", async (method, route, query) => {
-    const url = new URL(`${route}${query ? `?${query}` : ""}`, base)
+    const url = new URL(`${route()}${query ? `?${query}` : ""}`, base)
     const res = await fetch(url, { method, ...(method === "POST" ? { body: "{}", headers: { "content-type": "application/json" } } : {}) })
     expect(res.status).toBe(401)
   })
 
   it.each(ROUTES)("answers 401 to %s %s signed with another key", async (method, route, query) => {
-    const url = new URL(`${route}${query ? `?${query}` : ""}`, base)
+    const url = new URL(`${route()}${query ? `?${query}` : ""}`, base)
     const headers = signed(method, url, method === "POST" ? "{}" : undefined)
     headers[ORCHESTRATOR_AUTH_HEADER] = createRequestCredential("x".repeat(64), {
       method, path: url.pathname, query: url.search.slice(1),
@@ -159,14 +170,14 @@ describe.skipIf(!bed)("collector HTTP authentication on a real collector", () =>
   })
 
   it.each(ROUTES.filter(([method]) => method === "GET"))("answers a signed %s %s", async (method, route, query) => {
-    const url = new URL(`${route}${query ? `?${query}` : ""}`, base)
+    const url = new URL(`${route()}${query ? `?${query}` : ""}`, base)
     const res = await fetch(url, { method, headers: signed(method, url) })
     expect(res.status).not.toBe(401)
     expect(res.status).not.toBe(421)
   })
 
   it("answers 421 to a signed request with a Host header that is not loopback", async () => {
-    const url = new URL("/info", base)
+    const url = new URL(`/nodes/${NODE()}/info`, base)
     expect(await sendWithHost(url, `rebind.example:${base.port}`)).toBe(421)
     expect(await sendWithHost(url, `127.0.0.1:${base.port}`)).toBe(200)
   })

@@ -5,6 +5,20 @@ description: Track hot keys, big keys, slow logs, large requests, and large repl
 
 The Activity view provides real-time visibility into hot keys, big keys, and [command logs](https://valkey.io/commands/commandlog-get/) across your cluster.
 
+## Collector data and access
+
+The Activity data comes from the [collector](/configuration/collectors/) of the cluster or the node, which all users share. Each tab shows its data only when your own Valkey user passes the [access check](/configuration/collectors/#access-check) on every collected node:
+
+| Tab | Your user needs |
+|-----|-----------------|
+| Command Logs | `COMMANDLOG GET` |
+| Big Keys | `SCAN`, `DBSIZE`, `MEMORY USAGE`, `TYPE`, `TTL`, `OBJECT FREQ`, read access to all keys (`~*` or `%R~*`), and database 0 |
+| Hot Keys from hot slots | `CLUSTER SLOT-STATS`, `SCAN`, `OBJECT FREQ`, `MEMORY USAGE`, `TTL`, read access to all keys, and all databases |
+| Hot Keys from MONITOR | `MONITOR`, `MEMORY USAGE`, `TTL` |
+| Start and stop MONITOR | `MONITOR` |
+
+When a tab does not pass, it shows the reason in place of the data, with the missing permission and the node, for example "no permissions to run the 'commandlog|get' command". A user with an ACL key pattern such as `~app:*`, or with ACL selectors, does not see big keys or hot keys from hot slots. The check runs again every 30 s while the page is open (the interval is `VALKEY_ADMIN_ACCESS_RECHECK_MS`).
+
 ## Hot Keys Monitoring
 
 Track the most frequently accessed keys in your cluster.
@@ -40,7 +54,7 @@ The access count shown for hot slots keys is the LFU logarithmic frequency (0–
 
 Uses the Valkey `MONITOR` command to capture all commands in real time, then aggregates key access frequency from the command stream. Works with any Valkey or Redis version, in both standalone and cluster modes.
 
-When you start monitoring, four settings control the sampling behavior:
+Four settings control the sampling behavior. The operator sets them in the `settings` block of the [collector file](/configuration/collectors/). The Monitoring dialog shows them as read-only text, and its **Start** button starts the shared run:
 
 - **Duration:** How long each sampling run captures commands (default: 10 seconds).
 - **Interval:** How long to wait between sampling runs (default: 10 seconds).
@@ -49,15 +63,11 @@ When you start monitoring, four settings control the sampling behavior:
 
 This creates a repeating cycle: capture for *duration*, pause for *interval*, capture again. The hot keys displayed are from the most recent sampling run.
 
-**Cluster behavior:**
-- **Web/Docker mode:** Monitoring starts on all primary nodes simultaneously.
-- **Desktop (Electron) mode:** Monitoring only starts on nodes you have explicitly connected to.
-
-In both modes, hot keys are aggregated across all monitored nodes and sorted by access count.
+**One shared run.** The collector runs one MONITOR run on all its primaries, for all users. Any user whose access check allows `MONITOR` can start or stop it, and a stop ends the run for every user. The MONITOR banner shows who started the run and when, and who stopped the last one. Hot keys are aggregated across all primaries and sorted by access count.
 
 Valkey Admin counts each key under its exact bytes, so a key with a space or a newline counts as one key. A key that is not valid UTF-8 shows with `\x` escapes for the bytes that are not printable, as in the key browser. A key that contains a quote followed by a space (`" `) is counted under a wrong name, because the MONITOR client splits the line at that point.
 
-If some nodes are unreachable when monitoring starts, the reachable nodes still start (and apply any changed settings); monitoring is reported as running, and the failed nodes are listed in a separate partial-data warning.
+If some nodes are unreachable during a run, the other nodes still run; monitoring is reported as running, and the failed nodes are listed in a separate partial-data warning. Each run opens a new MONITOR connection to each node, so a node that comes back joins the next run.
 
 :::caution
 `MONITOR` has a performance impact on the server — it streams every command to the monitoring client. Best suited for short diagnostic sessions, not continuous monitoring.
@@ -109,6 +119,8 @@ Access frequency requires an LFU eviction policy (`allkeys-lfu` or `volatile-lfu
 Command Logs ([`COMMANDLOG`](https://valkey.io/commands/commandlog-get/)) capture commands that exceed configured thresholds for execution time, request size, or reply size. They replace the legacy `SLOWLOG` interface and require Valkey 8.1+.
 
 Thresholds can be adjusted using the configure button in the Activity view, or via environment variables (see [Server Configuration](/configuration/server/)).
+
+Valkey Admin gives each user connection a random client name, and uses it to check each user's access. In a command log, such a name shows as `valkey_admin_…` in the command arguments (for example in `CLIENT SETNAME`), and it is masked in the data that the [MCP tools](/features/mcp/) return. Valkey Admin does not show these names to other users.
 
 ### Slow Commands
 

@@ -21,6 +21,9 @@ COLLECTOR_PASS=${COLLECTOR_PASS:-}
 # Optional: one more full-access user, for tests that count its connections. Set EXTRA_USER to add it.
 EXTRA_USER=${EXTRA_USER:-}
 EXTRA_PASS=${EXTRA_PASS:-}
+# Optional: a user with a key pattern (~app:*), for the key gate of the collector access check.
+KEYSCOPED_USER=${KEYSCOPED_USER:-}
+KEYSCOPED_PASS=${KEYSCOPED_PASS:-}
 # Optional: a second cluster with no replicas, as "host:port host:port host:port".
 SECOND_CLUSTER_NODES=${SECOND_CLUSTER_NODES:-}
 
@@ -54,6 +57,9 @@ setup_acl_users() {
     valkey-cli -h "$host" -p "$port" ACL SETUSER "$RESTRICTED_USER" on ">$RESTRICTED_PASS" '~*' '&*' +@all -acl -commandlog
     if [ -n "$EXTRA_USER" ]; then
       valkey-cli -h "$host" -p "$port" ACL SETUSER "$EXTRA_USER" on ">$EXTRA_PASS" '~*' '&*' +@all
+    fi
+    if [ -n "$KEYSCOPED_USER" ]; then
+      valkey-cli -h "$host" -p "$port" ACL SETUSER "$KEYSCOPED_USER" on ">$KEYSCOPED_PASS" '~app:*' '&*' +@all
     fi
     if [ -n "$COLLECTOR_USER" ]; then
       valkey-cli -h "$host" -p "$port" ACL SETUSER "$COLLECTOR_USER" on ">$COLLECTOR_PASS" resetkeys '%R~*' resetchannels -@all \

@@ -362,12 +362,12 @@ describe("secret env names", () => {
     assert.strictEqual(env.VALKEY_PASSWORD, "a")
   })
 
-  it("turns OTel export off in the child until the per-user collectors go away", () => {
+  it("passes the OTel settings of the server env to the child", () => {
     const env = childEnvFor({
       entry: entries()[0], password: "pw", key: "k".repeat(64), dataDir: "/data", baseConfigPath: "/c.yml",
       serverPort: 8080, baseEnv: { METRICS_OTEL_ENABLED: "true", OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel:4318" }, secrets: new Set(),
     })
-    assert.strictEqual(env.METRICS_OTEL_ENABLED, "false")
+    assert.strictEqual(env.METRICS_OTEL_ENABLED, "true")
     assert.strictEqual(env.OTEL_EXPORTER_OTLP_ENDPOINT, "http://otel:4318")
   })
 

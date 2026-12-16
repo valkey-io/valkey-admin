@@ -1,226 +1,172 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { describe, it, mock, beforeEach, afterEach } from "node:test"
+import { describe, it, beforeEach, afterEach } from "node:test"
 import assert from "node:assert"
-import { VALKEY, COMMANDLOG_TYPE, ORCHESTRATOR_AUTH_HEADER } from "valkey-common"
+import { VALKEY, COMMANDLOG_TYPE } from "valkey-common"
 import { hotKeysRequested } from "../actions/hotkeys"
 import { commandLogsRequested } from "../actions/commandLogs"
-import { ClusterNodeMap } from "../metrics-orchestrator"
+import { bigKeysRequested } from "../actions/bigkeys"
+import { createOwnerState, type OwnerState } from "../owner"
+import { _resetClusterRecords, joinRecord, recordFor } from "../cluster-records"
+import { setUserCollectorSupervisor } from "../user-collectors"
+import type { ClusterNodeMap } from "../cluster-records"
 
-function createMockResponse(body: any, ok = true, status = 200) {
-  return {
-    ok,
-    status,
-    json: async () => body,
-  }
+const VA = "a".repeat(40)
+const VB = "b".repeat(40)
+const URI = "http://127.0.0.1:45123"
+const NONCE = `valkey_admin_${"1".repeat(24)}`
+
+// The record keys are the frontend's node ids; the collector names the same
+// nodes by its own address spelling.
+const TOPOLOGY: ClusterNodeMap = {
+  "valkey-7001-7001": { id: VA, host: "valkey-7001", port: 7001, tls: false, verifyTlsCertificate: false },
+  "valkey-7002-7002": { id: VB, host: "valkey-7002", port: 7002, tls: false, verifyTlsCertificate: false },
+}
+const COLLECTOR_NODES = [
+  { nodeId: "10-0-0-1-7001", host: "10.0.0.1", port: 7001, valkeyNodeId: VA, collected: true },
+  { nodeId: "10-0-0-2-7002", host: "10.0.0.2", port: 7002, valkeyNodeId: VB, collected: true },
+]
+
+const allowAll = {
+  binding: { bound: true, users: ["alice"] },
+  features: Object.fromEntries(["commandLogs", "bigKeys", "hotKeysSlots", "hotKeysMonitor", "monitor"].map((f) => [f, { state: "allowed" }])),
 }
 
-// Every collector in these tests signs with one key. The fetch stubs answer
-// 401 to an unsigned request, as a real collector does.
-const TEST_COLLECTOR_KEY = "f".repeat(64)
-const signingOwnerState = { collectorKeys: { get: () => TEST_COLLECTOR_KEY } }
-const isSigned = (init: any) => typeof init?.headers?.[ORCHESTRATOR_AUTH_HEADER] === "string"
-
-describe("hotKeysRequested reply shape", () => {
-  let mockWs: any
-  let messages: string[]
-  let metricsServerMap: Map<string, any>
-  let clusterNodesRegistry: Map<string, ClusterNodeMap>
+describe("aggregate replies keep the frontend ids", () => {
   const originalFetch = globalThis.fetch
+  let messages: any[]
+  let routes: Record<string, { status?: number; body: unknown }>
+  let fetched: string[]
+  const cluster = { name: "prod", state: "ready", metricsURI: URI, key: "k".repeat(64), topology: { mode: "cluster",
+    nodes: COLLECTOR_NODES } } as any
+  const solo = { ...cluster, name: "solo", topology: { mode: "standalone", nodes: [{ nodeId: "10-0-0-9-6379", host: "10.0.0.9",
+    port: 6379, collected: true }] } } as any
 
   beforeEach(() => {
+    _resetClusterRecords()
     messages = []
-    mockWs = { send: mock.fn((msg: string) => messages.push(msg)) }
-    metricsServerMap = new Map()
-    clusterNodesRegistry = new Map()
+    fetched = []
+    routes = {}
+    setUserCollectorSupervisor({ get: (n) => ({ prod: cluster, solo }[n]), all: () => [cluster, solo] })
+    globalThis.fetch = (async (url: any) => {
+      const path = new URL(String(url)).pathname
+      fetched.push(path)
+      if (path === "/access") return { ok: true, status: 200, json: async () => allowAll } as Response
+      const route = routes[path] ?? { status: 404, body: { error: "not found" } }
+      const status = route.status ?? 200
+      return { ok: status < 400, status, json: async () => route.body } as Response
+    }) as any
   })
 
   afterEach(() => {
     globalThis.fetch = originalFetch
+    setUserCollectorSupervisor(undefined)
+    _resetClusterRecords()
   })
 
-  function mockFetch(body: any, ok = true, status = 200) {
-    const fetchCalls: string[] = []
-    globalThis.fetch = (async (url: any, init?: any) => {
-      fetchCalls.push(String(url))
-      if (!isSigned(init)) return createMockResponse({ error: "Unauthorized" }, false, 401)
-      return createMockResponse(body, ok, status)
-    }) as any
-    return fetchCalls
+  const ws = { OPEN: 1, readyState: 1, send: (m: string) => messages.push(JSON.parse(m)) } as any
+
+  const clusterOwner = (): OwnerState => {
+    const owner = createOwnerState("password~alice@valkey-7001:7001")
+    const record = recordFor({ identity: owner.identity, seed: { host: "valkey-7001", port: 7001 }, collectorName: "prod", topology: TOPOLOGY })
+    joinRecord(record, { owner, connectionId: "valkey-7001-7001-db0", seed: { host: "valkey-7001", port: 7001 } })
+    owner.clients.set("valkey-7001-7001-db0", { client: {} as any, clusterId: "prod", clientName: NONCE, collectorName: "prod",
+      valkeyUser: "alice" })
+    return owner
   }
 
-  const deps = () => ({
-    ws: mockWs, metricsServerMap, clients: new Map(), connectionId: "", clusterNodesRegistry,
-    ownerState: signingOwnerState,
-  } as any)
-
-  it("standalone hotKeysFulfilled carries a db-less { nodeId } (db suffix stripped)", async () => {
-    metricsServerMap.set("host-6379", { metricsURI: "http://localhost:9999" })
-    mockFetch({ nodeId: "host-6379", hotKeys: [], checkAt: 0, monitorRunning: true, lastCollectedAt: null })
-
-    const action = {
-      type: VALKEY.HOTKEYS.hotKeysRequested,
-      payload: { connectionId: "host-6379-db3" },
-    }
-
-    await hotKeysRequested(deps())(action as any)
-
-    assert.strictEqual(messages.length, 1)
-    const sent = JSON.parse(messages[0])
-    assert.strictEqual(sent.type, VALKEY.HOTKEYS.hotKeysFulfilled)
-    assert.strictEqual(sent.payload.nodeId, "host-6379")
-    assert.strictEqual(sent.payload.connectionId, undefined)
-    assert.strictEqual(sent.payload.clusterId, undefined)
-  })
-
-  it("standalone hotKeysError carries a db-less { nodeId } (db suffix stripped)", async () => {
-    metricsServerMap.set("host-6379", { metricsURI: "http://localhost:9999" })
-    mockFetch({ error: "boom" }, false, 500)
-
-    const action = {
-      type: VALKEY.HOTKEYS.hotKeysRequested,
-      payload: { connectionId: "host-6379-db3" },
-    }
-
-    await hotKeysRequested(deps())(action as any)
-
-    assert.strictEqual(messages.length, 1)
-    const sent = JSON.parse(messages[0])
-    assert.strictEqual(sent.type, VALKEY.HOTKEYS.hotKeysError)
-    assert.strictEqual(sent.payload.nodeId, "host-6379")
-    assert.strictEqual(sent.payload.connectionId, undefined)
-    assert.strictEqual(sent.payload.error, "boom")
-  })
-
-  it("cluster hotKeysFulfilled carries { clusterId } and db-less nodeErrors[].nodeId", async () => {
-    metricsServerMap.set("node-1", { metricsURI: "http://localhost:9001" })
-    // node-2 has no metrics entry → surfaces as a nodeError with a db-less nodeId.
-    clusterNodesRegistry = new Map([
-      ["cluster-1", {
-        "node-1": { host: "127.0.0.1", port: 7000, tls: false, verifyTlsCertificate: false },
-        "node-2": { host: "127.0.0.1", port: 7001, tls: false, verifyTlsCertificate: false },
-      }],
-    ])
-    mockFetch({ nodeId: "node-1", hotKeys: [], checkAt: 0, monitorRunning: true, lastCollectedAt: null })
-
-    const action = {
-      type: VALKEY.HOTKEYS.hotKeysRequested,
-      payload: { connectionId: "node-1", clusterId: "cluster-1" },
-    }
-
-    await hotKeysRequested(deps())(action as any)
-
-    assert.strictEqual(messages.length, 1)
-    const sent = JSON.parse(messages[0])
-    assert.strictEqual(sent.type, VALKEY.HOTKEYS.hotKeysFulfilled)
-    assert.strictEqual(sent.payload.clusterId, "cluster-1")
-    assert.strictEqual(sent.payload.nodeId, undefined)
-    assert.strictEqual(sent.payload.connectionId, undefined)
-    assert.ok(Array.isArray(sent.payload.nodeErrors))
-    assert.strictEqual(sent.payload.nodeErrors[0].nodeId, "node-2")
-    assert.ok(!/-db\d+$/.test(sent.payload.nodeErrors[0].nodeId))
-  })
-})
-
-describe("commandLogsRequested reply shape", () => {
-  let mockWs: any
-  let messages: string[]
-  let metricsServerMap: Map<string, any>
-  let clusterNodesRegistry: Map<string, ClusterNodeMap>
-  const originalFetch = globalThis.fetch
-
-  beforeEach(() => {
-    messages = []
-    mockWs = { send: mock.fn((msg: string) => messages.push(msg)) }
-    metricsServerMap = new Map()
-    clusterNodesRegistry = new Map()
-  })
-
-  afterEach(() => {
-    globalThis.fetch = originalFetch
-  })
-
-  function mockFetch(body: any, ok = true, status = 200) {
-    const fetchCalls: string[] = []
-    globalThis.fetch = (async (url: any, init?: any) => {
-      fetchCalls.push(String(url))
-      if (!isSigned(init)) return createMockResponse({ error: "Unauthorized" }, false, 401)
-      return createMockResponse(body, ok, status)
-    }) as any
-    return fetchCalls
+  const standaloneOwner = (): OwnerState => {
+    const owner = createOwnerState("password~alice@host:6379")
+    owner.clients.set("host-6379-db2", { client: {} as any, clientName: NONCE, collectorName: "solo", valkeyUser: "alice" })
+    return owner
   }
 
-  function mockFetchThrow(error: Error) {
-    globalThis.fetch = (async () => { throw error }) as any
-  }
+  const deps = (owner: OwnerState, connectionId: string) =>
+    ({ ws, clients: owner.clients, connectionId, ownerKey: owner.ownerKey, ownerState: owner, binding: {} }) as any
 
-  const deps = () => ({
-    ws: mockWs, metricsServerMap, clients: new Map(), connectionId: "", clusterNodesRegistry,
-    ownerState: signingOwnerState,
-  } as any)
-
-  it("standalone commandLogsFulfilled carries a db-less { nodeId } (db suffix stripped)", async () => {
-    metricsServerMap.set("host-6379", { metricsURI: "http://localhost:9999" })
-    mockFetch({ nodeId: "host-6379", rows: [], count: 0, checkAt: 0 })
-
-    const action = {
-      type: VALKEY.COMMANDLOGS.commandLogsRequested,
-      payload: { connectionId: "host-6379-db1", commandLogType: COMMANDLOG_TYPE.SLOW },
-    }
-
-    await commandLogsRequested(deps())(action as any)
-
-    assert.strictEqual(messages.length, 1)
-    const sent = JSON.parse(messages[0])
-    assert.strictEqual(sent.type, VALKEY.COMMANDLOGS.commandLogsFulfilled)
-    assert.strictEqual(sent.payload.nodeId, "host-6379")
-    assert.strictEqual(sent.payload.connectionId, undefined)
-    assert.strictEqual(sent.payload.clusterId, undefined)
+  it("standalone hotKeysFulfilled carries the db-less { nodeId } of the connection", async () => {
+    routes["/nodes/10-0-0-9-6379/hot-keys"] = { body: { nodeId: "10-0-0-9-6379", hotKeys: [["k", 5, 10, -1]], monitorRunning: true,
+      checkAt: null } }
+    await hotKeysRequested(deps(standaloneOwner(), "host-6379-db2"))({
+      type: VALKEY.HOTKEYS.hotKeysRequested, payload: { connectionId: "host-6379-db2" },
+    } as any)
+    const [reply] = messages.filter((m) => m.type === VALKEY.HOTKEYS.hotKeysFulfilled)
+    assert.strictEqual(reply.payload.nodeId, "host-6379")
+    assert.strictEqual(reply.payload.parsedResponse.nodeId, "host-6379")
+    assert.strictEqual(reply.payload.clusterId, undefined)
   })
 
-  it("standalone commandLogsError carries a db-less { nodeId } (db suffix stripped)", async () => {
-    metricsServerMap.set("host-6379", { metricsURI: "http://localhost:9999" })
-    mockFetchThrow(new Error("network timeout"))
-
-    const action = {
-      type: VALKEY.COMMANDLOGS.commandLogsRequested,
-      payload: { connectionId: "host-6379-db1", commandLogType: COMMANDLOG_TYPE.SLOW },
-    }
-
-    await commandLogsRequested(deps())(action as any)
-
-    const errMsg = messages.map((m) => JSON.parse(m)).find((m) => m.type === VALKEY.COMMANDLOGS.commandLogsError)
-    assert.ok(errMsg, "expected a commandLogsError message")
-    assert.strictEqual(errMsg.payload.nodeId, "host-6379")
-    assert.strictEqual(errMsg.payload.connectionId, undefined)
-    assert.strictEqual(errMsg.payload.error, "network timeout")
+  it("standalone hotKeysError carries the db-less { nodeId }", async () => {
+    routes["/nodes/10-0-0-9-6379/hot-keys"] = { status: 503, body: { error: "node down" } }
+    await hotKeysRequested(deps(standaloneOwner(), "host-6379-db2"))({
+      type: VALKEY.HOTKEYS.hotKeysRequested, payload: { connectionId: "host-6379-db2" },
+    } as any)
+    const [reply] = messages.filter((m) => m.type === VALKEY.HOTKEYS.hotKeysError)
+    assert.strictEqual(reply.payload.nodeId, "host-6379")
+    assert.match(reply.payload.error, /node down/)
   })
 
-  it("cluster commandLogsFulfilled carries { clusterId } and db-less nodeErrors[].nodeId", async () => {
-    metricsServerMap.set("node-1", { metricsURI: "http://localhost:9001" })
-    // node-2 has no metrics entry → surfaces as a nodeError with a db-less nodeId.
-    clusterNodesRegistry = new Map([
-      ["cluster-1", {
-        "node-1": { host: "127.0.0.1", port: 7000, tls: false, verifyTlsCertificate: false },
-        "node-2": { host: "127.0.0.1", port: 7001, tls: false, verifyTlsCertificate: false },
-      }],
-    ])
-    mockFetch({ nodeId: "node-1", rows: [], count: 0, checkAt: 0 })
+  it("cluster hotKeysFulfilled carries { clusterId }, record node ids in the keys and in nodeErrors", async () => {
+    routes["/cluster/hot-keys"] = { body: { nodeResults: [
+      { nodeId: "10-0-0-1-7001", success: true, message: "", data: { nodeId: "10-0-0-1-7001", hotKeys: [["__proto__", 3, 1, -1]],
+        monitorRunning: true, checkAt: null } },
+      { nodeId: "10-0-0-2-7002", success: false, message: "timed out" },
+    ] } }
+    await hotKeysRequested(deps(clusterOwner(), "valkey-7001-7001-db0"))({
+      type: VALKEY.HOTKEYS.hotKeysRequested, payload: { connectionId: "valkey-7001-7001-db0", clusterId: "prod" },
+    } as any)
+    const [reply] = messages.filter((m) => m.type === VALKEY.HOTKEYS.hotKeysFulfilled)
+    assert.strictEqual(reply.payload.clusterId, "prod")
+    assert.deepStrictEqual(reply.payload.parsedResponse.hotKeys[0].slice(0, 2), ["__proto__", 3])
+    assert.strictEqual(reply.payload.parsedResponse.hotKeys[0][4], "valkey-7001-7001")
+    assert.deepStrictEqual(reply.payload.nodeErrors, [{ nodeId: "valkey-7002-7002", error: "timed out" }])
+  })
 
-    const action = {
+  it("standalone commandLogsFulfilled carries the db-less { nodeId }", async () => {
+    routes["/nodes/10-0-0-9-6379/commandlog"] = { body: { rows: [], count: 100, nodeId: "10-0-0-9-6379", lastUpdatedAt: 1 } }
+    await commandLogsRequested(deps(standaloneOwner(), "host-6379-db2"))({
+      type: VALKEY.COMMANDLOGS.commandLogsRequested, payload: { connectionId: "host-6379-db2", commandLogType: COMMANDLOG_TYPE.SLOW },
+    } as any)
+    const [reply] = messages.filter((m) => m.type === VALKEY.COMMANDLOGS.commandLogsFulfilled)
+    assert.strictEqual(reply.payload.nodeId, "host-6379")
+  })
+
+  it("standalone commandLogsError carries the db-less { nodeId }", async () => {
+    routes["/nodes/10-0-0-9-6379/commandlog"] = { status: 503, body: { error: "not collected" } }
+    await commandLogsRequested(deps(standaloneOwner(), "host-6379-db2"))({
+      type: VALKEY.COMMANDLOGS.commandLogsRequested, payload: { connectionId: "host-6379-db2", commandLogType: COMMANDLOG_TYPE.SLOW },
+    } as any)
+    const [reply] = messages.filter((m) => m.type === VALKEY.COMMANDLOGS.commandLogsError)
+    assert.strictEqual(reply.payload.nodeId, "host-6379")
+  })
+
+  it("cluster commandLogsFulfilled carries { clusterId }, and each entry the record node id", async () => {
+    routes["/cluster/commandlog"] = { body: { nodeResults: [
+      { nodeId: "10-0-0-1-7001", success: true, message: "", data: {
+        count: 100, lastUpdatedAt: 1, rows: [{ ts: 1, metric: "slow", values: [{ ts: 1, duration_us: 9, argv: ["GET", "k"] }] }],
+      } },
+      { nodeId: "10-0-0-2-7002", success: false, message: "boom" },
+    ] } }
+    await commandLogsRequested(deps(clusterOwner(), "valkey-7001-7001-db0"))({
       type: VALKEY.COMMANDLOGS.commandLogsRequested,
-      payload: { connectionId: "node-1", clusterId: "cluster-1", commandLogType: COMMANDLOG_TYPE.SLOW },
-    }
+      payload: { connectionId: "valkey-7001-7001-db0", clusterId: "prod", commandLogType: COMMANDLOG_TYPE.SLOW },
+    } as any)
+    const [reply] = messages.filter((m) => m.type === VALKEY.COMMANDLOGS.commandLogsFulfilled)
+    assert.strictEqual(reply.payload.clusterId, "prod")
+    assert.strictEqual(reply.payload.parsedResponse.rows[0].values[0].nodeId, "valkey-7001-7001")
+    assert.deepStrictEqual(reply.payload.nodeErrors, [{ nodeId: "valkey-7002-7002", error: "boom" }])
+  })
 
-    await commandLogsRequested(deps())(action as any)
-
-    assert.strictEqual(messages.length, 1)
-    const sent = JSON.parse(messages[0])
-    assert.strictEqual(sent.type, VALKEY.COMMANDLOGS.commandLogsFulfilled)
-    assert.strictEqual(sent.payload.clusterId, "cluster-1")
-    assert.strictEqual(sent.payload.nodeId, undefined)
-    assert.strictEqual(sent.payload.connectionId, undefined)
-    assert.ok(Array.isArray(sent.payload.nodeErrors))
-    assert.strictEqual(sent.payload.nodeErrors[0].nodeId, "node-2")
-    assert.ok(!/-db\d+$/.test(sent.payload.nodeErrors[0].nodeId))
+  it("cluster bigKeysFulfilled tags each key with the record node id", async () => {
+    routes["/cluster/big-keys"] = { body: { nodeResults: [
+      { nodeId: "10-0-0-2-7002", success: true, message: "", data: {
+        nodeId: "10-0-0-2-7002", keys: [{ key: "big", sizeBytes: 9 }], scanned: 1, totalKeys: 1, scannedAt: 5,
+      } },
+    ] } }
+    await bigKeysRequested(deps(clusterOwner(), "valkey-7001-7001-db0"))({
+      type: VALKEY.BIGKEYS.bigKeysRequested, payload: { connectionId: "valkey-7001-7001-db0", clusterId: "prod" },
+    } as any)
+    const [reply] = messages.filter((m) => m.type === VALKEY.BIGKEYS.bigKeysFulfilled)
+    assert.strictEqual(reply.payload.parsedResponse.keys[0].nodeId, "valkey-7002-7002")
+    assert.ok(fetched.includes("/cluster/big-keys"))
   })
 })

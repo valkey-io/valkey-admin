@@ -5,13 +5,13 @@ description: Send Valkey memory, keyspace and CPU metrics to Prometheus and othe
 
 Valkey Admin can push the metrics that its collectors gather to an [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/) over OTLP. From the Collector, the metrics go to Prometheus and to any other backend that you configure. You do not need a second exporter next to Valkey Admin.
 
-Export is off by default. Each metrics collector exports the metrics of its own Valkey node.
+Export is off by default. Each collector of the [collector file](/configuration/collectors/) exports the metrics of every primary that it collects.
 
 ## How It Works
 
 ```
-Valkey node ── INFO every poll_ms ──► metrics collector ── OTLP/HTTP ──► OTel Collector ──► Prometheus (:8889)
-                                       (one per node)                                   └──► other backends
+Valkey primaries ── INFO every poll_ms ──► collector ── OTLP/HTTP ──► OTel Collector ──► Prometheus (:8889)
+                                          (one per cluster)                         └──► other backends
 ```
 
 - The collector already polls `INFO MEMORY`, `INFO KEYSPACE` and `INFO CPU` every `poll_ms` (5 s by default). Export uses the same replies, so it sends no extra command to Valkey.
@@ -40,15 +40,14 @@ Set these variables where the collectors run:
 ```sh
 export METRICS_OTEL_ENABLED=true
 export OTEL_EXPORTER_OTLP_ENDPOINT=http://<collector-host>:4318
-# Optional: group the series of one deployment
-export OTEL_RESOURCE_ATTRIBUTES=service.namespace=prod-cache
+# Optional: add attributes to every series
+export OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=prod
 ```
 
 | Mode | Where to set the variables |
 |------|----------------------------|
-| Docker / Web | On the Valkey Admin server container. The server passes its environment to every collector that it starts. |
+| Docker / Web and Kubernetes | On the Valkey Admin server container. The server passes its environment to every collector that it starts. |
 | Desktop | In the environment that launches the app. See [Desktop deployment](/deployment/desktop/#opentelemetry-export). |
-| Kubernetes | On the metrics sidecar container. See [Kubernetes deployment](/deployment/kubernetes/#opentelemetry-export). |
 
 To turn export off again without removing these variables, set `OTEL_SDK_DISABLED=true`.
 
@@ -119,11 +118,12 @@ Each point has the attribute `cpu.mode`, `user` or `system`. The three scopes ov
 
 ## Resource Attributes
 
-Each collector identifies its Valkey node with these resource attributes:
+Each collector exports one series set for each collected primary, with these resource attributes:
 
 | Attribute | Value |
 |-----------|-------|
 | `service.name` | `valkey` |
+| `service.namespace` | The collector name from the collector file, for example `prod` |
 | `service.instance.id` | The node id, `<host>-<port>` with every character other than letters, digits, `_` and `-` changed to `-` (for example `10-0-0-1-6379`) |
 | `db.system.name` | `valkey` |
 | `server.address` | The node host |
@@ -132,9 +132,7 @@ Each collector identifies its Valkey node with these resource attributes:
 
 In Prometheus, `service.instance.id` becomes the `instance` label, `service.namespace/service.name` becomes the `job` label, and the other attributes are on the `target_info` series.
 
-The collector does not set `service.namespace`. To set it, or to add other attributes, use `OTEL_RESOURCE_ATTRIBUTES`. That variable cannot change `service.name` or `service.instance.id`.
-
-A later version runs one collector for each entry of the [collector file](/configuration/collectors/). That collector exports one series set for each collected primary, and sets `service.namespace` to the collector name. The collector name replaces any `service.namespace` from `OTEL_RESOURCE_ATTRIBUTES`, so you can group the series by cluster.
+The collector name replaces any `service.namespace` from `OTEL_RESOURCE_ATTRIBUTES`, so you can group the series by cluster. To add other attributes, use `OTEL_RESOURCE_ATTRIBUTES`. That variable cannot change `service.name`, `service.namespace` or `service.instance.id`.
 
 ## Series Count
 
@@ -151,15 +149,11 @@ With the default configuration, a standalone node exports at most 58 series (16 
 ## Limitations
 
 - **A fetch outage shows as a flat line, not a gap.** When the collector cannot reach Valkey, it keeps exporting the last values it fetched. The OpenTelemetry JavaScript SDK keeps exporting a value that a callback no longer reports ([opentelemetry-js#4096](https://github.com/open-telemetry/opentelemetry-js/issues/4096)). An alert on missing data does not fire during a fetch outage.
-- **Replicas are exported only in Kubernetes.** In Docker, Web and Desktop mode, Valkey Admin starts collectors for primary nodes only.
-- **Desktop exports only the connected node.** The desktop (Electron) app does not start collectors for the other nodes of a cluster.
-- **No cluster id.** The collector does not set `service.namespace`. In Web mode, one server can watch more than one cluster, and every collector inherits the same `OTEL_RESOURCE_ATTRIBUTES`. So all clusters get the same `job` label, and you cannot group the series by cluster. Each node still has its own `instance` label. A later version will run one collector per cluster and set the cluster id.
-- **Connections of UI users export too.** In Web mode, every collector inherits `METRICS_OTEL_ENABLED` from the server. This includes the collectors for nodes that users connect to in the UI, not only the preconfigured connection.
-- **Duplicate series.** When two Valkey users connect to the same node, Valkey Admin runs one collector for each, and both export the same series. Their samples interleave, so a counter can step back, and `rate()` shows a false spike. To prevent this, connect each node with one Valkey user. A later version will run one collector per cluster.
-- **CPU counters start when the collector starts.** The `valkey.cpu.*` values count from the start of the Valkey process. The OpenTelemetry SDK sets the start time of each series to the first export of the collector, so the first point has a start time equal to its timestamp and a value that already holds the CPU time of the whole Valkey process. The OpenTelemetry data model defines this as a reset at an unknown start time, and a consumer that follows it counts no rate for that point. Prometheus and the Collector's `cumulativetodelta` processor (with its default `initial_value: auto`) handle it correctly. With `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta`, the first delta after each collector start holds the lifetime CPU time of the Valkey process, so a backend that adds up deltas shows one spike. Collectors start when Valkey Admin starts, when a user connects, and when the reconcile loop adds a node. A Valkey restart while the collector runs is shown correctly: the counter drops, and the SDK starts a new series with a new start time.
+- **Primaries only.** A collector exports the primaries that serve slots. Replicas are not exported.
+- **Two servers, two series sets.** Two Valkey Admin servers with the same collector file export the same series twice. Their samples interleave, so a counter can step back. Run one server.
+- **CPU counters start when the collector starts.** The `valkey.cpu.*` values count from the start of the Valkey process. The OpenTelemetry SDK sets the start time of each series to the first export of the collector, so the first point has a start time equal to its timestamp and a value that already holds the CPU time of the whole Valkey process. The OpenTelemetry data model defines this as a reset at an unknown start time, and a consumer that follows it counts no rate for that point. Prometheus and the Collector's `cumulativetodelta` processor (with its default `initial_value: auto`) handle it correctly. With `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta`, the first delta after each collector start holds the lifetime CPU time of the Valkey process, so a backend that adds up deltas shows one spike. Collectors start when Valkey Admin starts, and a new primary gets its series when the collector first collects it. A Valkey restart while the collector runs is shown correctly: the counter drops, and the SDK starts a new series with a new start time.
 - **A stale `valkey.memory.max`.** If `maxmemory` changes from a limit to 0 at runtime, the last limit keeps being exported until the collector restarts.
-- **Stopped collectors.** When a collector stops (its node left the cluster, or Valkey Admin stopped), its series stay on the Collector's Prometheus endpoint until `metric_expiration`. The example config sets 1 minute.
+- **Stopped collectors.** When a node stops being collected (it left the cluster, or Valkey Admin stopped), its series stay on the Collector's Prometheus endpoint until `metric_expiration`. The example config sets 1 minute.
 - **Gaps when `poll_ms` is 1 minute or more.** A collector pushes once per `poll_ms`. If `poll_ms` is equal to or longer than `metric_expiration`, the Collector drops the series between two pushes, so they show gaps. With the example config (1 minute) and `poll_ms` 70000, each series was missing for the first 70 s and then for about 5 s of every 70 s. Set `metric_expiration` longer than the largest `poll_ms` of the `memory` and `cpu` epics. A longer value also keeps the series of a stopped collector visible for longer.
-- **Pod names in Web mode.** If the Valkey Admin server runs in a Kubernetes pod with `POD_NAME` and `POD_NAMESPACE` set, every collector it starts reports the server's pod, not the Valkey pod.
-- **Kubernetes is not tested end to end.** The sidecar uses the same collector code, but the Kubernetes export path has no automated end-to-end test in this release.
+- **Pod names.** If the Valkey Admin server runs in a Kubernetes pod with `POD_NAME` and `POD_NAMESPACE` set, every collector reports the server's pod, not the Valkey pod.
 - **Fixed protocol and interval.** The collector always uses OTLP over HTTP with protobuf, so `OTEL_EXPORTER_OTLP_PROTOCOL` has no effect. The interval comes from `poll_ms`, so `OTEL_METRIC_EXPORT_INTERVAL` and `OTEL_METRIC_EXPORT_TIMEOUT` have no effect.

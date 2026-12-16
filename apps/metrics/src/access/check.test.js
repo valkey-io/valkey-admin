@@ -367,12 +367,66 @@ describe("checkAccess: pages", () => {
     }
   })
 
-  it("checks only the commands of the node dashboard for that page", async () => {
+  it("checks the node dashboard and its history for that page", async () => {
     const client = fakeClient(twoNodes())
     const verdict = await run(client, { page: "nodeDashboard", targets: [A] })
-    expect(Object.keys(verdict.features)).toEqual(["nodeDashboard"])
+    expect(Object.keys(verdict.features)).toEqual(["nodeDashboard", "dashboard"])
     const dryruns = client.calls.filter((c) => String(c.args[1]) === "DRYRUN")
-    expect(dryruns.map((c) => c.args.slice(3).map(String).join(" "))).toEqual(["INFO", "MEMORY STATS"])
+    expect(dryruns.map((c) => c.args.slice(3).map(String).join(" "))).toEqual([
+      "INFO", "MEMORY STATS", "INFO cpu", "INFO memory", "INFO keyspace",
+    ])
     expect(client.calls.some((c) => String(c.args[1]) === "GETUSER")).toBe(false)
+  })
+})
+
+describe("checkAccess: one node of a node page", () => {
+  const runNode = (client, nodeId, options = {}) =>
+    checkAccess({ client, isCluster: true, targets: [A, B], nonce: NONCE, expectedUser: "alice", page: "nodeDashboard", nodeId, ...options })
+
+  it("runs both rounds on the page node only", async () => {
+    const client = fakeClient(twoNodes())
+    const verdict = await runNode(client, B.nodeId)
+    expect(client.calls.every((c) => c.port === B.port)).toBe(true)
+    expect(verdict.features.nodeDashboard.state).toBe("allowed")
+    expect(verdict.nodeIds).toEqual([B.nodeId])
+  })
+
+  it("is not held back by another node that does not answer", async () => {
+    const verdict = await runNode(fakeClient(twoNodes({ down: true })), B.nodeId)
+    expect(verdict.features.nodeDashboard.state).toBe("allowed")
+    expect(verdict.features.dashboard.state).toBe("allowed")
+  })
+
+  it("gives not-verified, not not-bound, when the page node has no connection with the nonce", async () => {
+    const verdict = await runNode(fakeClient(twoNodes({}, { list: "" })), B.nodeId)
+    expect(verdict.features.nodeDashboard).toMatchObject({ state: "not-verified", nodeIds: [B.nodeId] })
+    expect(verdict.features.dashboard).toMatchObject({ state: "not-verified", nodeIds: [B.nodeId] })
+  })
+
+  it("still refuses the binding when the nonce on the page node is another user", async () => {
+    const verdict = await runNode(fakeClient(twoNodes({}, { list: clientLine({ user: "mallory" }) })), B.nodeId)
+    expect(verdict.features.nodeDashboard.state).toBe("not-bound")
+  })
+
+  it("denies on the page node with the reason", async () => {
+    const dryrun = (_user, args) => (args.map(String).join(" ") === "MEMORY STATS" ? "no permissions to run the 'memory|stats' command" : "OK")
+    const verdict = await runNode(fakeClient(twoNodes({}, { dryrun })), B.nodeId)
+    expect(verdict.features.nodeDashboard).toMatchObject({ state: "denied", reasons: [{ nodeId: B.nodeId }] })
+    expect(verdict.features.dashboard.state).toBe("allowed")
+  })
+
+  it("gives not-verified with no command for a nodeId that is not collected", async () => {
+    const client = fakeClient(twoNodes())
+    const verdict = await runNode(client, "10-0-0-9-7009")
+    expect(client.calls).toHaveLength(0)
+    expect(verdict.features.nodeDashboard).toMatchObject({ state: "not-verified", nodeIds: ["10-0-0-9-7009"] })
+  })
+
+  it("rejects a nodeId on a page that covers the whole cluster, and a nodeId that is not a string", async () => {
+    await expect(runNode(fakeClient(twoNodes()), A.nodeId, { page: "activity" })).rejects.toThrow(TypeError)
+    await expect(runNode(fakeClient(twoNodes()), 7001)).rejects.toThrow(TypeError)
+    await expect(runNode(fakeClient(twoNodes()), "__proto__")).resolves.toMatchObject({
+      features: { nodeDashboard: { state: "not-verified" } },
+    })
   })
 })

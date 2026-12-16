@@ -3,12 +3,12 @@ title: Metrics
 description: Configuration for the apps/metrics process
 ---
 
-The `apps/metrics` process is a small Node.js sampler. Each instance is responsible for exactly one Valkey node (or one cluster, when run standalone): it opens a connection, runs the collectors defined in its config, writes NDJSON output to disk, exposes an HTTP API the server consumes, and registers itself with the Valkey Admin server's `/orchestrator/register` endpoint at startup. Registration is authenticated, see [`ORCHESTRATOR_KEY`](#orchestrator_key).
+The `apps/metrics` process is the collector. The server starts one for each entry of the [collector file](/configuration/collectors/). Each instance covers one cluster or one standalone node: it opens one connection with the collector account, runs the epics defined in its config, writes NDJSON output to disk, exposes an HTTP API on loopback that the server consumes, and registers itself with the Valkey Admin server's `/orchestrator/register` endpoint at startup. Registration is authenticated, see [`ORCHESTRATOR_KEY`](#orchestrator_key).
 
 The metrics process is unusual in that it has **two** sources of configuration that layer on top of each other:
 
 1. **`config.yml`** — the canonical source for collector definitions, retention rules, server defaults, and logging defaults.
-2. **Environment variables** — used to inject per-instance details (which Valkey to talk to, where to register) and to override a handful of YAML fields at load time.
+2. **Environment variables** — used to inject per-instance details (the collector entry, where to register) and to override a handful of YAML fields at load time.
 
 The sections below walk through both sources in the order they get applied.
 
@@ -47,7 +47,7 @@ Each entry in the `epics` array describes one collection stream. The fields belo
 
 Names must match `^[a-z0-9_]+$`; the metrics process refuses to start on anything else, because the name becomes part of a file path. An epic whose name is not one of the values above collects nothing and is dropped at load with an error logged.
 
-An epic whose `poll_ms` is not an integer from `1000` to `3600000` is also dropped at load with an error logged. These are the same bounds that `POST /update-config` uses. A smaller value, such as `0`, would make the collector poll in a tight loop.
+An epic whose `poll_ms` is not an integer from `1000` to `3600000` is also dropped at load with an error logged. A smaller value, such as `0`, would make the collector poll in a tight loop.
 
 The `Default` column shows the **fallback defaults applied by the YAML merge**. `apps/metrics/config.yml` overrides these with lower values per epic (3–15 MB, 5 days). See the file itself for the full per-epic configuration.
 
@@ -77,11 +77,7 @@ These apply only to the epic named `monitor` and control the `MONITOR`-based hot
 
 ## Collector for a Cluster or a Standalone Node
 
-:::note[Collection only]
-The server starts collectors in this mode from the [collector file](/configuration/collectors/). In this version, no page shows their data yet.
-:::
-
-When `VALKEY_ADMIN_COLLECTOR_NAME` is set, one collector process covers a whole cluster or one standalone node. It reads the `VALKEY_ADMIN_COLLECTOR_*` variables below in place of the `VALKEY_*` variables. The server sets them from one entry of the collector file. The collector:
+One collector process covers a whole cluster or one standalone node. It reads the `VALKEY_ADMIN_COLLECTOR_*` variables below, which the server sets from one entry of the collector file. A collector that starts with no `VALKEY_ADMIN_COLLECTOR_NAME` logs one error and exits. The collector:
 
 - Opens one client with the collector account. For a cluster seed, the client is a cluster client.
 - Reads `CLUSTER SHARDS` once for each shortest `poll_ms`, and collects the primaries that serve slots and are `online`. A failover, scale-out or scale-in needs no restart. A node that is out of the targets for 60 s is removed, and its files stay until retention deletes them. For a standalone seed, it reads `INFO server` and collects the seed only.
@@ -89,7 +85,8 @@ When `VALKEY_ADMIN_COLLECTOR_NAME` is set, one collector process covers a whole 
 - Writes the data of each node to `DATA_DIR/<nodeId>/`. `<nodeId>` is the node address, `<host>-<port>` with each other character changed to `-`.
 - Serves the data of each node under `/nodes/<nodeId>/`, and the topology at `/topology`.
 - Runs one shared MONITOR run on all collected nodes. `POST /monitor/start` and `POST /monitor/stop` take the Valkey user name of the user who starts or stops it, and `GET /monitor` shows who started and stopped the last run, and when. Each run opens a new MONITOR connection to each node with the collector account, and repeats every `monitoringInterval` until a user stops it.
-- Runs the access check for one user connection: `POST /bind` finds the client name of the user's client on the collected nodes, and `POST /access` checks the commands of a page with `ACL DRYRUN`, and the key rules with `ACL GETUSER`. The client name is sent only in the request body. The reply has no client name and no password hash.
+- Runs the access check for one user connection: `POST /bind` finds the client name of the user's client on the collected nodes, and `POST /access` checks the commands of a page with `ACL DRYRUN`, and the key rules with `ACL GETUSER`. For the `nodeDashboard` page, a `nodeId` in the body limits both rounds to that node. The client name is sent only in the request body. The reply has no client name and no password hash.
+- Serves its effective settings at `GET /settings`, read only. Nothing in the UI changes them.
 - Registers with the subject `collector:<name>`.
 
 | Variable | Value |
@@ -105,61 +102,17 @@ The client uses a request timeout of 2 s and the client name `valkey_admin_colle
 
 Before it opens the client, the collector sends `AUTH` to the seed. When Valkey rejects the account, the collector exits with code 78, and the server tries again in 60 s. `VALKEY_ADMIN_COLLECTOR_SETTINGS` holds the `settings` block of the collector file as JSON. The collector removes `VALKEY_ADMIN_COLLECTOR_PASSWORD` and `ORCHESTRATOR_KEY` from its environment after it reads them.
 
-## Connecting to Valkey
-
-Connection details come **only** from environment variables. The YAML never carries them, because in the default deployment the server injects them when it spawns a metrics child.
-
-### `VALKEY_HOST`
-
-Host of the Valkey node this metrics process will sample. Required.
-
-### `VALKEY_PORT`
-
-Port of the Valkey node. Required.
-
-### `VALKEY_USERNAME`
-
-Username for password or IAM authentication.
-
-### `VALKEY_PASSWORD`
-
-Password for password authentication. Ignored when `VALKEY_AUTH_TYPE=iam`.
-
-### `VALKEY_TLS`
-
-Enable TLS. Compared as the literal string `"true"`.
-
-- **Default:** `false`
-
-### `VALKEY_VERIFY_CERT`
-
-Verify the TLS server certificate. When TLS is enabled and this is `"false"`, certificate verification is skipped — useful for development against self-signed certs, but not for production.
+## TLS
 
 ### `VALKEY_CA_CERT_PATH`
 
-Filesystem path to a PEM CA certificate used to verify the Valkey server's TLS certificate — for both the Glide client and the iovalkey MONITOR stream. Only consulted when `VALKEY_TLS=true` and verification is enabled. Glide performs TLS in its Rust core, so a private CA must be supplied this way rather than via Node's trust store or `NODE_EXTRA_CA_CERTS`.
-
-### `VALKEY_AUTH_TYPE`
-
-Selects the credentials provider.
-
-- **`"iam"`** — use AWS ElastiCache IAM authentication. Glide signs the token for the collector's client, and `signElastiCacheIamToken` in `valkey-common` signs it for the MONITOR stream. Requires `VALKEY_USERNAME`, `VALKEY_AWS_REGION`, and `VALKEY_REPLICATION_GROUP_ID`. Requires `VALKEY_TLS=true` with verification on; startup fails otherwise.
-- **`"gcp-iam"`** — use GCP Memorystore for Valkey IAM authentication. Mints a short-lived OAuth2 access token from Application Default Credentials and rotates it before expiry. Authenticates as the `default` user — the only username Memorystore supports — so `VALKEY_USERNAME` is ignored. Requires TLS with certificate verification and a CA file: `VALKEY_TLS=true`, `VALKEY_VERIFY_CERT` must not be `"false"`, and `VALKEY_CA_CERT_PATH` must be set (the general verification opt-out does not apply to `gcp-iam`). Startup fails otherwise, since the IAM token is a bearer credential that must reach only your instance. The server passes its own `VALKEY_CA_CERT_PATH` to the collectors it spawns.
-- **anything else** — password authentication using `VALKEY_USERNAME` / `VALKEY_PASSWORD`.
-
-### `VALKEY_AWS_REGION`
-
-AWS region used by the IAM credentials provider.
-
-### `VALKEY_REPLICATION_GROUP_ID`
-
-ElastiCache replication group / cluster name used as the IAM `clusterName`.
+PEM CA file that the collector uses to verify the Valkey TLS certificate, when the collector entry has `tls.enabled: true` and `tls.verify: true`. The collector inherits it from the server.
 
 ## Talking Back to the Server
 
 Each metrics process needs to identify itself and tell the Valkey Admin server where to reach it. Two pairs of variables handle this: one pair for the **callback target** (where the server lives), and one pair for the **advertised address** (where the metrics HTTP server can be reached from the server's perspective).
 
-The split matters in container deployments. The metrics process might bind on `0.0.0.0` inside a pod, but the address it should advertise to the orchestrator is the pod IP or service name — not the bind address.
+The collector always runs as a loopback child of the server, so the defaults fit every deployment.
 
 ### `SERVER_HOST`
 
@@ -175,17 +128,17 @@ Port of the Valkey Admin server.
 
 ### `METRICS_BIND_HOST`
 
-Network interface the metrics HTTP server binds to. Keep it on loopback unless the server must reach the collector from another host. The Kubernetes sidecar is the only such case, and its manifests set `0.0.0.0`.
+Network interface the collector HTTP server binds to. The server sets `127.0.0.1` for every collector that it starts.
 
 Every route except `GET /health` needs a signed request from the server, and a `Host` header that names a loopback address and the collector's port. See [Collector authentication](/configuration/server/#collector-authentication).
 
-- **Default:** `127.0.0.1`, both for a collector that the server spawns and for a collector that starts on its own
+- **Default:** `127.0.0.1`
 
 ### `METRICS_ADVERTISE_HOST`
 
 Host the metrics process advertises to the server in its registration payload — this is the host the orchestrator will actually dial back. Use it to bridge bind-vs-advertise differences in containers.
 
-Outside Kubernetes the collector runs as a loopback child of the server, which pins the advertised host to loopback and rejects a registration naming any other host with `400`. Set a non-loopback value here only in the Kubernetes sidecar case, where the advertised address is the pod IP or service name. See [Collector authentication](/configuration/server/#collector-authentication).
+The server accepts only a loopback host, and rejects a registration naming any other host with `400`. See [Collector authentication](/configuration/server/#collector-authentication).
 
 - **Default:** falls back to `METRICS_HOST`, then `127.0.0.1`
 
@@ -201,23 +154,23 @@ Port advertised to the server. If unset, the process advertises the actual port 
 
 Key material used to sign the `register` and `ping` requests, and to verify the requests that the server sends to the collector. Registration is authenticated, so a collector cannot advertise itself without it.
 
-When the Valkey Admin server spawns this process — Electron, Web, and Docker deployments — it generates a key for this collector alone and injects it, so there is nothing to configure.
+The server generates a key for each collector start and injects it, so there is nothing to configure.
 
-Each request carries an HMAC-SHA256 tag over the node id, the advertised URI, and a timestamp, sent in an `X-Orchestrator-Auth` header. Because the advertised URI is part of what is signed, a credential captured off the wire cannot be reused to advertise a different address.
+Each request carries an HMAC-SHA256 tag over the subject (`collector:<name>`), the advertised URI, and a timestamp, sent in an `X-Orchestrator-Auth` header. Because the advertised URI is part of what is signed, a credential captured off the wire cannot be reused to advertise a different address.
 
 Starting without this variable is fatal by design: the process logs one error and exits rather than sending requests that can only be refused.
 
-- **Default:** unset; supplied by the spawning server
+- **Default:** unset; supplied by the server
 - **Read in:** `apps/metrics/src/utils/orchestrator-auth.js`
 
 Rejections are reported with the server's reason, which distinguishes the common causes:
 
 | Log line | Cause |
 |---|---|
-| `Register failed: 401 Unauthorized` | Wrong or missing key, or the server has no entry for this node id |
+| `Register failed: 401 Unauthorized` | Wrong or missing key, or the server has no running collector of this name |
 | `Register failed: 400 Invalid metricsServerUri` | Signed correctly, but the advertised URI is not a usable `http`/`https` address, check `METRICS_ADVERTISE_HOST` and `METRICS_ADVERTISE_PORT` |
 
-A ping answered with `401` triggers one re-registration attempt, which recovers a collector whose entry was pruned by the staleness sweep.
+A ping answered with `401` triggers one re-registration attempt.
 
 
 ## HTTP & Storage
@@ -226,14 +179,14 @@ These three variables override the matching fields in `config.yml`. Setting any 
 
 ### `PORT`
 
-TCP port the metrics HTTP server listens on. Setting `PORT=0` lets the OS assign an ephemeral port — the server uses this when spawning many metrics children, so they don't fight over fixed ports.
+TCP port the collector HTTP server listens on. The server sets `PORT=0` for each collector, so the OS assigns a free port.
 
 - **Default:** `cfg.server.port` from `config.yml` (`0` — ephemeral port picked by OS)
 - **Overrides:** `cfg.server.port`
 
 ### `DATA_DIR`
 
-Directory where NDJSON metric files are written and rotated. The server passes `<base>/<owner>/<nodeId>` here when spawning children, so each child gets its own slice of disk and each Valkey identity keeps its own history. See [`DATA_DIR` on the server](/configuration/server/#data_dir).
+Directory where NDJSON metric files are written and rotated. The server passes `<base>/collectors/<name>`, and the collector writes one directory for each collected node in it. See [`DATA_DIR` on the server](/configuration/server/#data_dir).
 
 The files can hold key names and command arguments, values included (MONITOR). The collector creates this directory with mode `0700` and each data file with mode `0600`, whatever the umask. It also sets these modes on a directory or a file that exists from an older version.
 
@@ -242,9 +195,7 @@ The files can hold key names and command arguments, values included (MONITOR). T
 
 ### `CONFIG_PATH`
 
-Absolute path to the `config.yml` file. When set, the metrics process loads its config from this location instead of the bundled `apps/metrics/config.yml`. A server-spawned child gets the settings file of its Valkey identity, `<DATA_DIR>/<owner>/config.yml`, which the server copies once from its own `CONFIG_PATH` (or the bundled file). The Electron build points the server's `CONFIG_PATH` at a config file packaged inside the app bundle.
-
-`POST /update-config` writes tuning changes back into this file. Mounting it read-only or serving it from a ConfigMap is supported — updates then apply to the running process only and report `"persisted": false`.
+Absolute path to the base `config.yml` file. When set, the collector loads its defaults from this location instead of the bundled `apps/metrics/config.yml`, and merges the `settings` block of its collector entry onto them. The collector never writes this file. The Electron build points the server's `CONFIG_PATH` at a config file packaged inside the app bundle.
 
 ## Collector Tuning
 
@@ -294,7 +245,7 @@ The OpenTelemetry SDK reads these standard variables:
 | `OTEL_EXPORTER_OTLP_TIMEOUT` | Request timeout in milliseconds. |
 | `OTEL_EXPORTER_OTLP_CERTIFICATE` | Path to a PEM CA certificate for an `https` endpoint with a private CA. |
 | `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE`, `OTEL_EXPORTER_OTLP_CLIENT_KEY` | Client certificate and key for mTLS. |
-| `OTEL_RESOURCE_ATTRIBUTES` | Extra resource attributes, for example `service.namespace=prod-cache`. It cannot change `service.name` or `service.instance.id`. |
+| `OTEL_RESOURCE_ATTRIBUTES` | Extra resource attributes, for example `deployment.environment.name=prod`. It cannot change `service.name`, `service.namespace` (the collector name) or `service.instance.id`. |
 | `OTEL_SDK_DISABLED` | `true` turns export off. See [`METRICS_OTEL_ENABLED`](#metrics_otel_enabled). |
 
 Valkey Admin passes these variables to the SDK unchanged and does not test how the SDK uses them. The exception is `OTEL_SDK_DISABLED`, which Valkey Admin reads itself.

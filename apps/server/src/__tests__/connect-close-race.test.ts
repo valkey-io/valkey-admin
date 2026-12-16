@@ -7,7 +7,6 @@ import { createSocketBinding, resolveAction, type SocketBinding } from "../socke
 import { connectPending } from "../actions/connection"
 import { allOwnerStates } from "../owner"
 import { getWatcherCount, scopedId, subscribe, unsubscribe, unsubscribeAll, _reset as resetNodeWatchers } from "../node-watchers"
-import { __test__ } from "../metrics-orchestrator"
 import { _resetAuthLimiter } from "../auth-limiter"
 import { mockAuthProbe } from "./auth-probe-mock"
 
@@ -63,7 +62,6 @@ const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve()
 describe("socket closes while a connect is running", () => {
   let original: typeof GlideClient.createClient
   let probe: ReturnType<typeof mockAuthProbe> | undefined
-  let killed: number[]
   // `gate(n)` holds the n-th call (1 = AUTH probe, 2 = working client) until released.
   let held: Map<number, () => void>
   let calls: number
@@ -79,14 +77,11 @@ describe("socket closes while a connect is running", () => {
   beforeEach(() => {
     _resetAuthLimiter()
     resetNodeWatchers()
-    killed = []
     held = new Map()
     calls = 0
     client = clientMock()
     original = GlideClient.createClient
     for (const m of ["error", "warn", "log", "debug"] as const) mock.method(console, m, () => {})
-    mock.method(process, "kill", (pid: number) => { killed.push(pid); return true })
-    mock.method(__test__, "spawnProcess", () => ({ pid: 4242, stderr: null, on: () => undefined }))
     mock.timers.enable({ apis: ["setTimeout"] })
   })
 
@@ -119,7 +114,6 @@ describe("socket closes while a connect is running", () => {
     assert.strictEqual(getWatcherCount(scopedId(ownerKeyFor(username), CONNECTION_ID)), 0, "no watcher remains")
     assert.strictEqual(client.close.mock.calls.length, 1, "the client is closed")
     assert.strictEqual(findState(username)?.clients.has(CONNECTION_ID) ?? false, false, "the client is removed")
-    assert.ok(killed.includes(4242), "the collector is stopped")
   }
 
   it("releases the connection when the socket closes during client creation", async () => {
@@ -163,7 +157,6 @@ describe("socket closes while a connect is running", () => {
     assert.strictEqual(client.close.mock.calls.length, 0, "the other socket still uses the client")
     assert.ok(findState("shared-owner")?.clients.has(CONNECTION_ID))
     unsubscribe(scopedId(ownerKeyFor("shared-owner"), CONNECTION_ID), other)
-    findState("shared-owner")!.metricsServerMap.clear()
   })
 
   it("binds the connection as before when the socket stays open", async () => {
@@ -178,6 +171,5 @@ describe("socket closes while a connect is running", () => {
     assert.strictEqual(binding.connections.get(CONNECTION_ID), ownerKeyFor("stays-open"))
     assert.strictEqual(getWatcherCount(scopedId(ownerKeyFor("stays-open"), CONNECTION_ID)), 1)
     assert.strictEqual(client.close.mock.calls.length, 0)
-    findState("stays-open")!.metricsServerMap.clear()
   })
 })

@@ -6,6 +6,8 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import WebSocket from "ws"
+import { buildConnectionId } from "valkey-common"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(here, "../../../..")
@@ -25,6 +27,7 @@ const readTestBed = () => {
     clusterPorts: env.COLLECTOR_E2E_CLUSTER_PORTS.split(" ").map(Number),
     standalonePort: Number(env.COLLECTOR_E2E_STANDALONE_PORT),
     collectorPassword: env.COLLECTOR_E2E_COLLECTOR_PASSWORD,
+    userPassword: env.COLLECTOR_E2E_USER_PASSWORD,
   }
 }
 
@@ -150,14 +153,45 @@ describe("the server starts the collectors of its collector file", { skip: !bed 
     assert.ok(!output.includes(bed!.collectorPassword))
   })
 
-  it("gives no collector process the password of another collector, and keeps OTel off", () => {
+  it("gives no collector process the password of another collector, and leaves OTel to the server env", () => {
     const processes = collectorProcesses(server.pid!)
     assert.ok(processes.size >= 2, `collector processes: ${processes.size}`)
     for (const [pid, name] of processes) {
       const env = execFileSync("ps", ["eww", "-o", "command=", "-p", String(pid)], { encoding: "utf8" })
       assert.ok(!env.includes("WRONG_COLLECTOR_PASSWORD="), name)
       assert.ok(!env.includes("SOLO_COLLECTOR_PASSWORD="), name)
-      assert.ok(env.includes("METRICS_OTEL_ENABLED=false"), name)
+      assert.ok(env.includes("METRICS_OTEL_ENABLED=true"), name)
+    }
+  })
+
+  it("starts no collector process for user connects", async () => {
+    const before = collectorProcesses(server.pid!).size
+    const sockets: WebSocket[] = []
+    const connect = (connectionDetails: Record<string, unknown>) => new Promise<string>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}`, { origin: `http://127.0.0.1:${port}` })
+      sockets.push(ws)
+      const connectionId = buildConnectionId(String(connectionDetails.host), String(connectionDetails.port), 0)
+      ws.on("open", () => ws.send(JSON.stringify({ type: "valkeyConnection/connectPending", payload: { connectionId, connectionDetails } })))
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString())
+        if (msg.type?.endsWith("ConnectFulfilled")) resolve(msg.type)
+        if (msg.type === "valkeyConnection/connectRejected") reject(new Error(msg.payload?.errorMessage))
+      })
+      ws.on("error", reject)
+    })
+    const user = { username: "alice", password: bed!.userPassword, tls: false, verifyTlsCertificate: false, endpointType: "node", db: 0 }
+    try {
+      const types = await Promise.all([
+        connect({ ...user, host: "127.0.0.1", port: String(bed!.clusterPorts[0]) }),
+        connect({ ...user, host: "127.0.0.1", port: String(bed!.clusterPorts[1]) }),
+        connect({ ...user, host: "127.0.0.1", port: String(bed!.standalonePort) }),
+      ])
+      assert.strictEqual(types.length, 3)
+      await sleep(3000)
+      assert.strictEqual(collectorProcesses(server.pid!).size, before, "the same collector processes after 3 user connects")
+      assert.ok(!output.includes("Starting metrics server"), "no per-user collector")
+    } finally {
+      sockets.forEach((ws) => ws.close())
     }
   })
 

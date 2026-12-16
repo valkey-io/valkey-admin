@@ -7,8 +7,6 @@ import {
   hashRequestBody,
   toNodeId
 } from "valkey-common"
-import { isKubernetes, resolveCollectorKey } from "../metrics-orchestrator"
-import { ClusterNodeMap, MetricsServerMap } from "../metrics-orchestrator"
 import { isPrimaryOf, seedNodeIdOf, topologyOf } from "../cluster-records"
 import type { OwnerState } from "../owner"
 import type { SocketBinding } from "../socket-binding"
@@ -18,10 +16,8 @@ export type Deps = {
   ws: WebSocket
   clients: Map<string, {client: GlideClient | GlideClusterClient, clusterId?: string}>
   connectionId: string,
-  metricsServerMap: MetricsServerMap,
-  clusterNodesRegistry: Map<string, ClusterNodeMap>,
   /**
-   * Owner the action runs as. The maps above are this owner's. Undefined for
+   * Owner the action runs as. `clients` is this owner's. Undefined for
    * a connect or a discovery: those pick the owner after the AUTH probe. Every
    * other action is rejected before it reaches a handler when no owner is bound.
    */
@@ -58,16 +54,6 @@ export const withDeps =
       }
 
 export type Handler = (deps: Deps) => (action: ReduxAction) => Promise<void>
-
-/**
- * In Kubernetes, each Valkey pod runs one metrics sidecar under one set of
- * credentials, so its data cannot be scoped to the requesting user. Phase 1
- * turns off the collector-backed features there and answers with this message.
- */
-export const KUBERNETES_METRICS_UNAVAILABLE = "Metrics collection is not available in Kubernetes in this release."
-
-/** True when collector-backed features are turned off (Kubernetes mode). */
-export const collectorFeaturesDisabled = (): boolean => isKubernetes
 
 export const unknownHandler: Handler = () =>
   async (action: { type: string }) => {
@@ -168,20 +154,6 @@ export async function collectorFetch(
   if (options.timeoutMs === null) return await fetch(url.toString(), { ...init, signal: options.signal })
   return await fetchWithTimeout(url.toString(), init, options.timeoutMs ?? FETCH_TIMEOUT_MS, options.signal)
 }
-
-/**
- * The collector of `nodeId` for one owner: its URI and its key.
- * Both come from the owner state, so one owner never signs with another
- * owner's key.
- */
-export const collectorTargetFor = (
-  nodeId: string,
-  metricsServerMap: MetricsServerMap,
-  ownerState: OwnerState | undefined,
-): CollectorTarget => ({
-  uri: metricsServerMap.get(nodeId)?.metricsURI || undefined,
-  key: ownerState ? resolveCollectorKey(nodeId, ownerState) : undefined,
-})
 
 /**
  * The node that a dashboard action reads, and the ids its reply carries.

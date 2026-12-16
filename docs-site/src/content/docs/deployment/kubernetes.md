@@ -7,8 +7,8 @@ Deploy Valkey Admin on Kubernetes by running metrics collectors as sidecars insi
 
 The workflow below uses Minikube for local development, but the manifests and sidecar pattern apply to any Kubernetes cluster.
 
-:::caution[Collector features are not available in Kubernetes in this release]
-Each Valkey pod runs one metrics sidecar under one set of credentials, so its data cannot be scoped to the Valkey user who asks for it. Valkey Admin therefore turns off the collector-backed features in Kubernetes: dashboard history (CPU and memory charts), the node dashboard, hot keys, big keys, command logs, Monitor and collector settings. Each of these shows "Metrics collection is not available in Kubernetes in this release." Commands, the key browser and the cluster dashboard keep working, because they use each user's own Valkey connection. A later release brings these features back through an operator-configured admin account. The sidecar steps below still apply, and sidecars still register.
+:::caution[The sidecar manifests do not collect metrics in this version]
+The server no longer accepts collector registrations from sidecars, and it no longer starts collectors from `VALKEY_HOST`. The manifests in `examples/k8s/` still use the sidecar pattern, and the sidecar exits at start-up because it has no collector entry. Its readiness probe then fails, so the Valkey StatefulSet does not become ready. Do not use these manifests in this version. To collect metrics in Kubernetes, run the `Dockerfile.app` image with `DEPLOYMENT_MODE=Web`, a [collector file](/configuration/collectors/) from a ConfigMap, the collector passwords from a Secret volume, and `DATA_DIR` on a PersistentVolumeClaim, with one replica. A later change of this guide replaces the manifests.
 :::
 
 ## Architecture

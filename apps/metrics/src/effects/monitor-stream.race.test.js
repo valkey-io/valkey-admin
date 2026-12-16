@@ -1,6 +1,5 @@
 import net from "node:net"
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
-import { mockEnv } from "../__tests__/test-helpers.js"
 import { connectMonitor, collectLogs } from "./monitor-stream.js"
 
 /*
@@ -58,14 +57,13 @@ const startFakeServer = (mode) => new Promise((resolve) => {
 })
 
 describe("connectMonitor against a real iovalkey connection", () => {
-  let cleanupEnv
   let fake
 
   const useFakeServer = async (mode) => {
     fake = await startFakeServer(mode)
-    cleanupEnv = mockEnv({ VALKEY_HOST: "127.0.0.1", VALKEY_PORT: String(fake.port) })
     return fake.port
   }
+  const target = () => ({ host: "127.0.0.1", port: fake.port })
 
   beforeEach(() => {
     vi.spyOn(console, "warn").mockImplementation(() => {})
@@ -74,8 +72,6 @@ describe("connectMonitor against a real iovalkey connection", () => {
   })
 
   afterEach(async () => {
-    cleanupEnv?.()
-    cleanupEnv = undefined
     await fake?.close()
     fake = undefined
     vi.restoreAllMocks()
@@ -84,7 +80,7 @@ describe("connectMonitor against a real iovalkey connection", () => {
   it("survives monitor lines that arrive in the same read as MONITOR's OK", async () => {
     await useFakeServer("race")
 
-    const handle = await connectMonitor()
+    const handle = await connectMonitor(target())
     expect(handle.monitor.status).toBe("monitoring")
 
     // Lines sent after the race are collected. The two caught in the race are
@@ -97,8 +93,7 @@ describe("connectMonitor against a real iovalkey connection", () => {
   it("rejects when the server does not support MONITOR", async () => {
     await useFakeServer("unsupported")
 
-    // makeMonitorStream stops retrying when the message contains "unknown command".
-    await expect(connectMonitor()).rejects.toThrow(/unknown command/)
+    await expect(connectMonitor(target())).rejects.toThrow(/unknown command/)
   })
 
   it("rejects instead of retrying when the connection is refused", async () => {
@@ -107,6 +102,6 @@ describe("connectMonitor against a real iovalkey connection", () => {
     fake = undefined
     expect(port).toBeGreaterThan(0)
 
-    await expect(connectMonitor()).rejects.toThrow(/ECONNREFUSED/)
+    await expect(connectMonitor({ host: "127.0.0.1", port })).rejects.toThrow(/ECONNREFUSED/)
   })
 })

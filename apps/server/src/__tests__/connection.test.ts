@@ -6,7 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import { GlideClient, GlideClusterClient, InfoOptions } from "@valkey/valkey-glide"
 import {
-  buildConnectionId, KEY_EVICTION_POLICY, VALKEY, toNodeId,
+  buildConnectionId, KEY_EVICTION_POLICY, VALKEY,
   gcpTokenRefreshInternals as refreshInternals, registerGcpTokenRefresh, unregisterGcpTokenRefresh
 } from "valkey-common"
 import { GoogleAuth } from "google-auth-library"
@@ -18,9 +18,8 @@ import {
 } from "../connection"
 import { checkJsonModuleAvailability } from "../check-json-module"
 import { ConnectionDetails } from "../actions/connection"
-import { type MetricsServerMap } from "../metrics-orchestrator"
 import { createOwnerState, type OwnerState } from "../owner"
-import { _resetClusterRecords as resetClusterRecords } from "../cluster-records"
+import { _resetClusterRecords as resetClusterRecords, clusterRecordOf } from "../cluster-records"
 import { _reset as resetNodeWatchers } from "../node-watchers"
 import { mockAuthProbe, wrongPassReply } from "./auth-probe-mock"
 
@@ -201,7 +200,6 @@ describe("connectToValkey", () => {
   let mockWs: any
   let messages: string[]
   let clients: Map<string, any>
-  let metricsServerMap: MetricsServerMap
   let owner: OwnerState
   let restoreAwsEnv: () => void
   beforeEach(() => {
@@ -215,15 +213,6 @@ describe("connectToValkey", () => {
     owner = createOwnerState("password~user0")
     resetClusterRecords()
     clients = owner.clients
-    metricsServerMap = owner.metricsServerMap
-    // metricsServerMap is keyed by metrics-node-id; the empty Connection_Identifier
-    // strips to the empty string, which matches the empty connectionId used by
-    // the default payload in these tests.
-    metricsServerMap.set(toNodeId(DEFAULT_PAYLOAD.connectionId), {
-      metricsURI: "http://localhost:1234",
-      pid: 12345,
-      lastSeen: Date.now(),
-    })
   })
 
   afterEach(async () => {
@@ -348,7 +337,33 @@ describe("connectToValkey", () => {
     })
   })
 
-  it("keeps the record until its last member closes, then clears the view and the stored password", async () => {
+  it("stores no password anywhere in the owner state after a cluster connect", async () => {
+    await withMockedClients(() => buildStandaloneMock({ clusterEnabled: "1" }), null, async () => {
+      GlideClusterClient.createClient = mock.fn(async () => buildClusterMock() as any) as any
+      await connectToValkey(ctx(), mockWs, { ...DEFAULT_PAYLOAD, connectionId: "conn-pw" })
+      const seen = new WeakSet<object>()
+      const found: string[] = []
+      const scan = (value: unknown, at: string) => {
+        if (typeof value === "string") {
+          if (value.includes(DEFAULT_PAYLOAD.connectionDetails.password!)) found.push(at)
+          return
+        }
+        if (value === null || typeof value !== "object" || seen.has(value)) return
+        seen.add(value)
+        // Skip the client objects: they are the Glide mocks, not owner state.
+        if ("customCommand" in (value as object)) return
+        const entries = value instanceof Map ? [...value.entries()] : Object.entries(value)
+        for (const [k, v] of entries) {
+          scan(k, `${at}.key`)
+          scan(v, `${at}.${String(k)}`)
+        }
+      }
+      scan(owner, "owner")
+      assert.deepStrictEqual(found, [])
+    })
+  })
+
+  it("keeps the record until its last member closes", async () => {
     await withMockedClients(() => buildStandaloneMock({
       clusterEnabled: "1", clusterDatabases: "4", serverInfo: "redis_version:9.0.0\r\n",
     }), null, async () => {
@@ -358,13 +373,10 @@ describe("connectToValkey", () => {
         ...DEFAULT_PAYLOAD, connectionId: "conn-b", connectionDetails: { ...DEFAULT_PAYLOAD.connectionDetails, db: 1 },
       })
       const clusterId = clients.get("conn-a").clusterId
-      assert.strictEqual(owner.clusterCredentials.get(clusterId), DEFAULT_PAYLOAD.connectionDetails.password)
       teardownConnection(owner, "conn-a")
-      assert.ok(owner.clusterNodesRegistry.has(clusterId), "the other member keeps the topology")
-      assert.ok(owner.clusterCredentials.has(clusterId))
+      assert.ok(clusterRecordOf(owner.identity, clusterId), "the other member keeps the topology")
       teardownConnection(owner, "conn-b")
-      assert.ok(!owner.clusterNodesRegistry.has(clusterId))
-      assert.ok(!owner.clusterCredentials.has(clusterId))
+      assert.strictEqual(clusterRecordOf(owner.identity, clusterId), undefined)
     })
   })
 
@@ -1356,9 +1368,8 @@ describe("teardownConnection", () => {
     const mockClient = { close: mock.fn() }
     const clients: Map<string, any> = new Map()
     clients.set("conn-1", { client: mockClient })
-    const metricsServerMap: MetricsServerMap = new Map()
 
-    teardownConnection({ ...createOwnerState("password~t"), clients, metricsServerMap }, "conn-1")
+    teardownConnection({ ...createOwnerState("password~t"), clients }, "conn-1")
 
     assert.strictEqual(clients.has("conn-1"), false)
     assert.strictEqual(mockClient.close.mock.calls.length, 1)
@@ -1369,9 +1380,8 @@ describe("teardownConnection", () => {
     const clients: Map<string, any> = new Map()
     clients.set("node-1", { client: sharedClient, clusterId: "c1" })
     clients.set("node-2", { client: sharedClient, clusterId: "c1" })
-    const metricsServerMap: MetricsServerMap = new Map()
 
-    teardownConnection({ ...createOwnerState("password~t"), clients, metricsServerMap }, "node-1")
+    teardownConnection({ ...createOwnerState("password~t"), clients }, "node-1")
 
     assert.strictEqual(clients.has("node-1"), false)
     assert.strictEqual(clients.has("node-2"), true)
@@ -1383,9 +1393,8 @@ describe("teardownConnection", () => {
     const clients: Map<string, any> = new Map()
     clients.set("node-1", { client: sharedClient, clusterId: "c1" })
     clients.set("node-2", { client: sharedClient, clusterId: "c1" })
-    const metricsServerMap: MetricsServerMap = new Map()
 
-    const ctx = { ...createOwnerState("password~t"), clients, metricsServerMap }
+    const ctx = { ...createOwnerState("password~t"), clients }
     teardownConnection(ctx, "node-1")
     teardownConnection(ctx, "node-2")
 
@@ -1395,69 +1404,10 @@ describe("teardownConnection", () => {
 
   it("should be a no-op when connectionId is not in clients", () => {
     const clients: Map<string, any> = new Map()
-    const metricsServerMap: MetricsServerMap = new Map()
 
     assert.doesNotThrow(() => {
-      teardownConnection({ ...createOwnerState("password~t"), clients, metricsServerMap }, "unknown")
+      teardownConnection({ ...createOwnerState("password~t"), clients }, "unknown")
     })
   })
 })
 
-describe("closeMetricsServer", () => {
-  let originalFetch: typeof globalThis.fetch
-
-  beforeEach(() => {
-    originalFetch = globalThis.fetch
-  })
-
-  afterEach(() => {
-    globalThis.fetch = originalFetch
-  })
-
-  it("should send the db-stripped nodeId in the close request body, not the full connectionId", async () => {
-    const { closeMetricsServer } = await import("../connection")
-    let capturedBody: string | undefined
-
-    globalThis.fetch = mock.fn(async (_url: string, opts?: any) => {
-      capturedBody = opts?.body
-      return { ok: true } as Response
-    }) as any
-
-    const connectionId = "127-0-0-1-7000-db2"
-    const expectedNodeId = "127-0-0-1-7000"
-    const metricsServerMap: MetricsServerMap = new Map()
-    metricsServerMap.set(expectedNodeId, { metricsURI: "http://localhost:9999", pid: 123, lastSeen: Date.now() })
-    const clients: Map<string, any> = new Map()
-
-    await closeMetricsServer(connectionId, {
-      metricsServerMap, clients, collectorKeys: new Map([[expectedNodeId, "f".repeat(64)]]),
-    })
-
-    const parsed = JSON.parse(capturedBody!)
-    assert.strictEqual(parsed.connectionId, expectedNodeId,
-      "close request should send the db-stripped nodeId, not the full connectionId")
-    assert.strictEqual(metricsServerMap.has(expectedNodeId), false,
-      "metrics server entry should be deleted after successful close")
-  })
-
-  it("should not close if other connections still reference the same node", async () => {
-    const { closeMetricsServer } = await import("../connection")
-
-    globalThis.fetch = mock.fn(async () => ({ ok: true }) as Response) as any
-
-    const connectionId = "127-0-0-1-7000-db0"
-    const nodeId = "127-0-0-1-7000"
-    const metricsServerMap: MetricsServerMap = new Map()
-    metricsServerMap.set(nodeId, { metricsURI: "http://localhost:9999", pid: 123, lastSeen: Date.now() })
-    // Another connection on db1 still references the same node
-    const clients: Map<string, any> = new Map()
-    clients.set("127-0-0-1-7000-db1", { client: {} })
-
-    await closeMetricsServer(connectionId, { metricsServerMap, clients, collectorKeys: new Map() })
-
-    assert.strictEqual((globalThis.fetch as any).mock.calls.length, 0,
-      "should not call close when other connections still reference the node")
-    assert.strictEqual(metricsServerMap.has(nodeId), true,
-      "metrics server entry should remain")
-  })
-})

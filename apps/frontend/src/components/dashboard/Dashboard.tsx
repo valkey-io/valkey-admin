@@ -18,16 +18,22 @@ import { TooltipIcon } from "../ui/tooltip-icon"
 import RouteContainer from "../ui/route-container"
 import { DashboardSkeleton } from "./dashboard-skeleton"
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert"
+import { CollectorAccessNotice } from "../ui/collector-access-notice"
 import { selectData, selectMetricsStarting, selectError } from "@/state/valkey-features/info/infoSelectors.ts"
 import { useAppDispatch } from "@/hooks/hooks"
 import { updateData } from "@/state/valkey-features/info/infoSlice"
 import { nodeDataKey } from "@/state/valkey-features/node-data-key"
 import { selectCluster } from "@/state/valkey-features/cluster/clusterSelectors"
+import { selectFeatureAccess } from "@/state/valkey-features/collectorAccess/collectorAccessSlice"
+import { useCollectorAccess } from "@/hooks/useCollectorAccess"
 
 export function Dashboard() {
   const dispatch = useAppDispatch()
   // A node dashboard names a primary of the cluster connection `id`.
   const { id, clusterId, nodeId } = useParams()
+  // A dashboard checks its own node: the node of a cluster page, or the standalone node.
+  useCollectorAccess({ connectionId: id, clusterId, page: "nodeDashboard", nodeId })
+  const access = useSelector(selectFeatureAccess({ connectionId: id, page: "nodeDashboard", nodeId, feature: "nodeDashboard" }))
   useEffect(() => {
     dispatch(updateData({ connectionId: id!, ...(clusterId && nodeId && { clusterId, nodeId }) }))
   }, [id, clusterId, nodeId, dispatch])
@@ -130,8 +136,10 @@ export function Dashboard() {
         icon={<LayoutDashboard size={20} />}
         title="Dashboard"
       />
-      {/* show alert if there's an error and show skeleton if metrics uri is registering */}
-      {error ? (
+      {/* show the access state, or an error, or the skeleton while the collector starts */}
+      {access && access.state !== "allowed" && access.state !== "not-ready" ? (
+        <CollectorAccessNotice access={access} className="m-4 w-auto" />
+      ) : error ? (
         <Alert className="m-4 w-auto" variant="destructive">
           <AlertTitle>Couldn't load metrics</AlertTitle>
           <AlertDescription>{error}</AlertDescription>

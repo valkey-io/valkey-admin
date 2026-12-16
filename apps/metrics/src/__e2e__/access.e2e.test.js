@@ -146,6 +146,39 @@ describe.skipIf(!bed)("the access check on a real cluster", () => {
       .body.features.dashboard.state === "allowed", 20_000, "allowed again")
   }, 40_000)
 
+  // A node page checks only its node: the other primaries get no command, and
+  // a stopped primary does not slow the check of another node's page.
+  it("checks a node page on its node only", async () => {
+    const { nonce } = await open("alice")
+    const topology = (await collector.get("/topology")).body.nodes.filter((n) => n.collected)
+    const [page, stopped, other] = topology
+    const calls = (port) => {
+      const stats = cli(port, "INFO", "commandstats")
+      return ["acl|dryrun", "client|list"].map((cmd) => Number(stats.match(new RegExp(`cmdstat_${cmd.replace("|", "\\|")}:calls=(\\d+)`))?.[1] ?? 0))
+    }
+    const before = topology.map((n) => calls(n.port))
+    const { status, body } = await collector.post("/access", { nonce, expectedUser: "alice", page: "nodeDashboard", nodeId: page.nodeId })
+    expect(status).toBe(200)
+    expect(statesOf(body)).toEqual({ nodeDashboard: "allowed", dashboard: "allowed" })
+    const after = topology.map((n) => calls(n.port))
+    // INFO commandstats itself is not ACL DRYRUN or CLIENT LIST, so the deltas are the check only.
+    expect(after[0][0] - before[0][0]).toBe(5)
+    expect(after[0][1] - before[0][1]).toBe(1)
+    for (const i of [1, 2]) expect(after[i].map((n, j) => n - before[i][j]), topology[i].nodeId).toEqual([0, 0])
+
+    const pid = Number(cli(stopped.port, "INFO", "server").match(/process_id:(\d+)/)[1])
+    process.kill(pid, "SIGSTOP")
+    try {
+      const started = performance.now()
+      const stoppedCheck = await collector.post("/access", { nonce, expectedUser: "alice", page: "nodeDashboard", nodeId: other.nodeId })
+      expect(performance.now() - started).toBeLessThan(1000)
+      expect(statesOf(stoppedCheck.body)).toEqual({ nodeDashboard: "allowed", dashboard: "allowed" })
+    } finally {
+      process.kill(pid, "SIGCONT")
+    }
+    expect((await collector.post("/access", { nonce, expectedUser: "alice", page: "activity", nodeId: page.nodeId })).status).toBe(400)
+  }, 30_000)
+
   it("puts no nonce and no password hash in a reply or in the collector log", async () => {
     const { nonce } = await open("bob")
     const hash = cli(bed.clusterPorts[0], "ACL", "GETUSER", "bob").split("\n")[3]

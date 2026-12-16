@@ -11,7 +11,8 @@ import { setData } from "../actions/stats"
 import { cpuUsageRequested } from "../actions/cpuUsage"
 import { memoryUsageRequested } from "../actions/memoryUsage"
 import { __test__ as probeInternals } from "../auth-probe"
-import type { ClusterNodeMap } from "../metrics-orchestrator"
+import { setUserCollectorSupervisor } from "../user-collectors"
+import type { ClusterNodeMap } from "../cluster-records"
 
 const NODE_A = "a".repeat(40)
 const NODE_B = "b".repeat(40)
@@ -72,8 +73,6 @@ describe("node pages", () => {
     ws,
     clients: alice.clients,
     connectionId: CONN,
-    metricsServerMap: alice.metricsServerMap,
-    clusterNodesRegistry: alice.clusterNodesRegistry,
     ownerKey: alice.ownerKey,
     ownerState: alice,
     binding: createSocketBinding(),
@@ -170,26 +169,45 @@ describe("node pages", () => {
 
   describe("collector reads with a nodeId", () => {
     const fetched: string[] = []
+    const NONCE = `valkey_admin_${"1".repeat(24)}`
+    // The collector names the nodes by its own address spelling. The record nodeId maps by Valkey node id.
+    const handle = {
+      name: "prod", state: "ready", metricsURI: "http://127.0.0.1:9001", key: COLLECTOR_KEY, config: {},
+      topology: { mode: "cluster", nodes: [
+        { nodeId: "10-0-0-1-7001", host: "10.0.0.1", port: 7001, valkeyNodeId: NODE_A, collected: true },
+        { nodeId: "10-0-0-2-7002", host: "10.0.0.2", port: 7002, valkeyNodeId: NODE_B, collected: true },
+      ] },
+    } as any
+    const solo = { ...handle, name: "solo", topology: { mode: "standalone", nodes: [{ nodeId: "h-6379", host: "h", port: 6379,
+      collected: true }] } }
+    const paths = () => fetched.map((u) => new URL(u).pathname).filter((p) => p !== "/access")
 
     beforeEach(() => {
       fetched.length = 0
       const { client } = fakeClusterClient()
-      alice.clients.set(CONN, { client, clusterId })
-      alice.metricsServerMap.set("valkey-7001-7001", { metricsURI: "http://127.0.0.1:9001", pid: 1, lastSeen: Date.now() })
-      alice.metricsServerMap.set("valkey-7002-7002", { metricsURI: "http://127.0.0.1:9002", pid: 2, lastSeen: Date.now() })
-      alice.collectorKeys.set("valkey-7001-7001", COLLECTOR_KEY)
-      alice.collectorKeys.set("valkey-7002-7002", COLLECTOR_KEY)
+      alice.clients.set(CONN, { client, clusterId, clientName: NONCE, collectorName: "prod", valkeyUser: "alice" })
+      setUserCollectorSupervisor({ get: (n) => ({ prod: handle, solo }[n]), all: () => [handle, solo] })
       globalThis.fetch = (async (url: any, init?: any) => {
         fetched.push(String(url))
         assert.ok(init?.headers?.[ORCHESTRATOR_AUTH_HEADER])
-        const body = String(url).includes("/info") ? { info: {}, memory: {} } : String(url).includes("/cpu") ? [] : {}
+        const path = new URL(String(url)).pathname
+        if (path === "/access") {
+          const page = JSON.parse(init.body).page
+          return { ok: true, status: 200, json: async () => ({
+            binding: { bound: true, users: ["alice"] },
+            features: page === "nodeDashboard" ? { nodeDashboard: { state: "allowed" }, dashboard: { state: "allowed" } } : {},
+          }) } as any
+        }
+        const body = path.endsWith("/info") ? { info: {}, memory: {} } : path.endsWith("/cpu") ? [] : {}
         return { ok: true, status: 200, json: async () => body } as any
       }) as any
     })
 
-    it("setData reads the collector of the nodeId and replies with connectionId, clusterId and nodeId", async () => {
+    afterEach(() => setUserCollectorSupervisor(undefined))
+
+    it("setData reads the collected node with the nodeId's Valkey node id and replies with connectionId, clusterId and nodeId", async () => {
       await setData(deps())(action(VALKEY.STATS.setData, { connectionId: CONN, clusterId, nodeId: "valkey-7002-7002" }))
-      assert.deepStrictEqual(fetched.map((u) => new URL(u).port), ["9002"])
+      assert.deepStrictEqual(paths(), ["/nodes/10-0-0-2-7002/info"])
       const reply = messages.find((m) => m.type === VALKEY.STATS.setData)
       assert.deepStrictEqual(
         { connectionId: reply.payload.connectionId, clusterId: reply.payload.clusterId, nodeId: reply.payload.nodeId },
@@ -199,7 +217,7 @@ describe("node pages", () => {
 
     it("setData with no nodeId on a cluster connection reads the seed node", async () => {
       await setData(deps())(action(VALKEY.STATS.setData, { connectionId: CONN }))
-      assert.deepStrictEqual(fetched.map((u) => new URL(u).port), ["9001"])
+      assert.deepStrictEqual(paths(), ["/nodes/10-0-0-1-7001/info"])
       const reply = messages.find((m) => m.type === VALKEY.STATS.setData)
       assert.strictEqual(reply.payload.nodeId, "valkey-7001-7001")
     })
@@ -208,7 +226,7 @@ describe("node pages", () => {
       await cpuUsageRequested(deps())(action(VALKEY.CPU.cpuUsageRequested, { connectionId: CONN, clusterId, nodeId: "valkey-7002-7002" }))
       const payload = { connectionId: CONN, clusterId, nodeId: "valkey-7002-7002" }
       await memoryUsageRequested(deps())(action(VALKEY.MEMORY.memoryUsageRequested, payload))
-      assert.deepStrictEqual(fetched.map((u) => new URL(u).port), ["9002", "9002"])
+      assert.deepStrictEqual(paths(), ["/nodes/10-0-0-2-7002/cpu", "/nodes/10-0-0-2-7002/memory"])
       const cpu = messages.find((m) => m.type === VALKEY.CPU.cpuUsageFulfilled)
       const memory = messages.find((m) => m.type === VALKEY.MEMORY.memoryUsageFulfilled)
       for (const reply of [cpu, memory]) {
@@ -219,9 +237,7 @@ describe("node pages", () => {
     })
 
     it("a standalone setData reply carries only the connectionId", async () => {
-      alice.clients.set("h-6379-db0", { client: { close: mock.fn() } as any })
-      alice.metricsServerMap.set("h-6379", { metricsURI: "http://127.0.0.1:9003", pid: 3, lastSeen: Date.now() })
-      alice.collectorKeys.set("h-6379", COLLECTOR_KEY)
+      alice.clients.set("h-6379-db0", { client: { close: mock.fn() } as any, clientName: NONCE, collectorName: "solo", valkeyUser: "alice" })
       await setData(deps({ connectionId: "h-6379-db0" }))(action(VALKEY.STATS.setData, { connectionId: "h-6379-db0" }))
       const reply = messages.find((m) => m.type === VALKEY.STATS.setData)
       assert.strictEqual(reply.payload.connectionId, "h-6379-db0")

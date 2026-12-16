@@ -30,8 +30,8 @@ const setup = () => {
     }) as unknown as undefined,
     middleware: (getDefault) => getDefault({ thunk: false, serializableCheck: false }),
   })
-  const running = { monitorRunning: true, checkAt: null, startedAt: Date.now() }
-  store.dispatch(monitorFulfilled({ connectionId: CLUSTER_CONN, clusterId: CLUSTER_ID, nodeId: "valkey-7002-7002", parsedResponse: running }))
+  const running = { monitorRunning: true, checkAt: null, startedAt: Date.now(), startedBy: "alice", stoppedAt: null, stoppedBy: null }
+  store.dispatch(monitorFulfilled({ connectionId: CLUSTER_CONN, clusterId: CLUSTER_ID, parsedResponse: running }))
   store.dispatch(monitorFulfilled({ connectionId: STANDALONE_CONN, nodeId: "valkey-standalone-6379", parsedResponse: running }))
   const dispatched: PayloadAction<Record<string, unknown>>[] = []
   const original = store.dispatch
@@ -61,5 +61,26 @@ describe("MonitorWarningBanner", () => {
     fireEvent.click(screen.getByRole("button", { name: /stop|cancel/i }))
     const sent = stops(dispatched).map((a) => a.payload.connectionId)
     expect(sent).toEqual([CLUSTER_CONN])
+  })
+})
+
+describe("MonitorWarningBanner shared run", () => {
+  it("shows who started the run", () => {
+    setup()
+    expect(screen.getAllByText(/Started by alice/).length).toBe(2)
+  })
+
+  it("shows the last stop of a stopped run", () => {
+    const store = configureStore({
+      reducer: { [VALKEY.CONNECTION.name]: valkeyConnectionReducer, [VALKEY.MONITOR.name]: monitorReducer, [VALKEY.CONFIG.name]: configReducer },
+      middleware: (getDefault) => getDefault({ thunk: false, serializableCheck: false }),
+    })
+    const at = Date.UTC(2026, 0, 2, 3, 4, 5)
+    store.dispatch(monitorFulfilled({
+      connectionId: CLUSTER_CONN, clusterId: CLUSTER_ID,
+      parsedResponse: { monitorRunning: true, checkAt: null, startedAt: at, startedBy: "alice", stoppedAt: at - 1000, stoppedBy: "bob" },
+    }))
+    render(<Provider store={store}><MemoryRouter><MonitorWarningBanner /></MemoryRouter></Provider>)
+    expect(screen.getByText(/Last stopped by bob/)).toBeTruthy()
   })
 })

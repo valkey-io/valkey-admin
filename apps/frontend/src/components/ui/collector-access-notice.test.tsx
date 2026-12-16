@@ -1,0 +1,35 @@
+import { describe, it, expect } from "vitest"
+import { render, screen } from "@testing-library/react"
+import { CollectorAccessNotice } from "./collector-access-notice"
+import { accessMessage } from "@/state/valkey-features/collectorAccess/accessMessage"
+
+const base = { user: "alice", recheckMs: 45000 }
+
+describe("CollectorAccessNotice", () => {
+  it("shows a different message for each state that is not allowed", () => {
+    const states = ["denied", "not-bound", "not-configured", "not-ready", "check-unavailable", "not-verified"] as const
+    const messages = states.map((state) => accessMessage({ ...base, state }))
+    expect(new Set(messages).size).toBe(states.length)
+    expect(accessMessage({ ...base, state: "allowed" })).toBeUndefined()
+  })
+
+  it("names the user, the reason and the node of a denial", () => {
+    render(<CollectorAccessNotice access={{
+      ...base, state: "denied", reason: "no permissions to run the 'commandlog|get' command", node: "10.0.0.2:6379",
+    }} />)
+    expect(screen.getByText(/alice/)).toBeTruthy()
+    expect(screen.getByText(/commandlog\|get/)).toBeTruthy()
+    expect(screen.getByText(/10\.0\.0\.2:6379/)).toBeTruthy()
+  })
+
+  it("names the node of not-verified, and the recheck interval from the reply", () => {
+    render(<CollectorAccessNotice access={{ ...base, state: "not-verified", node: "10.0.0.3:6379" }} />)
+    expect(screen.getByText(/could not check your privileges on 10\.0\.0\.3:6379/)).toBeTruthy()
+    expect(screen.getByText(/45 s/)).toBeTruthy()
+  })
+
+  it("renders nothing for allowed", () => {
+    const { container } = render(<CollectorAccessNotice access={{ ...base, state: "allowed" }} />)
+    expect(container.textContent).toBe("")
+  })
+})

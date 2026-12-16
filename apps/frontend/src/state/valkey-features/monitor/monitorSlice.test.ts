@@ -12,287 +12,99 @@ import monitorReducer, {
 } from "./monitorSlice"
 
 describe("monitorSlice", () => {
-  const initialState = {}
+  const initialState = Object.create(null)
+  const running = (extra = {}) => ({
+    monitorRunning: true, checkAt: 5, startedAt: 10, startedBy: "alice", stoppedAt: null, stoppedBy: null, nodes: [], ...extra,
+  })
 
   describe("monitorRequested", () => {
-    it("should create a node-keyed entry from a db-suffixed connectionId and set loading", () => {
-      const state = monitorReducer(
-        initialState,
-        monitorRequested({ connectionId: "host-6379-db0" }),
-      )
-
-      // Standalone pending entries are keyed by the db-less nodeId.
-      expect(state["host-6379"]).toBeDefined()
+    it("keys a standalone request by the db-less nodeId and sets loading", () => {
+      const state = monitorReducer(initialState, monitorRequested({ connectionId: "host-6379-db0" }))
+      expect(state["host-6379"].loading).toBe(true)
       expect(state["host-6379-db0"]).toBeUndefined()
-      expect(state["host-6379"].loading).toBe(true)
-      expect(state["host-6379"].monitorRunning).toBe(false)
-      expect(state["host-6379"].checkAt).toBeNull()
     })
 
-    it("should collapse two connections to the same node on different dbs into a single entry", () => {
-      const afterDb0 = monitorReducer(
-        initialState,
-        monitorRequested({ connectionId: "host-6379-db0" }),
-      )
-      const afterDb1 = monitorReducer(
-        afterDb0,
-        monitorRequested({ connectionId: "host-6379-db1" }),
-      )
-
-      // Both connections resolve to the same db-less nodeId → one entry.
-      expect(Object.keys(afterDb1)).toEqual(["host-6379"])
+    it("collapses two connections to the same node on different dbs into one entry", () => {
+      const a = monitorReducer(initialState, monitorRequested({ connectionId: "host-6379-db0" }))
+      const b = monitorReducer(a, monitorRequested({ connectionId: "host-6379-db1" }))
+      expect(Object.keys(b)).toEqual(["host-6379"])
     })
 
-    it("should set loading to true on existing state and preserve other fields", () => {
-      const previousState = {
-        "host-6379": {
-          monitorRunning: true,
-          checkAt: 12345,
-          loading: false,
-          startedAt: 100,
-          error: null,
-        },
-      }
-
-      const state = monitorReducer(
-        previousState,
-        monitorRequested({ connectionId: "host-6379-db0" }),
-      )
-
-      expect(state["host-6379"].loading).toBe(true)
-      expect(state["host-6379"].monitorRunning).toBe(true)
-      expect(state["host-6379"].checkAt).toBe(12345)
-    })
-
-    it("should NOT create a pending entry under the connection id on the cluster path", () => {
-      const state = monitorReducer(
-        initialState,
-        monitorRequested({ connectionId: "node-1-db0", clusterId: "cluster-1" }),
-      )
-
-      // Per-node entries come from replies; no orphan entry under the route id.
+    it("keys a cluster request by clusterId", () => {
+      const state = monitorReducer(initialState, monitorRequested({ connectionId: "node-1-db0", clusterId: "cluster-1" }))
+      expect(state["cluster-1"].loading).toBe(true)
       expect(state["node-1-db0"]).toBeUndefined()
     })
   })
 
-  describe("cluster monitor keying and selectors", () => {
-    it("keys cluster fulfilled by nodeId and tags clusterId", () => {
-      const state = monitorReducer(
-        initialState,
-        monitorFulfilled({
-          clusterId: "cluster-1",
-          nodeId: "node-1",
-          parsedResponse: { monitorRunning: true, checkAt: 1, startedAt: 2 },
-        }),
-      )
-
-      expect(state["node-1"]).toBeDefined()
-      expect(state["node-1"].clusterId).toBe("cluster-1")
-      expect(state["node-1"].monitorRunning).toBe(true)
+  describe("monitorFulfilled and monitorError", () => {
+    it("sets the run, clears loading and the error", () => {
+      let state = monitorReducer(initialState, monitorRequested({ connectionId: "c-db0", clusterId: "cluster-1" }))
+      state = monitorReducer(state, monitorError({ connectionId: "c-db0", clusterId: "cluster-1", error: "boom" }))
+      state = monitorReducer(state, monitorFulfilled({ connectionId: "c-db0", clusterId: "cluster-1", parsedResponse: running() }))
+      expect(state["cluster-1"]).toMatchObject({ monitorRunning: true, checkAt: 5, loading: false, error: null, startedBy: "alice" })
     })
 
-    it("selectClusterMonitorRunning is true when any cluster node runs", () => {
-      const running = {
-        "node-1": { monitorRunning: true, checkAt: null, loading: false, startedAt: null, clusterId: "c1" },
-        "node-2": { monitorRunning: true, checkAt: null, loading: false, startedAt: null, clusterId: "c1" },
-      }
-      // One node failed to start (e.g. unreachable): the cluster is still
-      // monitoring on the other nodes and must report running.
-      const partial = {
-        ...running,
-        "node-2": { monitorRunning: false, checkAt: null, loading: false, startedAt: null, clusterId: "c1", error: "node down" },
-      }
-      const stopped = {
-        "node-1": { monitorRunning: false, checkAt: null, loading: false, startedAt: null, clusterId: "c1" },
-        "node-2": { monitorRunning: false, checkAt: null, loading: false, startedAt: null, clusterId: "c1" },
-      }
-      expect(selectClusterMonitorRunning("c1")({ monitor: running } as never)).toBe(true)
-      expect(selectClusterMonitorRunning("c1")({ monitor: partial } as never)).toBe(true)
-      expect(selectClusterMonitorRunning("c1")({ monitor: stopped } as never)).toBe(false)
-      // No entries for the cluster → not running.
-      expect(selectClusterMonitorRunning("c1")({ monitor: {} } as never)).toBe(false)
-      // Entries from another cluster do not leak in.
-      expect(selectClusterMonitorRunning("c2")({ monitor: running } as never)).toBe(false)
+    it("sets monitorRunning false for a stopped run", () => {
+      const state = monitorReducer(initialState, monitorFulfilled({
+        connectionId: "c-db0", clusterId: "cluster-1", parsedResponse: running({ monitorRunning: false, stoppedBy: "bob", stoppedAt: 20 }),
+      }))
+      expect(state["cluster-1"]).toMatchObject({ monitorRunning: false, stoppedBy: "bob", stoppedAt: 20 })
     })
 
-    it("selectClusterMonitorNodeErrors lists non-running cluster nodes with an error", () => {
-      const state = {
-        "node-1": { monitorRunning: true, checkAt: null, loading: false, startedAt: null, clusterId: "c1" },
-        "node-2": { monitorRunning: false, checkAt: null, loading: false, startedAt: null, clusterId: "c1", error: "node down" },
-        // A running node with a stale error is NOT reported.
-        "node-3": { monitorRunning: true, checkAt: null, loading: false, startedAt: null, clusterId: "c1", error: "old" },
-        // Another cluster's failure does not leak in.
-        "node-4": { monitorRunning: false, checkAt: null, loading: false, startedAt: null, clusterId: "c2", error: "boom" },
-      }
-      expect(selectClusterMonitorNodeErrors("c1")({ monitor: state } as never)).toEqual([
-        { nodeId: "node-2", error: "node down" },
-      ])
-    })
-
-    it("selectClusterMonitorLoading is true when any cluster node is loading", () => {
-      const state = {
-        "node-1": { monitorRunning: false, checkAt: null, loading: true, startedAt: null, clusterId: "c1" },
-        "node-2": { monitorRunning: false, checkAt: null, loading: false, startedAt: null, clusterId: "c1" },
-      }
-      expect(selectClusterMonitorLoading("c1")({ monitor: state } as never)).toBe(true)
-    })
-
-    it("selectRunningMonitorConnections includes clusterId for grouping", () => {
-      const state = {
-        "node-1": { monitorRunning: true, checkAt: null, loading: false, startedAt: 5, clusterId: "c1" },
-        "host-6379": { monitorRunning: true, checkAt: null, loading: false, startedAt: 6 },
-      }
-      const running = selectRunningMonitorConnections({ monitor: state } as never)
-      const node1 = running.find((r) => r.nodeId === "node-1")
-      expect(node1?.clusterId).toBe("c1")
-      expect(node1?.startedAt).toBe(5)
-      const standalone = running.find((r) => r.nodeId === "host-6379")
-      expect(standalone?.clusterId).toBeUndefined()
-    })
-  })
-
-  describe("monitorFulfilled", () => {
-    it("should set monitorRunning true with checkAt and clear loading/error", () => {
-      const previousState = {
-        "host-6379": {
-          monitorRunning: false,
-          checkAt: null,
-          loading: true,
-          startedAt: null,
-          error: "old error",
-        },
-      }
-
-      const state = monitorReducer(
-        previousState,
-        monitorFulfilled({
-          nodeId: "host-6379",
-          parsedResponse: { monitorRunning: true, checkAt: 99999, startedAt: 88888 },
-        }),
-      )
-
-      expect(state["host-6379"].monitorRunning).toBe(true)
-      expect(state["host-6379"].checkAt).toBe(99999)
-      expect(state["host-6379"].startedAt).toBe(88888)
-      expect(state["host-6379"].loading).toBe(false)
-      expect(state["host-6379"].error).toBeNull()
-    })
-
-    it("should set monitorRunning false when response says false", () => {
-      const previousState = {
-        "host-6379": {
-          monitorRunning: true,
-          checkAt: 12345,
-          loading: true,
-          startedAt: 100,
-          error: null,
-        },
-      }
-
-      const state = monitorReducer(
-        previousState,
-        monitorFulfilled({
-          nodeId: "host-6379",
-          parsedResponse: { monitorRunning: false, checkAt: null },
-        }),
-      )
-
-      expect(state["host-6379"].monitorRunning).toBe(false)
-      expect(state["host-6379"].checkAt).toBeNull()
-    })
-
-    it("should initialize state if nodeId does not exist yet", () => {
-      const state = monitorReducer(
-        initialState,
-        monitorFulfilled({
-          nodeId: "host-new",
-          parsedResponse: { monitorRunning: true, checkAt: 55555 },
-        }),
-      )
-
-      expect(state["host-new"]).toBeDefined()
-      expect(state["host-new"].monitorRunning).toBe(true)
-      expect(state["host-new"].checkAt).toBe(55555)
-      expect(state["host-new"].loading).toBe(false)
-      expect(state["host-new"].error).toBeNull()
-    })
-  })
-
-  describe("monitorError", () => {
-    it("should set error and clear loading on existing nodeId", () => {
-      const previousState = {
-        "host-6379": {
-          monitorRunning: false,
-          checkAt: null,
-          loading: true,
-          startedAt: null,
-          error: null,
-        },
-      }
-
-      const state = monitorReducer(
-        previousState,
-        monitorError({ nodeId: "host-6379", error: "something failed" }),
-      )
-
-      expect(state["host-6379"].error).toBe("something failed")
-      expect(state["host-6379"].loading).toBe(false)
-    })
-
-    it("should create-or-update on missing nodeId so cluster errors are not dropped", () => {
-      const state = monitorReducer(
-        initialState,
-        monitorError({ nodeId: "nonexistent", error: "fail" }),
-      )
-
-      expect(state["nonexistent"]).toBeDefined()
-      expect(state["nonexistent"].error).toBe("fail")
-      expect(state["nonexistent"].loading).toBe(false)
-    })
-
-    it("should key cluster errors by nodeId and tag clusterId", () => {
-      const state = monitorReducer(
-        initialState,
-        monitorError({ clusterId: "cluster-1", nodeId: "node-1", error: "node down" }),
-      )
-
-      expect(state["node-1"]).toBeDefined()
-      expect(state["node-1"].clusterId).toBe("cluster-1")
-      expect(state["node-1"].error).toBe("node down")
+    it("keeps an error and the connection of the reply", () => {
+      const state = monitorReducer(initialState, monitorError({ connectionId: "c-db0", clusterId: "cluster-1", error: "denied" }))
+      expect(state["cluster-1"]).toMatchObject({ error: "denied", loading: false, connectionId: "c-db0", clusterId: "cluster-1" })
     })
   })
 
   describe("selectors", () => {
-    it("selectMonitorRunning returns true when monitor is running for a nodeId", () => {
-      const rootState = {
-        monitor: {
-          "host-6379": { monitorRunning: true, checkAt: null, loading: false, startedAt: null },
-        },
-      }
-
-      expect(selectMonitorRunning("host-6379")(rootState as never)).toBe(true)
+    it("default to not running and not loading for an unknown key", () => {
+      const root = { monitor: initialState } as never
+      expect(selectMonitorRunning("x")(root)).toBe(false)
+      expect(selectMonitorLoading("x")(root)).toBe(false)
+      expect(selectClusterMonitorRunning("x")(root)).toBe(false)
+      expect(selectClusterMonitorLoading("x")(root)).toBe(false)
+      expect(selectClusterMonitorNodeErrors("x")(root)).toEqual([])
     })
 
-    it("selectMonitorRunning defaults to false for missing nodeId", () => {
-      const rootState = { monitor: {} }
-
-      expect(selectMonitorRunning("missing")(rootState as never)).toBe(false)
+    it("return the same array for the same state", () => {
+      const state = monitorReducer(initialState, monitorFulfilled({ connectionId: "c-db0", clusterId: "cluster-1", parsedResponse: running() }))
+      const root = { monitor: state } as never
+      expect(selectRunningMonitorConnections(root)).toBe(selectRunningMonitorConnections(root))
     })
+  })
+})
 
-    it("selectMonitorLoading returns true when loading", () => {
-      const rootState = {
-        monitor: {
-          "host-6379": { monitorRunning: false, checkAt: null, loading: true, startedAt: null },
-        },
-      }
+describe("monitorSlice: one shared run for each collector", () => {
+  const shared = {
+    monitorRunning: true, checkAt: 5, startedAt: 10, startedBy: "alice", stoppedAt: 3, stoppedBy: "bob",
+    nodes: [{ nodeId: "10.0.0.1-7001", lastRunAt: 9, error: null }, { nodeId: "10.0.0.2-7002", lastRunAt: null, error: "timed out" }],
+  }
 
-      expect(selectMonitorLoading("host-6379")(rootState as never)).toBe(true)
+  it("keeps one entry for each cluster, with who started and who stopped it", () => {
+    const state = monitorReducer(undefined, monitorFulfilled({ connectionId: "c-7001-db0", clusterId: "prod", parsedResponse: shared }))
+    expect(Object.keys(state)).toEqual(["prod"])
+    expect(state.prod).toMatchObject({
+      monitorRunning: true, startedAt: 10, startedBy: "alice", stoppedAt: 3, stoppedBy: "bob", connectionId: "c-7001-db0", clusterId: "prod",
     })
+    const root = { monitor: state } as never
+    expect(selectClusterMonitorRunning("prod")(root)).toBe(true)
+    expect(selectClusterMonitorNodeErrors("prod")(root)).toEqual([{ nodeId: "10.0.0.2-7002", error: "timed out" }])
+    expect(selectRunningMonitorConnections(root)).toEqual([
+      expect.objectContaining({ clusterId: "prod", connectionId: "c-7001-db0", startedBy: "alice" }),
+    ])
+  })
 
-    it("selectMonitorLoading defaults to false for missing nodeId", () => {
-      const rootState = { monitor: {} }
+  it("keeps a standalone run under the db-less nodeId", () => {
+    const state = monitorReducer(undefined, monitorFulfilled({ connectionId: "h-6379-db2", nodeId: "h-6379", parsedResponse: shared }))
+    expect(Object.keys(state)).toEqual(["h-6379"])
+    expect(selectMonitorRunning("h-6379")({ monitor: state } as never)).toBe(true)
+  })
 
-      expect(selectMonitorLoading("missing")(rootState as never)).toBe(false)
-    })
+  it("does not change Object.prototype for a clusterId of __proto__", () => {
+    const state = monitorReducer(undefined, monitorFulfilled({ connectionId: "c", clusterId: "__proto__", parsedResponse: shared }))
+    expect(Object.hasOwn(state, "__proto__")).toBe(true)
+    expect(({} as Record<string, unknown>).monitorRunning).toBeUndefined()
   })
 })

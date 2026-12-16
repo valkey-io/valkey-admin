@@ -26,10 +26,9 @@ export const buildConnectionId = (
  *   - Connection_Identifiers (`<host>-<port>-db<N>`) carry `db` because each
  *     (host, port, db) is a distinct user-visible connection with its own
  *     Glide client.
- *   - Node-level metrics state (monitor status, sampler config, hot keys,
- *     command logs) and `metricsServerMap` are keyed by the db-less
- *     `<host>-<port>` because a metrics process is one OS process per Valkey
- *     node.
+ *   - Node-level state (CPU samples, the frontend keys of standalone node
+ *     data) is keyed by the db-less `<host>-<port>`, because the data of a
+ *     node does not depend on the database.
  *
  * Idempotent.
  *

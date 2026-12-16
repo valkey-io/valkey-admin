@@ -87,25 +87,30 @@ describe("integration / identity isolation", async () => {
     }
   })
 
-  it("gives each user a metrics collector that runs as that user", async () => {
-    // Collectors register a moment after connect; poll CLIENT LIST for both users.
-    let users = new Set<string>()
-    for (let attempt = 0; attempt < 30 && users.size < 2; attempt++) {
-      const list = await run(admin, standaloneId, "CLIENT LIST")
-      // The server parses `key:value` replies into an object; rebuild the lines.
-      const text = typeof list.payload === "string"
-        ? list.payload
-        : Object.entries(list.payload ?? {}).map(([k, v]) => `${k}:${String(v)}`).join("\n")
-      users = new Set(
-        text
-          .split("\n")
-          .filter((line) => line.includes("valkey_admin_metrics"))
-          .map((line) => / user=(\S+)/.exec(line)?.[1] ?? ""),
-      )
-      if (users.size < 2) await new Promise((r) => setTimeout(r, 1000))
+  it("users share the operator collector and each passes its own check", async () => {
+    // Both users' standalone connections bind to the configured `standalone`
+    // collector. No collector runs as a user.
+    const states: Record<string, string> = {}
+    for (const [ws, user] of [[admin, "appuser"], [limited, RESTRICTED_USER.username]] as const) {
+      let reply: InboundMessage | undefined
+      for (let attempt = 0; attempt < 30; attempt++) {
+        ws.send({ type: VALKEY.COLLECTOR_ACCESS.collectorAccessRequested, payload: { connectionId: standaloneId, page: "activity" } })
+        reply = await ws.waitFor(VALKEY.COLLECTOR_ACCESS.collectorAccessFulfilled, 15000)
+        if (reply.payload.features.commandLogs.state !== "not-ready") break
+        await new Promise((r) => setTimeout(r, 1000))
+      }
+      assert.equal(reply?.payload.user, user)
+      states[user] = reply?.payload.features.commandLogs.state
     }
-    assert.ok(users.has("appuser"), `appuser collector missing: ${[...users].join(",")}`)
-    assert.ok(users.has(RESTRICTED_USER.username), `restricted collector missing: ${[...users].join(",")}`)
+    assert.deepEqual(states, { appuser: "allowed", [RESTRICTED_USER.username]: "denied" })
+
+    const list = await run(admin, standaloneId, "CLIENT LIST")
+    const text = typeof list.payload === "string"
+      ? list.payload
+      : Object.entries(list.payload ?? {}).map(([k, v]) => `${k}:${String(v)}`).join("\n")
+    const collectorUsers = new Set(text.split("\n").filter((line) => line.includes("name=valkey_admin_metrics"))
+      .map((line) => / user=(\S+)/.exec(line)?.[1] ?? ""))
+    assert.deepEqual([...collectorUsers], [], `no per-user collector: ${[...collectorUsers].join(",")}`)
   })
 
   it("rejects a wrong password for an existing owner and keeps that owner's socket working", async () => {
@@ -160,9 +165,11 @@ describe("integration / identity isolation", async () => {
       type: VALKEY.MONITOR.monitorRequested,
       payload: { connectionId: clusterId0, clusterId, monitorAction: MONITOR_ACTION.STATUS },
     })
-    const replies = await admin.collectFor(VALKEY.MONITOR.monitorFulfilled, 10000)
-    assert.ok(replies.length >= 1, `expected at least one node to answer STATUS; got ${replies.length}`)
-    assert.ok(replies.every((r) => r.payload?.connectionId === clusterId0), "every monitor reply names the connectionId")
+    // Only the monitoring test starts and stops MONITOR, so a STATUS here is the only source of a reply.
+    const reply = await admin.waitFor(VALKEY.MONITOR.monitorFulfilled, 10000)
+    assert.equal(reply.payload?.connectionId, clusterId0, "the monitor reply names the connectionId")
+    assert.equal(reply.payload?.clusterId, clusterId)
+    assert.equal(reply.payload?.nodeId, undefined, "one reply for the collector, not one for each node")
 
     admin.send({
       type: VALKEY.MONITOR.monitorRequested,

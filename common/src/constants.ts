@@ -92,11 +92,16 @@ export const VALKEY = {
   }),
   CONFIG: makeNamespace("config", {
     setConfig: "setConfig",
-    updateConfig: "updateConfig",
-    updateConfigFulfilled: "updateConfigFulfilled",
-    updateConfigFailed: "updateConfigFailed",
-    updateConfigNodeStatus: "updateConfigNodeStatus",
+    collectorSettingsRequested: "collectorSettingsRequested",
+    collectorSettingsFulfilled: "collectorSettingsFulfilled",
+    collectorSettingsError: "collectorSettingsError",
     enableClusterSlotStats: "enableClusterSlotStats",
+  }),
+  // The access check of a page that shows collector data.
+  COLLECTOR_ACCESS: makeNamespace("collectorAccess", {
+    collectorAccessRequested: "collectorAccessRequested",
+    collectorAccessFulfilled: "collectorAccessFulfilled",
+    collectorAccessReleased: "collectorAccessReleased",
   }),
   CPU: makeNamespace( "cpu",{
     cpuUsageRequested: "cpuUsageRequested",
@@ -296,12 +301,10 @@ export const DEPLOYMENT_TYPE = {
 }
 
 export const deploymentSuffix = () => {
-  switch (process.env.DEPLOYMENT_MODE) {
-    case DEPLOYMENT_TYPE.ELECTRON:
-      return "electron"
-    case DEPLOYMENT_TYPE.K8:
-      return "k8s"
-    default:
-      return "web"
-  }
+  // `nodeEnv` is `process.env` itself in Node, so a later change is seen.
+  const env: Record<string, string | undefined> = nodeEnv
+  if (env.DEPLOYMENT_MODE === DEPLOYMENT_TYPE.ELECTRON) return "electron"
+  // A pod has KUBERNETES_SERVICE_HOST, so CLIENT LIST still shows Kubernetes clients.
+  if (env.KUBERNETES_SERVICE_HOST) return "k8s"
+  return "web"
 }

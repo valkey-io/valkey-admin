@@ -1,8 +1,6 @@
-import crypto from "node:crypto"
 import type { GlideClient, GlideClusterClient } from "@valkey/valkey-glide"
 import type { Endpoint } from "valkey-common"
 import type { ConnectionDetails } from "./actions/connection"
-import type { ClusterNodeMap, MetricsServerMap } from "./metrics-orchestrator"
 
 export type IdentityDetails = Pick<ConnectionDetails,
   "authType" | "username" | "password" | "awsRegion" | "awsReplicationGroupId">
@@ -29,8 +27,7 @@ export const identityOf = (details: IdentityDetails): string => {
  * Owner key: one Valkey user on one Valkey deployment,
  * `<identity>@<host>:<port>` with the endpoint from `normalizeEndpoint`.
  *
- * Every piece of server state that holds a client, a collector or per-cluster
- * data is keyed by this value. The endpoint is the one the AUTH probe just
+ * Every piece of server state that holds a client is keyed by this value. The endpoint is the one the AUTH probe just
  * succeeded against, so an owner state can hold only resources that this
  * identity proved access to on this deployment. A user who authenticates as
  * `alice` against their own server never reaches `alice`'s state for another
@@ -53,31 +50,6 @@ const splitOwnerKey = (ownerKey: string): { identity: string; seed: Endpoint | u
   return { identity: ownerKey.slice(0, at), seed: { host: ownerKey.slice(at + 1, colon), port } }
 }
 
-const SAFE_BYTE = /^[a-z0-9_~-]$/
-const MAX_OWNER_DIR_BYTES = 200
-const TRUNCATED_PREFIX_BYTES = 180
-
-/**
- * Encode an owner key as one directory name. Lowercase letters, digits, `_`,
- * `-` and `~` stay as they are. Every other UTF-8 byte, uppercase included,
- * becomes `%XX`, so names stay distinct on case-insensitive filesystems and
- * stay readable. Names longer than 200 bytes are cut and get a hash suffix
- * (`~h<16 hex>`), which is not reversible.
- */
-export const encodeOwnerDir = (ownerKey: string): string => {
-  const encoded = [...Buffer.from(ownerKey, "utf8")]
-    .map((byte) => {
-      const char = String.fromCharCode(byte)
-      return SAFE_BYTE.test(char) ? char : `%${byte.toString(16).toUpperCase().padStart(2, "0")}`
-    })
-    .join("")
-  if (encoded.length <= MAX_OWNER_DIR_BYTES) return encoded
-  const hash = crypto.createHash("sha256").update(ownerKey, "utf8").digest("hex").slice(0, 16)
-  return `${encoded.slice(0, TRUNCATED_PREFIX_BYTES)}~h${hash}`
-}
-
-export const decodeOwnerDir = (dir: string): string => decodeURIComponent(dir)
-
 /**
  * The Valkey user that the nodes report in `CLIENT LIST` for a connection:
  * the user name with a password, `default` with no password, the
@@ -96,6 +68,8 @@ type ClientEntry = {
   clientName?: string
   /** The configured collector that bound this connection at connect, if any. */
   collectorName?: string
+  /** The Valkey user that the nodes report for this connection (`valkeyUserOf`). */
+  valkeyUser?: string
 }
 
 /** All server state that belongs to one owner: one Valkey user on one deployment. */
@@ -103,19 +77,9 @@ export type OwnerState = {
   ownerKey: string
   /** The identity part of the key (`identityOf`). Cluster records are kept by it. */
   identity: string
-  /**
-   * The endpoint this owner authenticated against. For a cluster owner it is
-   * the seed node. Undefined only for the env owner before `registerEnvOwner` runs.
-   */
+  /** The endpoint this owner authenticated against. For a cluster owner it is the seed node. */
   seed: Endpoint | undefined
-  /** True for the identity configured through `VALKEY_*` environment variables. */
-  env: boolean
   clients: Map<string, ClientEntry>
-  clusterNodesRegistry: Map<string, ClusterNodeMap>
-  clusterCredentials: Map<string, string | undefined>
-  metricsServerMap: MetricsServerMap
-  /** HMAC key material for this owner's spawned collectors, keyed by metrics-node-id. */
-  collectorKeys: Map<string, string>
   connectInFlight: Map<string, Promise<GlideClient | GlideClusterClient | undefined>>
 }
 
@@ -128,45 +92,21 @@ export const createOwnerState = (
   ownerKey: string,
   identity: string = splitOwnerKey(ownerKey).identity,
   seed: Endpoint | undefined = splitOwnerKey(ownerKey).seed,
-  env = false,
 ): OwnerState => ({
   ownerKey,
   identity,
   seed,
-  env,
   clients: new Map(),
-  clusterNodesRegistry: new Map(),
-  clusterCredentials: new Map(),
-  metricsServerMap: new Map(),
-  collectorKeys: new Map(),
   connectInFlight: new Map(),
 })
 
-/**
- * The env owner's state. It also backs the module-level maps exported by
- * `metrics-orchestrator.ts`, which the preconfigured and Kubernetes paths use.
- * A user reaches it only when they authenticate as the preconfigured identity.
- */
-const envState = createOwnerState("env", "env", undefined, true)
 const owners = new Map<string, OwnerState>()
-
-export const getEnvOwnerState = (): OwnerState => envState
-
-/** Make the preconfigured identity on the preconfigured endpoint resolve to the env owner's state. */
-export const registerEnvOwner = (details: IdentityDetails, seed: Endpoint): void => {
-  owners.delete(envState.ownerKey)
-  envState.ownerKey = ownerOf(details, seed)
-  envState.identity = identityOf(details)
-  envState.seed = seed
-  owners.set(envState.ownerKey, envState)
-}
 
 /**
  * The owner's state if it exists. Does not create one: use this for any
  * request whose credentials Valkey has not accepted yet.
  */
-export const findOwnerState = (ownerKey: string): OwnerState | undefined =>
-  owners.get(ownerKey) ?? (envState.ownerKey === ownerKey ? envState : undefined)
+export const findOwnerState = (ownerKey: string): OwnerState | undefined => owners.get(ownerKey)
 
 /**
  * The owner's state, created on first use. Call it only after Valkey accepted
@@ -187,23 +127,13 @@ export function getOwnerState(detailsOrKey: IdentityDetails | string, seed?: End
   return state
 }
 
-/**
- * Remove an owner's entry when the owner has nothing left on the server: no
- * client, no collector, no cluster topology and no connect in progress. The env
- * owner is never removed.
- */
+/** Remove an owner's entry when the owner has no client and no connect in progress. */
 export const removeOwnerStateIfUnused = (state: OwnerState): boolean => {
-  if (state.env || owners.get(state.ownerKey) !== state) return false
-  const unused = state.clients.size === 0
-    && state.metricsServerMap.size === 0
-    && state.clusterNodesRegistry.size === 0
-    && state.connectInFlight.size === 0
+  if (owners.get(state.ownerKey) !== state) return false
+  const unused = state.clients.size === 0 && state.connectInFlight.size === 0
   if (unused) owners.delete(state.ownerKey)
   return unused
 }
 
-/** Every owner state, the env owner's included. */
-export const allOwnerStates = (): OwnerState[] => {
-  const states = [...owners.values()]
-  return states.includes(envState) ? states : [envState, ...states]
-}
+/** Every owner state. */
+export const allOwnerStates = (): OwnerState[] => [...owners.values()]

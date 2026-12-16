@@ -7,13 +7,16 @@ import {
   toNodeId
 } from "valkey-common"
 import * as R from "ramda"
-import { withDeps, Deps, collectorFeaturesDisabled, collectorFetch, collectorTargetFor, KUBERNETES_METRICS_UNAVAILABLE } from "./utils"
+import { withDeps, Deps } from "./utils"
+import { denialText, featureGate, readAllNodes, type AccessDenied, type NodeRead } from "../user-collectors"
+import type { CollectorHandle } from "../collector-supervisor"
+import type { OwnerState } from "../owner"
 
 // One node's reply from the metrics server. Its tuples have no nodeId; the merge below adds it for HotKeysResponse.
 type MetricsHotKeysResponse = {
   nodeId: string
   hotKeys: [string, number, number | null, number, number?][]
-  checkAt: number
+  checkAt: number | null
   monitorRunning: boolean
   lastCollectedAt: number | null
 }
@@ -41,8 +44,9 @@ const sendHotKeysError = (
   nodeId: string,
   error: unknown,
   clusterId?: unknown,
+  denied?: AccessDenied,
 ) => {
-  console.error(error)
+  if (!denied) console.error(error)
   ws.send(
     JSON.stringify({
       type: VALKEY.HOTKEYS.hotKeysError,
@@ -50,96 +54,76 @@ const sendHotKeysError = (
         ...(typeof clusterId === "string" && clusterId && { clusterId }),
         nodeId,
         error: error instanceof Error ? error.message : String(error),
+        ...(denied && { errorKind: "collector-access", accessState: denied.state }),
       },
     }),
   )
 }
 
+/**
+ * Read the hot keys of every collected node. During the first MONITOR run of
+ * a start, the nodes answer `checkAt`: wait until then, and read again up to
+ * 3 times (1 s apart) until the rows are written.
+ */
+const readHotKeys = async (
+  handle: CollectorHandle,
+  owner: OwnerState,
+  connectionId: string,
+  query: Record<string, string | number>,
+): Promise<NodeRead<MetricsHotKeysResponse>[]> => {
+  const read = () => readAllNodes<MetricsHotKeysResponse>(handle, owner, connectionId, "hot-keys", query)
+  const first = await read()
+  const waiting = first.filter((r) => "data" in r && r.data.checkAt && !r.data.hotKeys)
+  if (waiting.length === 0) return first
+  const checkAt = Math.max(...waiting.map((r) => ("data" in r ? r.data.checkAt ?? 0 : 0)))
+  await new Promise((resolve) => setTimeout(resolve, Math.max(checkAt - Date.now(), 0)))
+  let result = first
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+    result = await read()
+    if (result.some((r) => "data" in r && (r.data.hotKeys?.length ?? 0) > 0)) return result
+  }
+  return result
+}
+
 export const hotKeysRequested = withDeps<Deps, void>(
-  async ({ ws, metricsServerMap, action, clusterNodesRegistry, ownerState }) => {
+  async ({ ws, action, ownerState }) => {
     const { connectionId, clusterId, lfuEnabled, clusterSlotStatsEnabled } = action.payload
-    if (collectorFeaturesDisabled()) {
-      sendHotKeysError(ws, toNodeId(connectionId), KUBERNETES_METRICS_UNAVAILABLE, clusterId)
+    const count = Number(action.payload.count) || Number(process.env.HOT_KEYS_COUNT) || 50
+    const isCluster = typeof clusterId === "string" && clusterId !== ""
+    const standaloneNodeId = toNodeId(connectionId)
+    const useHotSlots = Boolean(clusterSlotStatsEnabled && lfuEnabled)
+
+    const gate = await featureGate(ws, ownerState, connectionId, useHotSlots ? "hotKeysSlots" : "hotKeysMonitor")
+    if ("denied" in gate) {
+      sendHotKeysError(ws, standaloneNodeId, new Error(denialText(gate.denied)), clusterId, gate.denied)
       return
     }
-    const count = Number(action.payload.count) || Number(process.env.HOT_KEYS_COUNT) || 50
 
-    const nodes =
-      typeof clusterId === "string" 
-        ? clusterNodesRegistry.get(clusterId)
-        : undefined
+    let reads
+    try {
+      reads = await readHotKeys(gate.handle, ownerState!, connectionId, { ...(useHotSlots ? { useHotSlots: "true" } : {}), count })
+    } catch (error) {
+      sendHotKeysError(ws, standaloneNodeId, error, clusterId)
+      return
+    }
+    const results = reads.flatMap((r) => ("data" in r && r.data.hotKeys ? [{ ...r.data, nodeId: r.nodeId }] : []))
+    const nodeErrors: NodeError[] = reads.flatMap((r) => ("error" in r ? [{ nodeId: r.nodeId, error: r.error }] : []))
 
-    const nodeIds = nodes ? Object.keys(nodes) : [toNodeId(connectionId)]
-
-    const promises = nodeIds.map(async (nodeId: string) => {
-      const target = collectorTargetFor(nodeId, metricsServerMap, ownerState)
-      if (!target.uri) {
-        console.warn("Metrics server not started for node: ", nodeId)
-        return { nodeId, error: "Metrics server not started" } as NodeError
+    if (!isCluster) {
+      if (results[0]) {
+        sendHotKeysFulfilled(ws, { nodeId: standaloneNodeId }, { ...results[0], nodeId: standaloneNodeId } as unknown as HotKeysResponse)
+      } else if (nodeErrors[0]) {
+        sendHotKeysError(ws, standaloneNodeId, nodeErrors[0].error)
+      } else {
+        sendHotKeysFulfilled(ws, { nodeId: standaloneNodeId }, { hotKeys: [], monitorRunning: false, checkAt: 0, nodeId: standaloneNodeId })
       }
-      const query = {
-        ...(clusterSlotStatsEnabled && lfuEnabled ? { useHotSlots: "true" } : {}),
-        count,
-      }
-      const fetchHotKeys = () => collectorFetch(target, "GET", "/hot-keys", query, undefined, { timeoutMs: null })
-      try {
-        console.debug("[Hot keys] Fetching /hot-keys for node:", nodeId)
-        const initialResponse = await fetchHotKeys()
-        if (!initialResponse.ok) {
-          const errorBody = await initialResponse.json() as { error?: string }
-          return { nodeId, error: errorBody.error ?? `HTTP ${initialResponse.status}` } as NodeError
-        }
-        const initialParsedResponse = await initialResponse.json() as MetricsHotKeysResponse
-        // Reads monitor data and returns when to fetch results (`checkAt`).
-        if (initialParsedResponse.checkAt) {
-          // Monitor collects data in memory for the full duration, then writes
-          // to disk asynchronously after collectLogs returns. The re-fetch may
-          // arrive before the write completes. Wait until checkAt, then retry up
-          // to 3 times (1s apart) if data still isn't available.
-          const delay = initialParsedResponse.checkAt - Date.now()
-          await new Promise((resolve) => setTimeout(resolve, Math.max(delay, 0)))
-
-          let result = initialParsedResponse
-          for (let attempt = 0; attempt < 3; attempt++) {
-            await new Promise((resolve) => setTimeout(resolve, 1000))
-            const dataResponse = await fetchHotKeys()
-            result = await dataResponse.json() as MetricsHotKeysResponse
-            if (result.hotKeys?.length > 0) return result
-          }
-          return result
-        }
-        else {
-          return initialParsedResponse
-        }
-      } catch (error) {
-        return { nodeId, error: error instanceof Error ? error.message : String(error) } as NodeError
-      }
-    })
-
-    const settled = await Promise.all(promises)
-    const results = settled.filter((r): r is MetricsHotKeysResponse => !!r && "hotKeys" in r)
-    const nodeErrors = settled.filter((r): r is NodeError => !!r && "error" in r)
+      return
+    }
 
     if (results.length === 0) {
-      if (nodes) {
-        const emptyResponse: HotKeysResponse = { hotKeys: [], monitorRunning: false, checkAt: 0, nodeId: "" }
-        sendHotKeysFulfilled(ws, { clusterId: clusterId as string }, emptyResponse, nodeErrors)
-        return
-      }
-      // Standalone: surface the node's error if it failed; otherwise emit an
-      // empty fulfilled so the request still terminates (clears the spinner).
-      if (nodeErrors[0]) {
-        sendHotKeysError(ws, toNodeId(connectionId), nodeErrors[0].error)
-      } else {
-        const nodeId = toNodeId(connectionId)
-        const emptyResponse: HotKeysResponse = { hotKeys: [], monitorRunning: false, checkAt: 0, nodeId }
-        sendHotKeysFulfilled(ws, { nodeId }, emptyResponse)
-      }
-      return
-    }
-
-    if (!nodes) {
-      sendHotKeysFulfilled(ws, { nodeId: toNodeId(connectionId) }, results[0] as unknown as HotKeysResponse)
+      const emptyResponse: HotKeysResponse = { hotKeys: [], monitorRunning: false, checkAt: 0, nodeId: "" }
+      sendHotKeysFulfilled(ws, { clusterId: clusterId as string }, emptyResponse, nodeErrors)
       return
     }
 
@@ -150,11 +134,13 @@ export const hotKeysRequested = withDeps<Deps, void>(
           ([key, count, size, ttl, slotId]) => [key, count, size, ttl, nId, slotId] as HotKeyTuple,
         ),
       ),
-      R.reduce((acc: Record<string, HotKeyTuple>, [key, count, size, ttl, nId, slotId]: HotKeyTuple) => ({
-        ...acc,
-        [key]: [key, (acc[key]?.[1] ?? 0) + count, acc[key]?.[2] ?? size, acc[key]?.[3] ?? ttl, nId, acc[key]?.[5] ?? slotId] as HotKeyTuple,
-      }), {}),
-      R.values,
+      // A Map, so a key name such as `__proto__` stays data.
+      R.reduce((acc: Map<string, HotKeyTuple>, [key, count, size, ttl, nId, slotId]: HotKeyTuple) => {
+        const prev = acc.get(key)
+        acc.set(key, [key, (prev?.[1] ?? 0) + count, prev?.[2] ?? size, prev?.[3] ?? ttl, nId, prev?.[5] ?? slotId])
+        return acc
+      }, new Map<string, HotKeyTuple>()),
+      (byKey: Map<string, HotKeyTuple>) => [...byKey.values()],
       R.sort(R.descend(R.nth(1) as (x: HotKeyTuple) => number)),
       R.take(count),
     )(results)

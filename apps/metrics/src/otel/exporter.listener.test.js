@@ -1,6 +1,6 @@
 import http from "node:http"
 import { describe, it, expect, afterAll } from "vitest"
-import { buildResource, startOtelExporter } from "./exporter.js"
+import { buildNodeResource, startOtelExporter } from "./exporter.js"
 import { makeInfoCache } from "./info-cache.js"
 
 // Kept in its own file so that the receivers in exporter.test.js cannot change the count.
@@ -38,7 +38,9 @@ describe("otel exporter listening sockets", () => {
     const silent = { debug() {}, info() {}, warn() {}, error() {} }
     const otel = startOtelExporter({
       intervalMs: 60_000,
-      resource: buildResource({ env: { VALKEY_HOST: "127.0.0.1", VALKEY_PORT: "6379" }, nodeId: "127-0-0-1-6379" }),
+      resource: buildNodeResource({
+        env: {}, collectorName: "prod", target: { nodeId: "127-0-0-1-6379", host: "127.0.0.1", port: 6379 },
+      }),
       cache,
       log: silent,
     })

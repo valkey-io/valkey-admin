@@ -2,7 +2,6 @@ import * as R from "ramda"
 import { Decoder, InfoOptions } from "@valkey/valkey-glide"
 import { COMMANDLOG_LARGE_REQUEST, COMMANDLOG_SLOW, COMMANDLOG_TYPE, COMMANDLOG_LARGE_REPLY, CPU, MEMORY } from "../utils/constants.js"
 import {
-  normalizeNodeScopedResponse,
   parseCommandLogs,
   parseInfo,
   parseInfoToPairs,
@@ -17,7 +16,6 @@ import { pollInfo } from "./poll-info.js"
 const kvPairsToRows = R.curry((ts, pairs) =>
   pairs.map(([k, v]) => ({ ts, metric: String(k).replace(/\./g, "_"), value: Number(v) })))
 const log = createLogger("fetchers")
-const debugMetrics = process.env.DEBUG_METRICS === "1"
 
 // Keeps the pairs whose value is a finite number, with the value as a number.
 const finitePairs = (pairs) => R.reduce((acc, [key, value]) => {
@@ -60,80 +58,18 @@ const COMMANDLOG_EPICS = [
   [COMMANDLOG_LARGE_REQUEST, COMMANDLOG_TYPE.LARGE_REQUEST],
 ]
 
+/**
+ * The client name of a user connection (`valkey_admin_` and 24 hex
+ * characters). Command logs are shared by every user who may read them, so the
+ * collector masks these names before it stores a row: a name is the binding
+ * proof of another user's connection.
+ */
+const USER_CLIENT_NAME = /valkey_admin_[0-9a-f]{24}/g
+const maskClientNames = (text) => text.replace(USER_CLIENT_NAME, "valkey_admin_…")
+const toStoredText = (value) => maskClientNames(toDisplayText(value))
+
 const commandLogRow = (epic, type, entries) =>
-  ({ ts: Date.now(), metric: epic, values: parseCommandLogs(entries, type, toDisplayText) })
-
-export const makeFetcher = (client, { onInfo } = {}) => {
-  // Hands the parsed INFO maps to the OTel export. The hook must never cost a
-  // collection cycle, so an error in it is logged and the rows are still returned.
-  const notify = (kind, buildData) => {
-    if (!onInfo) return
-    try {
-      onInfo(kind, buildData())
-    } catch (err) {
-      log.error(`[${kind}] export hook failed: ${err?.message || err}`)
-    }
-  }
-
-  return {
-    memory: async () => {
-      const memoryInfo = normalizeNodeScopedResponse(
-        await client.info([InfoOptions.Memory]),
-      )
-      const keyspaceInfo = normalizeNodeScopedResponse(
-        await client.info([InfoOptions.Keyspace]),
-      )
-      if (debugMetrics) {
-        log.info("[memory] raw info preview", String(memoryInfo).split(/\r?\n/).slice(0, 20).join("\n"))
-        log.info("[memory] raw keyspace preview", String(keyspaceInfo).split(/\r?\n/).slice(0, 10).join("\n"))
-      }
-      const ts = Date.now()
-      const metrics = parseInfo(memoryInfo)
-      const keyspace = parseKeyspace(parseInfoToPairs(keyspaceInfo))
-      notify("memory", () => ({ memory: metrics, keyspace }))
-      const rows = memoryRows(metrics, keyspace, ts)
-      if (debugMetrics) {
-        log.info("[memory] normalized row count", rows.length)
-        log.info("[memory] normalized row preview", rows.slice(0, 10))
-      }
-      return rows
-    },
-
-    cpu: async () => {
-      const raw = normalizeNodeScopedResponse(
-        await client.info([InfoOptions.Cpu]),
-      )
-      const ts = Date.now()
-      notify("cpu", () => parseInfo(raw))
-
-      return cpuRows(raw, ts)
-    },
-
-    commandlog_slow: async (count = 50) => {
-      const entries = normalizeNodeScopedResponse(
-        await client.customCommand(["COMMANDLOG", "GET", String(count), COMMANDLOG_TYPE.SLOW], { decoder: Decoder.Bytes }),
-      )
-      const values = parseCommandLogs(entries, COMMANDLOG_TYPE.SLOW, toDisplayText)
-      return [{ ts: Date.now(), metric: COMMANDLOG_SLOW, values }]
-    },
-
-    commandlog_large_reply: async (count = 50) => {
-      const entries = normalizeNodeScopedResponse(
-        await client.customCommand(["COMMANDLOG", "GET", String(count), COMMANDLOG_TYPE.LARGE_REPLY], { decoder: Decoder.Bytes }),
-      )
-      const values = parseCommandLogs(entries, COMMANDLOG_TYPE.LARGE_REPLY, toDisplayText)
-      return [{ ts: Date.now(), metric: COMMANDLOG_LARGE_REPLY, values }]
-    },
-
-    commandlog_large_request: async (count = 50) => {
-      const entries = normalizeNodeScopedResponse(
-        await client.customCommand(["COMMANDLOG", "GET", String(count), COMMANDLOG_TYPE.LARGE_REQUEST], { decoder: Decoder.Bytes }),
-      )
-      const values = parseCommandLogs(entries, COMMANDLOG_TYPE.LARGE_REQUEST, toDisplayText)
-      return [{ ts: Date.now(), metric: COMMANDLOG_LARGE_REQUEST, values }]
-    },
-  }
-}
+  ({ ts: Date.now(), metric: epic, values: parseCommandLogs(entries, type, toStoredText) })
 
 /**
  * The fetchers of a collector for many nodes.

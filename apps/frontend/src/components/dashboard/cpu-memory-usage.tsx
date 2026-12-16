@@ -9,11 +9,13 @@ import { ChartModal } from "../ui/chart-modal"
 import { Input } from "../ui/input"
 import { TimeRangePicker } from "../ui/time-range-picker"
 import { Typography } from "../ui/typography"
+import { CollectorAccessNotice } from "../ui/collector-access-notice"
 import { cpuUsageRequested, selectCpuUsage, selectCpuUsageLoading } from "@/state/valkey-features/cpu/cpuSlice.ts"
 import { useAppDispatch } from "@/hooks/hooks"
 import { memoryUsageRequested, selectMemoryUsage, selectMemoryUsageLoading } from "@/state/valkey-features/memory/memorySlice"
 import { timeRangeToMs, type TimeRange } from "@/utils/timeRange"
 import { nodeDataKey } from "@/state/valkey-features/node-data-key"
+import { selectFeatureAccess } from "@/state/valkey-features/collectorAccess/collectorAccessSlice"
 
 type ChartType = "cpu" | { type: "memory"; key: string }
 
@@ -26,6 +28,8 @@ export default function CpuMemoryUsage() {
   const memoryUsageData = useSelector(selectMemoryUsage(dataKey))
   const cpuUsageLoading = useSelector(selectCpuUsageLoading(dataKey))
   const memoryUsageLoading = useSelector(selectMemoryUsageLoading(dataKey))
+  // The history has its own feature on the dashboard page (the Dashboard opens the session).
+  const historyAccess = useSelector(selectFeatureAccess({ connectionId: id, page: "nodeDashboard", nodeId, feature: "dashboard" }))
   const [cpuTimeRange, setCpuTimeRange] = useState<TimeRange>({ amount: 1, unit: "h" })
   const [memoryTimeRange, setMemoryTimeRange] = useState<TimeRange>({ amount: 1, unit: "h" })
   const [openChart, setOpenChart] = useState<ChartType | null>(null)
@@ -112,6 +116,15 @@ export default function CpuMemoryUsage() {
     : []
 
   const hasNoData = (!cpuUsageData || cpuUsageData.length === 0) && memoryMetrics.length === 0
+
+  if (historyAccess && historyAccess.state !== "allowed" && historyAccess.state !== "not-ready") {
+    return (
+      <section className="flex-1 border border-input rounded-md shadow-xs p-4 mt-4">
+        <Typography variant="subheading">Metrics and Anomaly Detection</Typography>
+        <CollectorAccessNotice access={historyAccess} className="mt-2 w-auto" />
+      </section>
+    )
+  }
 
   return (
     <div className="flex-1 border border-input rounded-md shadow-xs p-4 mt-4">

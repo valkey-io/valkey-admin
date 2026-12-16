@@ -11,12 +11,11 @@ vi.mock("@opentelemetry/sdk-metrics", async (importOriginal) => {
 })
 import { AggregationTemporality, DataPointType, InMemoryMetricExporter } from "@opentelemetry/sdk-metrics"
 import {
-  buildResource,
   exportIntervalMs,
   isOtelEnabled,
   makeDiagLogger,
+  buildNodeResource,
   maybeStartNodeOtel,
-  maybeStartOtel,
   startOtelExporter
 } from "./exporter.js"
 import { makeInfoCache } from "./info-cache.js"
@@ -58,13 +57,14 @@ const filledCache = ({ memory = MEMORY, keyspace = KEYSPACE, cpu = CPU_LINUX } =
 
 const RESOURCE_ENV = { VALKEY_HOST: "10.0.0.1", VALKEY_PORT: "6379" }
 const NODE_ID = "10-0-0-1-6379"
+const TARGET = { nodeId: NODE_ID, host: "10.0.0.1", port: 6379 }
 
 // One collect through InMemoryMetricExporter: returns { name -> metric data }.
 const collectOnce = async ({ cache, exporter = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE) }) => {
   const { log } = makeLog()
   const otel = startOtelExporter({
     intervalMs: 60_000,
-    resource: buildResource({ env: RESOURCE_ENV, nodeId: NODE_ID }),
+    resource: buildNodeResource({ env: RESOURCE_ENV, collectorName: "prod", target: TARGET }),
     cache,
     log,
     exporter,
@@ -187,14 +187,16 @@ describe("otel exporter", () => {
     })
   })
 
-  describe("maybeStartOtel", () => {
+  // The shared export rules, through the collector of many nodes.
+  describe("maybeStartNodeOtel: when export is on", () => {
     it("starts nothing and sends nothing when export is off", async () => {
       const r = await receiver()
       process.env.OTEL_EXPORTER_OTLP_ENDPOINT = r.url
       for (const value of [undefined, "", "false", "1", "TRUE", "True"]) {
         const { log } = makeLog()
         const env = { ...RESOURCE_ENV, METRICS_OTEL_ENABLED: value, OTEL_EXPORTER_OTLP_ENDPOINT: r.url }
-        expect(maybeStartOtel({ cfg: cfgWith([{ name: "memory", poll_ms: 1000 }]), env, nodeId: NODE_ID, log }), String(value)).toBeNull()
+        const otel = maybeStartNodeOtel({ cfg: cfgWith([{ name: "memory", poll_ms: 1000 }]), env, collectorName: "prod", log })
+        expect(otel, String(value)).toBeNull()
       }
       await new Promise((resolve) => setTimeout(resolve, 3000))
       expect(r.requests).toHaveLength(0)
@@ -204,7 +206,7 @@ describe("otel exporter", () => {
       for (const value of [undefined, "", "false"]) {
         const { log, lines } = makeLog()
         const env = { ...RESOURCE_ENV, METRICS_OTEL_ENABLED: value }
-        maybeStartOtel({ cfg: cfgWith([{ name: "memory", poll_ms: 1000 }]), env, nodeId: NODE_ID, log })
+        maybeStartNodeOtel({ cfg: cfgWith([{ name: "memory", poll_ms: 1000 }]), env, collectorName: "prod", log })
         expect(Object.values(lines).flat(), String(value)).toEqual([])
       }
     })
@@ -213,7 +215,7 @@ describe("otel exporter", () => {
       for (const value of ["True", "TRUE", "1", "yes", " true"]) {
         const { log, lines } = makeLog()
         const env = { ...RESOURCE_ENV, METRICS_OTEL_ENABLED: value }
-        maybeStartOtel({ cfg: cfgWith([{ name: "memory", poll_ms: 1000 }]), env, nodeId: NODE_ID, log })
+        maybeStartNodeOtel({ cfg: cfgWith([{ name: "memory", poll_ms: 1000 }]), env, collectorName: "prod", log })
         expect(lines.warn, value).toEqual([`METRICS_OTEL_ENABLED is ${JSON.stringify(value)}, not "true", so OTel metrics export is off.`])
         expect(lines.error).toHaveLength(0)
       }
@@ -222,14 +224,14 @@ describe("otel exporter", () => {
     it("does not warn about METRICS_OTEL_ENABLED when OTEL_SDK_DISABLED turns export off", () => {
       const { log, lines } = makeLog()
       const env = { ...RESOURCE_ENV, METRICS_OTEL_ENABLED: "true", OTEL_SDK_DISABLED: "true" }
-      maybeStartOtel({ cfg: cfgWith([{ name: "memory", poll_ms: 1000 }]), env, nodeId: NODE_ID, log })
+      maybeStartNodeOtel({ cfg: cfgWith([{ name: "memory", poll_ms: 1000 }]), env, collectorName: "prod", log })
       expect(Object.values(lines).flat()).toEqual([])
     })
 
     it("logs one warning and starts nothing when there is no memory or cpu epic", () => {
       const { log, lines } = makeLog()
       const env = { ...RESOURCE_ENV, METRICS_OTEL_ENABLED: "true" }
-      expect(maybeStartOtel({ cfg: cfgWith([{ name: "monitor" }]), env, nodeId: NODE_ID, log })).toBeNull()
+      expect(maybeStartNodeOtel({ cfg: cfgWith([{ name: "monitor" }]), env, collectorName: "prod", log })).toBeNull()
       expect(lines.warn).toHaveLength(1)
       expect(lines.error).toHaveLength(0)
     })
@@ -239,7 +241,7 @@ describe("otel exporter", () => {
       process.env.OTEL_EXPORTER_OTLP_ENDPOINT = r.url
       const { log, lines } = makeLog()
       const env = { ...RESOURCE_ENV, METRICS_OTEL_ENABLED: "true", OTEL_SDK_DISABLED: "true" }
-      expect(maybeStartOtel({ cfg: cfgWith([{ name: "memory", poll_ms: 1000 }]), env, nodeId: NODE_ID, log })).toBeNull()
+      expect(maybeStartNodeOtel({ cfg: cfgWith([{ name: "memory", poll_ms: 1000 }]), env, collectorName: "prod", log })).toBeNull()
       expect(Object.values(lines).flat()).toEqual([])
       await new Promise((resolve) => setTimeout(resolve, 1500))
       expect(r.requests).toHaveLength(0)
@@ -251,7 +253,8 @@ describe("otel exporter", () => {
       for (const value of [0, -5, "abc"]) {
         const { log, lines } = makeLog()
         const env = { ...RESOURCE_ENV, METRICS_OTEL_ENABLED: "true" }
-        expect(maybeStartOtel({ cfg: cfgWith([{ name: "memory", poll_ms: value }]), env, nodeId: NODE_ID, log }), String(value)).toBeNull()
+        const otel = maybeStartNodeOtel({ cfg: cfgWith([{ name: "memory", poll_ms: value }]), env, collectorName: "prod", log })
+        expect(otel, String(value)).toBeNull()
         expect(lines.warn, String(value)).toHaveLength(1)
         expect(lines.warn[0]).toContain("valid poll_ms")
       }
@@ -265,9 +268,9 @@ describe("otel exporter", () => {
       })
       const { log, lines } = makeLog()
       const env = { ...RESOURCE_ENV, METRICS_OTEL_ENABLED: "true" }
-      expect(maybeStartOtel({ cfg: cfgWith([{ name: "memory", poll_ms: 5000 }]), env, nodeId: NODE_ID, log })).toBeNull()
+      const otel = maybeStartNodeOtel({ cfg: cfgWith([{ name: "memory", poll_ms: 5000 }]), env, collectorName: "prod", log })
+      expect(() => otel.onInfo(TARGET, "memory", { memory: MEMORY, keyspace: KEYSPACE })).not.toThrow()
       expect(lines.error).toEqual(["OTel metrics export is off: it could not start: exportIntervalMillis must be greater than 0"])
-      expect(lines.info).toHaveLength(0)
     })
 
     it("returns onInfo and shutdown, and onInfo feeds the export", async () => {
@@ -275,13 +278,13 @@ describe("otel exporter", () => {
       process.env.OTEL_EXPORTER_OTLP_ENDPOINT = r.url
       const { log } = makeLog()
       const env = { ...RESOURCE_ENV, METRICS_OTEL_ENABLED: "true" }
-      const otel = maybeStartOtel({ cfg: cfgWith([{ name: "memory", poll_ms: 1000 }]), env, nodeId: NODE_ID, log })
+      const otel = maybeStartNodeOtel({ cfg: cfgWith([{ name: "memory", poll_ms: 1000 }]), env, collectorName: "prod", log })
       otels.push(otel)
 
       expect(typeof otel.onInfo).toBe("function")
       expect(typeof otel.shutdown).toBe("function")
-      otel.onInfo("memory", { memory: MEMORY, keyspace: KEYSPACE })
-      otel.onInfo("cpu", CPU_LINUX)
+      otel.onInfo(TARGET, "memory", { memory: MEMORY, keyspace: KEYSPACE })
+      otel.onInfo(TARGET, "cpu", CPU_LINUX)
 
       expect(await waitFor(() => r.requests.length > 0, 5000)).toBe(true)
       expect(r.requests[0]).toMatchObject({ method: "POST", url: "/v1/metrics" })
@@ -345,7 +348,7 @@ describe("otel exporter", () => {
       const { log } = makeLog()
       const otel = startOtelExporter({
         intervalMs: 60_000,
-        resource: buildResource({ env: RESOURCE_ENV, nodeId: NODE_ID }),
+        resource: buildNodeResource({ env: RESOURCE_ENV, collectorName: "prod", target: TARGET }),
         cache,
         log,
         exporter,
@@ -376,33 +379,34 @@ describe("otel exporter", () => {
     })
   })
 
-  describe("buildResource", () => {
-    it("sets the node identity attributes", () => {
-      const { attributes } = buildResource({ env: RESOURCE_ENV, nodeId: NODE_ID })
+  describe("buildNodeResource", () => {
+    it("sets the node identity attributes, with the collector name as service.namespace", () => {
+      const { attributes } = buildNodeResource({ env: RESOURCE_ENV, collectorName: "prod", target: TARGET })
       expect(attributes).toMatchObject({
         "service.name": "valkey",
+        "service.namespace": "prod",
         "service.instance.id": NODE_ID,
         "db.system.name": "valkey",
         "server.address": "10.0.0.1",
         "server.port": 6379,
       })
-      expect(attributes["service.namespace"]).toBeUndefined()
       expect(attributes["k8s.pod.name"]).toBeUndefined()
       expect(attributes["k8s.namespace.name"]).toBeUndefined()
     })
 
-    it("adds OTEL_RESOURCE_ATTRIBUTES but keeps its own identity", () => {
+    it("adds OTEL_RESOURCE_ATTRIBUTES but keeps its own identity and namespace", () => {
       process.env.OTEL_RESOURCE_ATTRIBUTES = "service.namespace=ns,service.instance.id=evil,deployment.environment.name=stg"
       process.env.OTEL_SERVICE_NAME = "svc"
-      const { attributes } = buildResource({ env: { ...RESOURCE_ENV, ...process.env }, nodeId: NODE_ID })
-      expect(attributes["service.namespace"]).toBe("ns")
+      const { attributes } = buildNodeResource({ env: { ...RESOURCE_ENV, ...process.env }, collectorName: "prod", target: TARGET })
+      expect(attributes["service.namespace"]).toBe("prod")
       expect(attributes["deployment.environment.name"]).toBe("stg")
       expect(attributes["service.instance.id"]).toBe(NODE_ID)
       expect(attributes["service.name"]).toBe("valkey")
     })
 
     it("adds the k8s attributes from POD_NAME and POD_NAMESPACE", () => {
-      const { attributes } = buildResource({ env: { ...RESOURCE_ENV, POD_NAME: "valkey-0", POD_NAMESPACE: "data" }, nodeId: NODE_ID })
+      const env = { ...RESOURCE_ENV, POD_NAME: "valkey-0", POD_NAMESPACE: "data" }
+      const { attributes } = buildNodeResource({ env, collectorName: "prod", target: TARGET })
       expect(attributes["k8s.pod.name"]).toBe("valkey-0")
       expect(attributes["k8s.namespace.name"]).toBe("data")
     })
@@ -418,7 +422,7 @@ describe("otel exporter", () => {
       const { log, lines } = makeLog()
       const otel = startOtelExporter({
         intervalMs: 60_000,
-        resource: buildResource({ env: RESOURCE_ENV, nodeId: NODE_ID }),
+        resource: buildNodeResource({ env: RESOURCE_ENV, collectorName: "prod", target: TARGET }),
         cache,
         log,
         ...extra,

@@ -5,9 +5,51 @@ description: Common issues and solutions for Valkey Admin
 
 ## Valkey Admin is crashing or unresponsive with a large cluster
 
-In Web/Docker mode, Valkey Admin spawns a metrics server process for each primary node in the cluster. Each process uses approximately 150 MB of RAM. If your instance doesn't have enough memory, the app will OOM and become unresponsive.
+Valkey Admin runs one collector process for each entry of the collector file, in the same container as the server. A collector of a large cluster, or a long MONITOR run on a busy cluster, needs more memory. If the container does not have enough memory, the app is killed (OOM) and becomes unresponsive.
 
-**Fix:** Refer to the [Resource Sizing](/deployment/resource-sizing/) page and ensure your instance meets the recommended spec for your cluster size. Alternatively, deploy with [Kubernetes](/deployment/kubernetes/) where metrics servers run as sidecars on each Valkey pod, eliminating the memory burden on the main Valkey Admin instance.
+**Fix:** Refer to the [Resource Sizing](/deployment/resource-sizing/) page, measure the collector of your largest cluster, and give the container that memory.
+
+---
+
+## The dashboard or Activity shows "Metrics collection is not configured for this cluster or node"
+
+The server has no collector file, or no entry in it covers this cluster or node.
+
+**Fix:** Add an entry to the [collector file](/configuration/collectors/) and restart the server. Earlier versions started collectors from `VALKEY_HOST` and the other `VALKEY_*` variables; the server no longer reads them and logs a warning when they are set.
+
+---
+
+## The page shows "This connection is not part of a cluster or node with metrics collection"
+
+A collector exists, but it did not bind this connection when it connected. Common causes:
+
+- The collector covers another cluster, or another standalone node. A standalone connection binds by the node's `run_id`, so a replica of the seed does not bind.
+- The collector was still starting when you connected (the server waits at most 10 s), or the node restarted between the collector's topology reads.
+- Your connection runs as another Valkey user than the one you typed. With no password, a connection runs as `default`.
+
+**Fix:** Check the server log for the collector state (`Collector <name> is ready`), then disconnect and connect again.
+
+---
+
+## The page shows "Metrics collection is starting"
+
+The collector of the connection is `starting` or in `error`. The page tries again. A collector in `error` failed AUTH on the seed, or its password source cannot be read: the server log has one line with the reason, and the server tries again every 60 s.
+
+**Fix:** Check the collector account and the password source in the collector file. See [How collectors run](/configuration/collectors/#how-collectors-run).
+
+---
+
+## The page shows "Your Valkey user … does not have the privileges for this data"
+
+The access check ran `ACL DRYRUN` for your Valkey user, and one node denied a command of the page. The message names the command and the node. Big keys and hot keys from hot slots also need read access to all keys (`~*` or `%R~*`), and they are denied for a user with ACL selectors.
+
+**Fix:** Give your Valkey user the missing permission on every node, or use another user. The page checks again every 30 s (`VALKEY_ADMIN_ACCESS_RECHECK_MS`).
+
+---
+
+## The page shows "Valkey Admin could not check your privileges on …"
+
+A node did not answer the access check within 2 s, or the collector does not collect the node of the page yet (for example a new primary). The page checks again at the next interval. After a scale-out, a new primary can take up to 60 s; see [Limitations](/reference/limitations/).
 
 ---
 
@@ -25,19 +67,13 @@ This option requires Valkey 8.0 or later, which introduced `cluster-slot-stats-e
 
 ---
 
-## I just connected to my cluster and see multiple unresponsive nodes
-
-**Fix:** Metrics servers need a moment to start up after a connection is established.
-
----
-
 ## Monitor or Command Logs show an error banner
 
-If the Monitor or Command Log features display an error in the Activity view, the metrics server was unable to execute the required command on the connected node. Common causes:
+If the Monitor or Command Log features display an error in the Activity view after the access check passed, the collector was unable to execute the required command on a node. Common causes:
 
-- The connected Valkey instance does not support the command (e.g., `MONITOR` is disabled or `COMMANDLOG` requires Valkey 8.1+)
-- The ACL user does not have permission to run the command
-- The node became unreachable after the metrics server started
+- The Valkey instance does not support the command (e.g., `MONITOR` is disabled or `COMMANDLOG` requires Valkey 8.1+)
+- The collector account does not have permission to run the command (see [Collector account](/configuration/collectors/#collector-account))
+- The node became unreachable
 
 The error message in the banner indicates the specific failure. If the command is unsupported by the server, the error will persist until the server version or ACL is updated.
 

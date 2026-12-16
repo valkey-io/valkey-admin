@@ -25,30 +25,40 @@ docker compose up -d
 
 Open `http://localhost:8080` and add a connection to your Valkey instance through the UI.
 
-## With Pre-configured Cluster Connection
+## With Metrics Collection
 
-To auto-start metrics collection on startup, provide cluster connection details as environment variables:
+The collector features come from a [collector file](https://valkey-admin.valkey.io/configuration/collectors/). Mount it, and give each collector password as an environment variable or a file:
 
 ```yaml
 services:
   valkey-admin:
     image: valkey/valkey-admin:latest
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       DEPLOYMENT_MODE: Web
-      VALKEY_HOST: my-valkey-host.example.com
-      VALKEY_PORT: 6379
-      VALKEY_TLS: "true"
-      VALKEY_AUTH_TYPE: password
-      VALKEY_USERNAME: myuser
-      VALKEY_PASSWORD: mypassword
-    restart: unless-stopped
+      VALKEY_ADMIN_COLLECTORS_FILE: /etc/valkey-admin/collectors.yml
+      PROD_COLLECTOR_PASSWORD: ${PROD_COLLECTOR_PASSWORD}
+      DATA_DIR: /data
+    volumes:
+      - ./collectors.yml:/etc/valkey-admin/collectors.yml:ro
+      - valkey-admin-data:/data
+volumes:
+  valkey-admin-data:
+```
+
+```yaml
+# collectors.yml
+collectors:
+  - name: prod
+    seed: { host: my-valkey-host.example.com, port: 6379 }
+    tls: { enabled: true }
+    auth: { type: password, username: va_collector, passwordEnv: PROD_COLLECTOR_PASSWORD }
 ```
 
 ## Custom Metrics Configuration
 
-To override the default metrics collection and retention settings, mount a custom `config.yml`:
+The `settings` block of a collector entry sets the collection and retention settings of that collector. To change the defaults of all collectors, mount a custom `config.yml`:
 
 ```yaml
 services:

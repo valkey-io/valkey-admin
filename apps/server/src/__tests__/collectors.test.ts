@@ -6,7 +6,6 @@ import os from "node:os"
 import path from "node:path"
 import { startConfiguredCollectors, stopConfiguredCollectors } from "../collectors"
 import { mcpChildEnv } from "../mcp-process"
-import { __test__ as orchestrator } from "../metrics-orchestrator"
 
 const SERVER_ENV = {
   VALKEY_ADMIN_MCP_TOKEN: "t".repeat(64),
@@ -59,19 +58,4 @@ describe("startConfiguredCollectors and the env of the other children", () => {
     })
   }
 
-  it("gives a per-user collector no collector password and no token", () => {
-    withFile([
-      "collectors:",
-      "  - name: prod",
-      "    seed: { host: 127.0.0.1, port: 6379 }",
-      "    auth: { type: password, username: va_collector, passwordEnv: PROD_COLLECTOR_PASSWORD }",
-      "",
-    ].join("\n"))
-    startConfiguredCollectors(8080, { spawn: fakeSpawn as never })
-    const env = orchestrator.userCollectorBaseEnv()
-    for (const name of ["PROD_COLLECTOR_PASSWORD", "VALKEY_ADMIN_MCP_TOKEN", "VALKEY_ADMIN_MCP_PASSWORD", "VALKEY_ADMIN_WS_TOKEN"]) {
-      assert.strictEqual(env[name], undefined, name)
-    }
-    assert.strictEqual(env.HOME, SERVER_ENV.HOME)
-  })
 })

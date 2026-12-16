@@ -41,14 +41,15 @@ import { commandLogsRequested } from "../valkey-features/commandlogs/commandLogs
 import history, { wasRefreshedFrom, withClusterId } from "../../history.ts"
 import { setClusterData, updateClusterData, stopClusterDataPolling } from "../valkey-features/cluster/clusterSlice.ts"
 import { actionRejected } from "../valkey-features/errors/actionRejectedSlice"
-import { setConfig, updateConfig, updateConfigFulfilled } from "../valkey-features/config/configSlice.ts"
+import { setConfig, collectorSettingsRequested } from "../valkey-features/config/configSlice.ts"
+import { collectorAccessReleased, collectorAccessRequested } from "../valkey-features/collectorAccess/collectorAccessSlice.ts"
 import { cpuUsageRequested } from "../valkey-features/cpu/cpuSlice.ts"
 import { memoryUsageRequested } from "../valkey-features/memory/memorySlice.ts"
 import { monitorRequested } from "../valkey-features/monitor/monitorSlice.ts"
 import { secureStorage } from "../../utils/secureStorage.ts"
 import { selectIsAtConnectionLimit } from "../valkey-features/connection/connectionSelectors.ts"
 import { persistConnections } from "../persistConnections"
-import type { Store } from "@reduxjs/toolkit"
+import type { PayloadAction, Store } from "@reduxjs/toolkit"
 
 const getCurrentConnections = () => R.pipe(
   (v: string) => localStorage.getItem(v),
@@ -578,34 +579,40 @@ export const getBigKeysEpic = () =>
     ignoreElements(),
   )
 
-export const updateConfigEpic = () =>
+/** Send one action with a payload. The socket subject is typed with no payload. */
+const sendToServer = (type: string, payload: Record<string, unknown>) =>
+  getSocket().next({ type, payload } as unknown as PayloadAction)
+
+/** The access check of a page that shows collector data: the request when the page opens, and the release when it closes. */
+export const collectorAccessEpic = () =>
   action$.pipe(
-    select(updateConfig),
+    selectMany(collectorAccessRequested, collectorAccessReleased),
     tap((action) => {
       try {
-        const { connectionId, clusterId, config, monitorAction } = action.payload
-        const socket = getSocket()
-
-        socket.next({
-          type: action.type,
-          payload: { connectionId, clusterId, config, monitorAction },
-        })
+        const { connectionId, clusterId, page, nodeId } = action.payload as {
+          connectionId: string; clusterId?: string; page: string; nodeId?: string
+        }
+        sendToServer(action.type, { connectionId, ...(clusterId && { clusterId }), page, ...(nodeId && { nodeId }) })
       } catch (error) {
-        console.error("[updateConfigEpic] Error sending action:", error)
+        console.error("[collectorAccessEpic] Error sending action:", error)
       }
     }),
     ignoreElements(),
   )
 
-// TODO: Add frontend component to dispatch this
-export const enableClusterSlotStatsEpic = () =>
+/** The read-only MONITOR settings of the collector, for the Monitoring dialog. */
+export const collectorSettingsEpic = () =>
   action$.pipe(
-    select(updateConfigFulfilled),
+    select(collectorSettingsRequested),
     tap((action) => {
-      const { clusterId, connectionId } = action.payload
-      const socket = getSocket()
-      socket.next({ type: "config/enableClusterSlotStats", payload: { connectionId, clusterId } })
+      try {
+        const { connectionId, clusterId } = action.payload
+        sendToServer(action.type, { connectionId, ...(clusterId && { clusterId }) })
+      } catch (error) {
+        console.error("[collectorSettingsEpic] Error sending action:", error)
+      }
     }),
+    ignoreElements(),
   )
 
 export const getCpuUsageEpic = () =>
@@ -656,7 +663,7 @@ export const monitorEpic = () =>
 
         socket.next({
           type: action.type,
-          payload: { connectionId, clusterId, monitorAction },
+          payload: { connectionId, ...(clusterId && { clusterId }), monitorAction },
         })
       } catch (error) {
         console.error("[getMonitorStatusEpic] Error sending action:", error)

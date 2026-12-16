@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, it, mock } from "node:test"
 import assert from "node:assert"
 import { DEPLOYMENT_TYPE } from "valkey-common"
+import { setCollectorEntries } from "../child-env"
 import {
   MCP_ENABLED_ENV,
   MCP_TARGETS_ENV,
   MCP_TOKEN_ENV,
   mcpChildEnv,
   proxyMcpRequest,
-  setCollectorSecretEnv,
   startMcpServer
 } from "../mcp-process"
 import type { Request, Response } from "express"
@@ -100,12 +100,12 @@ describe("MCP server process", () => {
     const env = {
       HOME: "/home/app", VALKEY_USERNAME: "u", VALKEY_PASSWORD: "p", PROD_COLLECTOR_PASSWORD: "collector-secret", PATH: "/bin",
     }
-    setCollectorSecretEnv(new Set(["PROD_COLLECTOR_PASSWORD"]))
+    setCollectorEntries([{ auth: { type: "password", passwordEnv: "PROD_COLLECTOR_PASSWORD" } } as never])
     try {
       const child = mcpChildEnv(env)
       assert.deepStrictEqual(child, { HOME: "/home/app", PATH: "/bin" })
     } finally {
-      setCollectorSecretEnv(new Set())
+      setCollectorEntries([])
     }
     assert.strictEqual(mcpChildEnv(env).PROD_COLLECTOR_PASSWORD, "collector-secret")
   })

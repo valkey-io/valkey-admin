@@ -26,13 +26,24 @@ Or download the latest release from [GitHub Releases](https://github.com/valkey-
 - **macOS:** Download the `.dmg` file, open it, and drag Valkey Admin to Applications
 - **Linux:** Download the `.AppImage` or `.deb` package
 
+## Metrics Collection
+
+The dashboard history, hot keys, big keys, command logs, MONITOR and OTel export come from collectors. The desktop app reads them from `<userData>/collectors.yml`:
+
+| OS | File |
+|----|------|
+| macOS | `~/Library/Application Support/Valkey Admin/collectors.yml` |
+| Linux | `~/.config/Valkey Admin/collectors.yml` |
+
+Create the file, create the collector account on your Valkey nodes, and restart the app. With no file, the collector features show "Metrics collection is not configured". See [Collectors](/configuration/collectors/) for the format and the account.
+
 ## Desktop Features
 
 ### Hot Keys
 
 Track the most frequently accessed keys in your cluster in real time. The desktop app surfaces per-key access statistics so you can spot traffic imbalances before they become bottlenecks.
 
-Hot Keys monitoring is configured in [Settings](/settings/settings/) — enable it and set the sample duration and interval to match your workload.
+The MONITOR settings (duration and interval) come from the `settings` block of the collector file. The Monitoring dialog shows them as read-only text.
 
 ### Command Logs
 
@@ -56,7 +67,7 @@ open -a "Valkey Admin" --env METRICS_OTEL_ENABLED=true --env OTEL_EXPORTER_OTLP_
 METRICS_OTEL_ENABLED=true OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 ./Valkey-Admin.AppImage
 ```
 
-Quit the app first if it is already running. The desktop app exports only the node that you connect to, not the other nodes of a cluster. See [OpenTelemetry Export](/features/otel-export/).
+Quit the app first if it is already running. Each collector of the collector file exports every primary of its cluster. See [OpenTelemetry Export](/features/otel-export/).
 
 ### Keyboard Shortcuts
 

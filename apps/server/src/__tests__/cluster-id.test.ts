@@ -10,11 +10,12 @@ import {
   mintServerId,
   primaryNodeIds,
   recordFor,
-  setTopology
+  setTopology,
+  topologyOf
 } from "../cluster-records"
 import { findCollectorFor, resolveClusterId, resolveStandaloneCollector, COLLECTOR_WAIT_MS } from "../cluster-id"
 import { createOwnerState } from "../owner"
-import type { ClusterNodeMap } from "../metrics-orchestrator"
+import type { ClusterNodeMap } from "../cluster-records"
 import type { CollectorHandle } from "../collector-supervisor"
 
 const ID = (c: string) => c.repeat(40)
@@ -131,45 +132,38 @@ describe("findRecord (rules 2 and 3)", () => {
 })
 
 describe("records: join, leave and topology", () => {
-  it("writes the topology into the view of every member owner", () => {
+  it("replaces the topology and the node ids of the record", () => {
     const a = open(ALICE, seed1, real)
     const ownerB = createOwnerState("password~alice@10.0.0.2:7002")
     joinRecord(a.record, { owner: ownerB, connectionId: "c-b", seed: seed2 })
     const next = { ...real, "10-0-0-3-7003": node("10.0.0.3", 7003, ID("9")) }
     setTopology(a.record, next)
-    assert.deepStrictEqual(a.owner.clusterNodesRegistry.get(a.record.clusterId), next)
-    assert.deepStrictEqual(ownerB.clusterNodesRegistry.get(a.record.clusterId), next)
+    assert.deepStrictEqual(topologyOf(a.owner, a.record.clusterId), next)
+    assert.deepStrictEqual(topologyOf(ownerB, a.record.clusterId), next)
     assert.deepStrictEqual([...a.record.nodeIds].sort(), [ID("1"), ID("2"), ID("9")])
   })
 
-  it("keeps the record and the view until the last member leaves", () => {
+  it("keeps the record until the last member leaves", () => {
     const a = open(ALICE, seed1, real)
     joinRecord(a.record, { owner: a.owner, connectionId: "c-db1", seed: seed1 })
-    a.owner.clusterCredentials.set(a.record.clusterId, "pw")
-    leaveRecord(a.owner, a.connectionId, a.record.clusterId)
+    assert.strictEqual(leaveRecord(a.owner, a.connectionId, a.record.clusterId), false, "the owner still has a member")
     assert.strictEqual(clusterRecordOf(ALICE, a.record.clusterId), a.record)
-    assert.ok(a.owner.clusterNodesRegistry.has(a.record.clusterId))
-    assert.strictEqual(a.owner.clusterCredentials.get(a.record.clusterId), "pw")
-    leaveRecord(a.owner, "c-db1", a.record.clusterId)
+    assert.strictEqual(leaveRecord(a.owner, "c-db1", a.record.clusterId), true)
     assert.strictEqual(clusterRecordOf(ALICE, a.record.clusterId), undefined)
-    assert.ok(!a.owner.clusterNodesRegistry.has(a.record.clusterId))
-    assert.ok(!a.owner.clusterCredentials.has(a.record.clusterId))
   })
 
   it("treats a copy of the owner state as the same owner", () => {
     const a = open(ALICE, seed1, real)
     joinRecord(a.record, { owner: { ...a.owner }, connectionId: "c-copy", seed: seed1 })
-    leaveRecord(a.owner, a.connectionId, a.record.clusterId)
-    assert.ok(a.owner.clusterNodesRegistry.has(a.record.clusterId))
+    assert.strictEqual(leaveRecord(a.owner, a.connectionId, a.record.clusterId), false)
   })
 
-  it("removes one owner's view when that owner has no member left, and keeps the other owner's", () => {
+  it("says that one owner left when it has no member left, while the other owner stays", () => {
     const a = open(ALICE, seed1, real)
     const ownerB = createOwnerState("password~alice@10.0.0.2:7002")
     joinRecord(a.record, { owner: ownerB, connectionId: "c-b", seed: seed2 })
-    leaveRecord(ownerB, "c-b", a.record.clusterId)
-    assert.ok(!ownerB.clusterNodesRegistry.has(a.record.clusterId))
-    assert.ok(a.owner.clusterNodesRegistry.has(a.record.clusterId))
+    assert.strictEqual(leaveRecord(ownerB, "c-b", a.record.clusterId), true)
+    assert.strictEqual(clusterRecordOf(ALICE, a.record.clusterId), a.record)
   })
 
   it("keeps the seeds of its members for rule 2", () => {

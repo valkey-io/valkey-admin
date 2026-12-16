@@ -1,6 +1,6 @@
 import { ClosingError, ConnectionError, TimeoutError } from "@valkey/valkey-glide"
 import { isValkeyUserName } from "valkey-common"
-import { bindNonce, isNoPermission } from "./bind.js"
+import { NONCE_PATTERN, bindNonce, isNoPermission } from "./bind.js"
 import { allowsDatabase, canReadAllKeys, readGetUser } from "./getuser.js"
 
 /** The probe key. The key gate decides key access, so this key only fills the key argument. */
@@ -43,7 +43,8 @@ const byName = (...features) => Object.freeze(Object.fromEntries(features.map((f
 /** The pages that the access check knows, and their features. */
 export const PAGES = Object.freeze({
   dashboard: byName(DASHBOARD),
-  nodeDashboard: byName(NODE_DASHBOARD),
+  // A dashboard shows one node: its cards (`INFO`, `MEMORY STATS`) and its history.
+  nodeDashboard: byName(NODE_DASHBOARD, DASHBOARD),
   activity: byName(COMMAND_LOGS, BIG_KEYS, HOT_KEYS_SLOTS, HOT_KEYS_MONITOR, MONITOR),
   settings: byName(SETTINGS),
 })
@@ -55,6 +56,9 @@ const pageOf = (page) => {
 
 /** The feature names of a page. */
 export const featuresOf = (page) => Object.keys(pageOf(page))
+
+/** The pages of one node. Only these take a `nodeId`, and the check then runs on that node only. */
+const NODE_PAGES = new Set(["nodeDashboard"])
 
 const routeOptions = (isCluster, { host, port }) => (isCluster ? { route: { type: "routeByAddress", host, port } } : undefined)
 
@@ -166,16 +170,35 @@ const combine = (perNode) => {
  * @param {string} options.nonce - the client name of the user's client
  * @param {string} options.expectedUser - the Valkey user of the owner, from the server
  * @param {string} options.page - a key of `PAGES`
+ * @param {string} [options.nodeId] - for a node page, the collected node of
+ *   the page. Both rounds then run on that node only, so another node that is
+ *   slow or down does not delay the check.
  */
-export const checkAccess = async ({ client, isCluster, targets, nonce, expectedUser, page }) => {
+export const checkAccess = async ({ client, isCluster, targets: allTargets, nonce, expectedUser, page, nodeId }) => {
   const features = Object.values(pageOf(page))
   if (!isValkeyUserName(expectedUser)) throw new TypeError("expectedUser is not a Valkey user name")
+  if (nodeId !== undefined && (typeof nodeId !== "string" || !NODE_PAGES.has(page))) {
+    throw new TypeError("nodeId is only for a node page, and must be a string")
+  }
+  const allIn = (state, extra = {}) => Object.fromEntries(features.map((f) => [f.name, { state, ...extra }]))
+
+  let targets = allTargets
+  if (nodeId !== undefined) {
+    targets = allTargets.filter((t) => t.nodeId === nodeId)
+    // A node that is not collected now, for example a new primary: no
+    // command, and the server checks again when the topology changes.
+    if (targets.length === 0) {
+      if (!NONCE_PATTERN.test(nonce ?? "")) throw new TypeError("The nonce does not have the form of a Valkey Admin client name")
+      return {
+        binding: { bound: false, users: [] }, nodeIds: [nodeId], checkedAt: Date.now(), features: allIn("not-verified", { nodeIds: [nodeId] }),
+      }
+    }
+  }
 
   const binding = await bindNonce({ client, isCluster, targets, nonce })
   const bound = binding.found && binding.users.length === 1 && binding.users[0] === expectedUser
   const checkedAt = Date.now()
   const nodeIds = targets.map((t) => t.nodeId)
-  const allIn = (state, extra = {}) => Object.fromEntries(features.map((f) => [f.name, { state, ...extra }]))
 
   if (binding.unavailable) {
     return { binding: { bound: false, users: [] }, nodeIds, checkedAt, features: allIn("check-unavailable") }
@@ -187,6 +210,12 @@ export const checkAccess = async ({ client, isCluster, targets, nonce, expectedU
     return {
       binding: { bound: false, users: [] }, nodeIds, checkedAt, features: allIn("not-verified", { nodeIds: unreachable }),
     }
+  }
+  // A node page whose node has no connection with the nonce yet: the user's
+  // client opens it to a new primary within the Glide topology check (about
+  // 60 s). The binding is not verified there, not refused.
+  if (nodeId !== undefined && !binding.found) {
+    return { binding: { bound: false, users: [] }, nodeIds, checkedAt, features: allIn("not-verified", { nodeIds }) }
   }
   if (!bound) {
     return { binding: { bound: false, users: binding.users }, nodeIds, checkedAt, features: allIn("not-bound") }
