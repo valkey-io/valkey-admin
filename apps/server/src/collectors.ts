@@ -116,7 +116,4 @@ export function stopConfiguredCollectors() {
   setCollectorDeps({ supervisor: undefined, bind: async () => ({ found: false, users: [] }) })
 }
 
-/** The supervisor, for the code that reads the configured collectors. */
-export const configuredCollectors = () => supervisor
-
 export { CollectorFileError }
