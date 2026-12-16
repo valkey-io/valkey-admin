@@ -1,6 +1,6 @@
 import type { ConnectionState } from "@/state/valkey-features/connection/connectionSlice"
 
-export type ConnectionEntry = { connectionId: string; connection: ConnectionState }
+type ConnectionItem = { connectionId: string; connection: ConnectionState }
 
 /**
  * Group saved connections by cluster id. The cluster id comes from a Valkey
@@ -8,7 +8,7 @@ export type ConnectionEntry = { connectionId: string; connection: ConnectionStat
  * `__proto__` or `toString` is an own key and cannot reach `Object.prototype`.
  */
 export const groupConnectionsByCluster = (entries: Array<[string, ConnectionState]>) =>
-  entries.reduce<{ clusterGroups: Record<string, ConnectionEntry[]>; standaloneConnections: ConnectionEntry[] }>(
+  entries.reduce<{ clusterGroups: Record<string, ConnectionItem[]>; standaloneConnections: ConnectionItem[] }>(
     (acc, [connectionId, connection]) => {
       const clusterId = connection.connectionDetails.clusterId
       if (!clusterId) {
