@@ -1,6 +1,10 @@
-import { useState } from "react"
+import { useRef, useState } from "react"
+import { insertNewline } from "@codemirror/commands"
+import { Prec } from "@codemirror/state"
+import { keymap } from "@codemirror/view"
+import { CodeEditor } from "../../ui/code-editor"
+import { detectSeparator } from "../../ui/code-editor-utils"
 import { EditActionButtons } from "../../ui/edit-action-buttons"
-import { Textarea } from "../../ui/textarea"
 import { Typography } from "../../ui/typography"
 import { BinaryNotice } from "./binary-value"
 import { useAppDispatch } from "@/hooks/hooks"
@@ -27,29 +31,40 @@ export default function KeyDetailsString(
   const dispatch = useAppDispatch()
   const [isEditable, setIsEditable] = useState(false)
   const [editedValue, setEditedValue] = useState("")
+  const originalElements = useRef<string>("")
+  const originalSep = useRef<string | undefined>(undefined)
+  const isDirty = useRef(false)
 
   const handleEdit = () => {
     if (isEditable) {
-      // Cancel edit
       setIsEditable(false)
       setEditedValue("")
     } else {
-      // Start editing
-      setEditedValue(selectedKeyInfo.elements)
+      const elements = selectedKeyInfo.elements ?? ""
+      originalElements.current = elements
+      originalSep.current = detectSeparator(elements)
+      isDirty.current = false
+      setEditedValue(elements.replace(/\r\n|\r/g, "\n"))
       setIsEditable(true)
     }
   }
 
   const handleSave = () => {
+    const sep = originalSep.current
     dispatch(updateKeyRequested({
       connectionId: connectionId,
       key: selectedKey,
       keyType: "string",
-      value: editedValue,
+      // If the user typed nothing, dispatch the original bytes unchanged.
+      // Otherwise editedValue is LF-only (CodeEditor normalizes internally); re-apply the original separator.
+      value: !isDirty.current
+        ? originalElements.current
+        : (sep ? editedValue.replace(/\n/g, sep) : editedValue),
     }))
     setIsEditable(false)
     setEditedValue("")
   }
+
   return (
     <div className="flex items-center justify-center w-full p-4">
       <table className="table-auto w-full overflow-hidden">
@@ -81,11 +96,13 @@ export default function KeyDetailsString(
           <tr>
             <td className={cn("py-3 px-4 text-foreground")} colSpan={2}>
               {isEditable ? (
-                <Textarea
+                <CodeEditor
                   aria-label="Edit string value"
                   autoFocus
-                  className="min-h-[100px]"
-                  onChange={(e) => setEditedValue(e.target.value)}
+                  basicSetup={{ closeBrackets: false }}
+                  extensions={[Prec.high(keymap.of([{ key: "Enter", run: insertNewline }]))]}
+                  indentWithTab={false}
+                  onChange={(value) => { isDirty.current = true; setEditedValue(value) }}
                   value={editedValue}
                 />
               ) : (
@@ -100,4 +117,3 @@ export default function KeyDetailsString(
     </div>
   )
 }
-
