@@ -46,6 +46,10 @@ jobs:
       - name: Start the test bed
         run: tools/collector-e2e/start.sh
 
+      # The access check tests also run on a cluster behind latency proxies.
+      - name: Start the latency test bed
+        run: tools/collector-e2e/start.sh --latency 100
+
       - name: Run the collector e2e tests
         env:
           COLLECTOR_E2E_REQUIRED: "1"
@@ -58,6 +62,6 @@ jobs:
           COLLECTOR_E2E_REQUIRED: "1"
         run: npm run test:e2e --workspace=apps/server
 
-      - name: Stop the test bed
+      - name: Stop the test beds
         if: always()
         run: tools/collector-e2e/stop.sh
