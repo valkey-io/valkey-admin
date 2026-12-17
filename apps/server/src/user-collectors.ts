@@ -87,9 +87,15 @@ export const featureGate = async (
   return { handle }
 }
 
-/** The text of a denial, for the error field of the existing error replies. */
-export const denialText = ({ state, reason, node }: AccessDenied): string =>
-  [`Collector access: ${state}`, reason, node && `on ${node}`].filter(Boolean).join(". ")
+/**
+ * The text of a denial, for the error field of the existing error replies.
+ * The UI shows its own notice from the verdict, so this text is for the MCP
+ * server and the logs: the state, then the reason, then the node.
+ */
+export const denialText = ({ state, reason, node }: AccessDenied): string => {
+  const where = node ? ` (node ${node})` : ""
+  return reason ? `Collector access is ${state}: ${reason.replace(/\.$/, "")}${where}.` : `Collector access is ${state}${where}.`
+}
 
 /** One node's result of a collector read, with the record `nodeId` (the frontend key). */
 export type NodeRead<T> = { nodeId: string; data: T } | { nodeId: string; error: string }

@@ -202,7 +202,7 @@ The collector tools read the shared metrics collectors, and the [access check](#
 - On ElastiCache, create the user in the console or with the AWS CLI. Use the rule without the user name, `reset` and `>password` as its access string, and add the user to the cluster's user group. User groups need in-transit encryption, so use `valkeys://` in the target.
 - Give the MCP server the same username and password for every target, with `VALKEY_ADMIN_MCP_USERNAME` and `VALKEY_ADMIN_MCP_PASSWORD`.
 - New tools may need more commands, so check this rule after upgrading.
-- If a collector tool fails with `does not have the privileges`, the error names the command and the node; add it with `+<command>`. `get_cluster_topology` and `get_key_metadata` return the `NOPERM` message.
+- If a collector tool fails with `does not have the privileges`, the error names the node and the missing command, or the key rule that the tool needs (`~*` or `%R~*`). Add the command with `+<command>`, or give the user the key rule. `get_cluster_topology` and `get_key_metadata` return the `NOPERM` message.
 
 ## Access check
 
@@ -212,7 +212,7 @@ Before each call, the tool asks for the access check of the page that shows the 
 
 | State | Tool error | What to do |
 |---|---|---|
-| `denied` | `The Valkey user <user> does not have the privileges for this data. <reason> (node <host:port>)` | Add the command in the reason to the user on that node |
+| `denied` | `The Valkey user <user> does not have the privileges for this data. <reason> (node <host:port>).` | Add the command or the key rule in the reason to the user on that node |
 | `not-configured` | `Metrics collection is not configured in Valkey Admin ...` | Add a collector file to the Valkey Admin server |
 | `not-bound` | `No metrics collector of Valkey Admin covers this target ...` | Add the deployment to the collector file. If it has an entry, the collector was starting or in `error`: check the server log, and call the tool again when the collector is ready |
 | `not-ready` | `Metrics collection is starting ...` | The tool tries again for a few seconds. Try again shortly |

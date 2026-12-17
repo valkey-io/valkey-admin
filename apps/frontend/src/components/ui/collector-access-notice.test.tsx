@@ -32,4 +32,13 @@ describe("CollectorAccessNotice", () => {
     const { container } = render(<CollectorAccessNotice access={{ ...base, state: "allowed" }} />)
     expect(container.textContent).toBe("")
   })
+
+  it("ends a denial with one period when the reason has its own", () => {
+    expect(accessMessage({
+      ...base, state: "denied", reason: "The user needs read access to all keys (~* or %R~*) for this data.", node: "10.0.0.2:6379",
+    })).toBe(
+      "Your Valkey user alice does not have the privileges for this data. "
+      + "The user needs read access to all keys (~* or %R~*) for this data (node 10.0.0.2:6379).",
+    )
+  })
 })

@@ -335,11 +335,19 @@ describe("checkAccess: key gate", () => {
     expect(verdict.features.bigKeys.state).toBe("allowed")
   })
 
-  it("lets a DRYRUN denial win over a passed key gate", async () => {
+  it("lets a DRYRUN denial win over a passed key gate, with the key rule as the reason", async () => {
     const dryrun = (user, args) => (String(args[0]) === "TTL" ? "User alice has no permissions to access the '\u0001' key" : "OK")
     const verdict = await verdictFor(getUserReply({ keys: "~*" }), dryrun)
     expect(verdict.features.bigKeys.state).toBe("denied")
-    expect(verdict.features.bigKeys.reasons[0].reason).toContain("'\u0001' key")
+    // The probe key is internal, so the reason names the key rule that the user needs.
+    expect(verdict.features.bigKeys.reasons[0].reason).toBe("The user needs read access to all keys (~* or %R~*) for this data.")
+    expect(JSON.stringify(verdict)).not.toContain("\u0001")
+  })
+
+  it("keeps a DRYRUN denial for a command as it is", async () => {
+    const reason = "User alice has no permissions to run the 'ttl' command"
+    const verdict = await verdictFor(getUserReply({ keys: "~*" }), (user, args) => (String(args[0]) === "TTL" ? reason : "OK"))
+    expect(verdict.features.bigKeys.reasons[0].reason).toBe(reason)
   })
 
   it("has no password hash and no passwords field anywhere in the verdict", async () => {

@@ -109,7 +109,7 @@ The tools that read collector data (server info, big keys, hot keys, command log
 - Create the user on every node. A cluster does not replicate ACL users.
 - Persist it with `ACL SAVE` when the node uses an ACL file, or `CONFIG REWRITE` when users live in `valkey.conf`. Otherwise it is lost on restart.
 - On ElastiCache, create the user in the console or with the AWS CLI. Use the rule without the user name, `reset` and `>password` as its access string, and add the user to the cluster's user group. User groups need in-transit encryption, so use `valkeys://` in the target.
-- If a collector tool fails with `does not have the privileges`, the error names the command and the node; add it with `+<command>`. `get_cluster_topology` and `get_key_metadata` return the `NOPERM` message.
+- If a collector tool fails with `does not have the privileges`, the error names the node and the missing command, or the key rule that the tool needs (`~*` or `%R~*`). Add the command with `+<command>`, or give the user the key rule. `get_cluster_topology` and `get_key_metadata` return the `NOPERM` message.
 
 ## Access check
 
@@ -117,7 +117,7 @@ Before each call, a collector tool asks for the access check of the page that sh
 
 | State | Tool error | What to do |
 |---|---|---|
-| `denied` | `The Valkey user <user> does not have the privileges for this data. <reason> (node <host:port>)` | Add the command in the reason to the user on that node |
+| `denied` | `The Valkey user <user> does not have the privileges for this data. <reason> (node <host:port>).` | Add the command or the key rule in the reason to the user on that node |
 | `not-configured` | `Metrics collection is not configured in Valkey Admin ...` | Add a collector file to the Valkey Admin server |
 | `not-bound` | `No metrics collector of Valkey Admin covers this target ...` | Add the deployment to the collector file. If it has an entry, the collector was starting or in `error`: check the server log, and call the tool again when the collector is ready |
 | `not-ready` | `Metrics collection is starting ...` | The tool tries again for a few seconds. Try again shortly |

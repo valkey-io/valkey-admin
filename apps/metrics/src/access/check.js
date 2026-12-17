@@ -10,7 +10,15 @@ const SELECTORS_REASON = "ACL selectors are not supported for this check yet."
 const ALL_KEYS_REASON = "The user needs read access to all keys (~* or %R~*) for this data."
 
 /**
- * The features of each page, with the commands that `ACL DRYRUN` checks.
+ * A DRYRUN denial for the probe key. The probe key only fills the key
+ * argument, so a user must not see it: the reason is the key rule that the
+ * user needs. Valkey names the key in quotes.
+ */
+const PROBE_KEY_DENIAL = `no permissions to access the '${PROBE_KEY.toString("latin1")}' key`
+const userReason = (reason) => (reason.includes(PROBE_KEY_DENIAL) ? ALL_KEYS_REASON : reason)
+
+/**
+ * The commands that `ACL DRYRUN` checks for each feature.
  *
  * `keyGate` is the database rule that the key gate needs: a database number,
  * or "all". `noDryrun` is the state when the collector account may not run
@@ -103,7 +111,7 @@ const checkNode = async ({ client, isCluster, target, user, features, needsGetUs
     results.set(f.name, f.commands.map(() => {
       const reply = replies[at++]
       if (reply instanceof Error) return isTransportError(reply) ? NO_REPLY : reply.message
-      return reply === "OK" ? null : String(reply)
+      return reply === "OK" ? null : userReason(String(reply))
     }))
   }
   // A user that does not exist gives a DRYRUN error, so `user` is only for the key gate.

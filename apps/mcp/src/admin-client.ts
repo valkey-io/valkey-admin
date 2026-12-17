@@ -42,8 +42,12 @@ export const accessErrorText = ({ state, reason, node }: Partial<FeatureAccess>,
   const who = user ? `The Valkey user ${user}` : "The Valkey user of this target"
   const whose = user ? `of the Valkey user ${user}` : "of the Valkey user of this target"
   switch (state) {
-    case "denied":
-      return `${who} does not have the privileges for this data.${reason ? ` ${reason}` : ""}${node ? ` (node ${node})` : ""}`
+    case "denied": {
+      const where = node ? ` (node ${node})` : ""
+      // The reasons from the collector can end with a period. The sentence adds its own.
+      const why = reason ? ` ${reason.replace(/\.$/, "")}${where}.` : where
+      return `${who} does not have the privileges for this data.${why}`
+    }
     case "not-configured":
       return "Metrics collection is not configured in Valkey Admin. Add this deployment to the collector file of the Valkey Admin server."
     case "not-bound":

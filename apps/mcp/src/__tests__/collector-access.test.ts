@@ -2,7 +2,7 @@ import { after, before, beforeEach, describe, it } from "node:test"
 import assert from "node:assert"
 import { VALKEY } from "valkey-common"
 import { type WebSocket, WebSocketServer } from "ws"
-import { createAdminClient, type AdminClient } from "../admin-client"
+import { accessErrorText, createAdminClient, type AdminClient } from "../admin-client"
 import { registerBigKeys } from "../tools/big-keys"
 import { registerCommandLogs } from "../tools/command-logs"
 import { registerHotKeys } from "../tools/hot-keys"
@@ -190,5 +190,16 @@ describe("collector tools and the access check", () => {
     const types = received.map((f) => f.type)
     assert.strictEqual(types.filter((t) => t === ACCESS.collectorAccessRequested).length, 2)
     assert.strictEqual(types.at(-1), VALKEY.COMMANDLOGS.commandLogsRequested)
+  })
+})
+
+describe("accessErrorText", () => {
+  it("ends a denial with one period when the reason has its own", () => {
+    const reason = "The user needs read access to all keys (~* or %R~*) for this data."
+    assert.strictEqual(
+      accessErrorText({ state: "denied", reason, node: "10.0.0.2:7002" }, "bob"),
+      "The Valkey user bob does not have the privileges for this data. "
+        + "The user needs read access to all keys (~* or %R~*) for this data (node 10.0.0.2:7002).",
+    )
   })
 })

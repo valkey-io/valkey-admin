@@ -42,7 +42,7 @@ The collector that bound the connection is starting again or is in `error`, for 
 
 ## The page shows "Your Valkey user … does not have the privileges for this data"
 
-The access check ran `ACL DRYRUN` for your Valkey user, and one node denied a command of the page. The message names the command and the node. Big keys and hot keys from hot slots also need read access to all keys (`~*` or `%R~*`), and they are denied for a user with ACL selectors.
+The access check ran `ACL DRYRUN` for your Valkey user, and one node denied a command of the page. The message names the node and the command. Big keys, hot keys from hot slots and hot keys from MONITOR also need read access to all keys (`~*` or `%R~*`). For them, the message says "The user needs read access to all keys (~* or %R~*) for this data". They are denied for a user with ACL selectors.
 
 **Fix:** Give your Valkey user the missing permission on every node, or use another user. The page checks again every 30 s (`VALKEY_ADMIN_ACCESS_RECHECK_MS`).
 

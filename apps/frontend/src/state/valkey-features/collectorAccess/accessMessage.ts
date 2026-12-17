@@ -10,7 +10,9 @@ export const accessMessage = ({ state, user, reason, node, recheckMs }: FeatureA
     case "denied": {
       const who = user ? `Your Valkey user ${user}` : "Your Valkey user"
       const where = node ? ` (node ${node})` : ""
-      return `${who} does not have the privileges for this data.${reason ? ` ${reason}${where}.` : where}`
+      // The reasons from the collector can end with a period. The sentence adds its own.
+      const why = reason ? ` ${reason.replace(/\.$/, "")}${where}.` : where
+      return `${who} does not have the privileges for this data.${why}`
     }
     case "not-bound":
       return "This connection is not part of a cluster or node with metrics collection."
