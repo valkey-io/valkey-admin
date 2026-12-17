@@ -1,9 +1,11 @@
+import { TriangleAlert } from "lucide-react"
 import { useState } from "react"
 import { EditActionButtons } from "../../ui/edit-action-buttons"
 import { Textarea } from "../../ui/textarea"
 import { Typography } from "../../ui/typography"
 import { BinaryNotice } from "./binary-value"
 import { restoreLineEndings } from "./line-endings"
+import { Alert, AlertDescription } from "@/components/ui/alert"
 import { useAppDispatch } from "@/hooks/hooks"
 import { updateKeyRequested } from "@/state/valkey-features/keys/keyBrowserSlice"
 import { cn } from "@/lib/utils"
@@ -15,7 +17,7 @@ interface KeyDetailsStringProps {
     type: "string";
     ttl: number;
     size: number;
-    elements: string;
+    elements?: string;
     isBinary?: boolean;
   };
   connectionId: string;
@@ -28,15 +30,23 @@ export default function KeyDetailsString(
   const dispatch = useAppDispatch()
   const [isEditable, setIsEditable] = useState(false)
   const [editedValue, setEditedValue] = useState("")
-  const [originalValue, setOriginalValue] = useState("")
+  const [originalValue, setOriginalValue] = useState<string | null>(null)
+  const isValueUnavailable = typeof selectedKeyInfo.elements !== "string"
+  const isEditDisabled = Boolean(selectedKeyInfo.isBinary) || isValueUnavailable
+  const disabledTooltip = selectedKeyInfo.isBinary
+    ? "Binary values can't be edited as text"
+    : isValueUnavailable
+      ? "Value could not be loaded"
+      : undefined
 
   const handleEdit = () => {
     if (isEditable) {
       // Cancel edit
       setIsEditable(false)
       setEditedValue("")
-      setOriginalValue("")
+      setOriginalValue(null)
     } else {
+      if (typeof selectedKeyInfo.elements !== "string") return
       // Start editing
       setOriginalValue(selectedKeyInfo.elements)
       setEditedValue(selectedKeyInfo.elements)
@@ -45,6 +55,7 @@ export default function KeyDetailsString(
   }
 
   const handleSave = () => {
+    if (originalValue === null) return
     dispatch(updateKeyRequested({
       connectionId: connectionId,
       key: selectedKey,
@@ -53,7 +64,7 @@ export default function KeyDetailsString(
     }))
     setIsEditable(false)
     setEditedValue("")
-    setOriginalValue("")
+    setOriginalValue(null)
   }
   return (
     <div className="flex items-center justify-center w-full p-4">
@@ -65,8 +76,8 @@ export default function KeyDetailsString(
             </th>
             <th className="">
               <EditActionButtons
-                disabled={selectedKeyInfo.isBinary}
-                disabledTooltip="Binary values can't be edited as text"
+                disabled={isEditDisabled}
+                disabledTooltip={disabledTooltip}
                 isEditable={isEditable}
                 onEdit={handleEdit}
                 onSave={handleSave}
@@ -93,6 +104,11 @@ export default function KeyDetailsString(
                   onChange={(e) => setEditedValue(e.target.value)}
                   value={editedValue}
                 />
+              ) : isValueUnavailable ? (
+                <Alert variant="warning">
+                  <TriangleAlert className="w-4 h-4" />
+                  <AlertDescription>Value could not be loaded.</AlertDescription>
+                </Alert>
               ) : (
                 <Typography className={cn("whitespace-pre-wrap", selectedKeyInfo.isBinary ? "break-all" : "break-words")} variant="code">
                   {selectedKeyInfo.elements}

@@ -29,4 +29,19 @@ describe("restoreLineEndings", () => {
   it("preserves line endings when saving without typing (un-normalized draft)", () => {
     expect(restoreLineEndings("a\r\nb\rc", "a\r\nb\rc")).toBe("a\r\nb\rc")
   })
+
+  it("preserves CRLF-only line endings when saving an un-normalized draft", () => {
+    expect(restoreLineEndings("a\r\nb", "a\r\nb")).toBe("a\r\nb")
+  })
+
+  it("preserves untouched interior line endings across multiple separate edits", () => {
+    expect(restoreLineEndings("a\r\nb\rc\r\nd\r\ne", "a\nB\nc\nD1\nD2\ne")).toBe(
+      "a\r\nB\rc\r\nD1\nD2\r\ne",
+    )
+    expect(restoreLineEndings("a\r\nb\rc\r\nd\r\ne", "a\nB\nc\ne")).toBe("a\r\nB\rc\r\ne")
+  })
+
+  it("does not misalign separators when line counts match after deletion and append", () => {
+    expect(restoreLineEndings("a\r\nb\nc\r\nd", "a\nc\nd\nx")).toBe("a\r\nc\r\nd\nx")
+  })
 })
