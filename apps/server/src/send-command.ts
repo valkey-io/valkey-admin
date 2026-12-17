@@ -1,7 +1,7 @@
-import { GlideClient, GlideClusterClient, ConnectionError, ClosingError, TimeoutError } from "@valkey/valkey-glide"
+import { GlideClient, GlideClusterClient, ConnectionError, ClosingError, TimeoutError, Decoder } from "@valkey/valkey-glide"
 import WebSocket from "ws"
 import { VALKEY, parseCommandArgBytes, parseCommandArgs } from "valkey-common"
-import { parseResponse } from "./utils"
+import { decodeValkeyBytes, parseResponse } from "./utils"
 
 export const isRequestError = (x: unknown): x is Error | string =>
   x instanceof Error ||
@@ -24,6 +24,17 @@ export const toCommandArgs = (command: string): (string | Buffer)[] =>
     }
   })
 
+function normalizeCommandReply(reply: unknown): unknown {
+  if (reply instanceof Uint8Array) return decodeValkeyBytes(reply).value
+  if (reply instanceof Error) return reply.message
+  if (typeof reply === "bigint") return reply.toString()
+  if (Array.isArray(reply)) return reply.map(normalizeCommandReply)
+  if (reply !== null && typeof reply === "object") {
+    return Object.fromEntries(Object.entries(reply).map(([key, value]) => [key, normalizeCommandReply(value)]))
+  }
+  return reply
+}
+
 export async function sendValkeyRunCommand(
   client: GlideClient | GlideClusterClient,
   ws: WebSocket,
@@ -33,9 +44,11 @@ export async function sendValkeyRunCommand(
   try {
     const commandArgs = toCommandArgs(payload.command)
     startTime = performance.now()
-    const response = await client.customCommand(commandArgs)
+    // A write command may already have run when the string decoder encounters binary data.
+    const response = await client.customCommand(commandArgs, { decoder: Decoder.Bytes })
     const durationMs = performance.now() - startTime
     const isError = isRequestError(response)
+    const reply = normalizeCommandReply(response)
 
     ws.send(
       JSON.stringify({
@@ -47,9 +60,10 @@ export async function sendValkeyRunCommand(
         type: isError
           ? VALKEY.COMMAND.sendFailed
           : VALKEY.COMMAND.sendFulfilled,
-        payload: isError
-          ? response
-          : parseResponse(response),
+        // INFO formatting would reinterpret colons in an ordinary value or hash field.
+        payload: !isError && typeof commandArgs[0] === "string" && commandArgs[0].toUpperCase() === "INFO"
+          ? parseResponse(reply)
+          : reply,
       }),
     )
 
@@ -66,7 +80,7 @@ export async function sendValkeyRunCommand(
           ...(durationMs !== undefined && { durationMs }),
         },
         type: VALKEY.COMMAND.sendFailed,
-        payload: err,
+        payload: err instanceof Error ? err.message : String(err),
       }),
     )
 
