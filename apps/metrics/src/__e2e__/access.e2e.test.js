@@ -220,7 +220,6 @@ describe.skipIf(!latency)("the access check in two rounds of node commands", () 
     collector = await startMultiNodeCollector({
       name: "lat", seedPort: latency.proxyPorts[0], password: latency.collectorPassword,
       config: {
-        backend: { ping_interval: 10000 },
         server: { port: 0, data_dir: "/unused" },
         collector: { batch_ms: 200, batch_max: 500 },
         // A long poll interval, so no collection runs during the measured call.

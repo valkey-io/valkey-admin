@@ -316,35 +316,63 @@ describe("collector supervisor", () => {
     ])
   })
 
-  it("records a ping, and ignores a register or ping for a stopped or unknown collector", () => {
-    const { supervisor, timers } = setup()
+  it("ignores a register for an unknown collector", () => {
+    const { supervisor } = setup()
     supervisor.start()
-    supervisor.onRegister("prod", "http://127.0.0.1:41000")
-    timers.advance(5000)
-    supervisor.onPing("prod")
-    assert.strictEqual(supervisor.get("prod")?.lastSeen, 5000)
     assert.strictEqual(supervisor.onRegister("nope", "http://127.0.0.1:1"), false)
-    assert.strictEqual(supervisor.onPing("__proto__"), false)
+    assert.strictEqual(supervisor.onRegister("__proto__", "http://127.0.0.1:1"), false)
   })
 
-  it("restarts a ready child that sends no ping for 30 s, with one log line", () => {
+  /** A topology fetch that answers while `alive` is true, and fails after. */
+  const liveFetch = (supervisor: ReturnType<typeof setup>["supervisor"]) => {
+    const state = { alive: true, calls: 0 }
+    supervisor.setTopologyFetch(async (handle) => {
+      state.calls += 1
+      if (!state.alive) throw new Error("fetch failed")
+      return { name: handle.name, mode: "cluster", nodes: [{ nodeId: "10-0-0-1-7001", collected: true }] }
+    })
+    return state
+  }
+
+  /** Let the promise callbacks of the fake fetch run. */
+  const flush = () => new Promise((resolve) => setImmediate(resolve))
+
+  /** Advance the fake clock in steps, so each topology read can settle. */
+  const run = async (timers: ReturnType<typeof setup>["timers"], ms: number, step = 1000) => {
+    for (let done = 0; done < ms; done += step) {
+      timers.advance(Math.min(step, ms - done))
+      await flush()
+    }
+  }
+
+  it("counts each topology reply as a sign of life", async () => {
+    const { supervisor, timers } = setup([entries()[0]])
+    liveFetch(supervisor)
+    supervisor.start()
+    supervisor.onRegister("prod", "http://127.0.0.1:41000")
+    await flush()
+    await run(timers, 4000)
+    assert.ok(supervisor.get("prod")!.lastSeen >= 2000, String(supervisor.get("prod")!.lastSeen))
+  })
+
+  it("restarts a ready child whose topology reads fail for 30 s, with one log line", async () => {
     const { supervisor, timers, spawned, lines, last } = setup([entries()[0]])
+    const fetch = liveFetch(supervisor)
     supervisor.start()
     supervisor.onRegister("prod", "http://127.0.0.1:41000")
     const first = last("prod").child
-    // Pings in time keep the child.
-    for (let i = 0; i < 4; i++) {
-      timers.advance(10_000)
-      supervisor.onPing("prod")
-    }
+    await flush()
+    // Replies in time keep the child.
+    await run(timers, 40_000)
     assert.strictEqual(first.killed, false)
     assert.strictEqual(supervisor.get("prod")?.state, "ready")
-    // No ping for 30 s: the child is stopped and its handle is not ready.
-    timers.advance(LIVENESS_TIMEOUT_MS + 1)
+    // No reply for 30 s: the child is stopped and its handle is not ready.
+    fetch.alive = false
+    await run(timers, LIVENESS_TIMEOUT_MS + 2000)
     assert.strictEqual(first.killed, true)
     assert.strictEqual(supervisor.get("prod")?.state, "starting")
     assert.strictEqual(supervisor.get("prod")?.metricsURI, "")
-    assert.ok(lines.some((l) => l.includes("Collector prod sent no ping for 30 s")), lines.join("\n"))
+    assert.strictEqual(lines.filter((l) => l.includes("Collector prod did not answer for 30 s")).length, 1, lines.join("\n"))
     // The exit of the stopped child starts a new one.
     first.exit(null, "SIGTERM")
     timers.advance(1000)
@@ -353,12 +381,43 @@ describe("collector supervisor", () => {
     assert.deepStrictEqual(first.signals, ["SIGTERM"], "a child that exits after SIGTERM gets no SIGKILL")
   })
 
-  it("kills a hung child that does not exit after SIGTERM, and starts a new one", () => {
+  it("keeps a child whose reads fail for less than 30 s", async () => {
+    const { supervisor, timers, last } = setup([entries()[0]])
+    const fetch = liveFetch(supervisor)
+    supervisor.start()
+    supervisor.onRegister("prod", "http://127.0.0.1:41000")
+    await flush()
+    fetch.alive = false
+    await run(timers, 25_000)
+    fetch.alive = true
+    await run(timers, 20_000)
+    assert.strictEqual(last("prod").child.killed, false)
+  })
+
+  it("reads the topology at least every 10 s, also with a long poll_ms, so liveness holds", async () => {
+    const slow = { ...entries()[0], settings: { epics: { memory: { poll_ms: 3_600_000 }, cpu: { poll_ms: 3_600_000 } } } } as CollectorEntry
+    const { supervisor, timers, last } = setup([slow])
+    const fetch = liveFetch(supervisor)
+    supervisor.setTopologyFetch(async (handle) => {
+      fetch.calls += 1
+      return { name: handle.name, mode: "cluster", intervalMs: 3_600_000, nodes: [] }
+    })
+    supervisor.start()
+    supervisor.onRegister("prod", "http://127.0.0.1:41000")
+    await flush()
+    await run(timers, 60_000)
+    assert.ok(fetch.calls >= 6, `topology reads in 60 s: ${fetch.calls}`)
+    assert.strictEqual(last("prod").child.killed, false)
+  })
+
+  it("kills a hung child that does not exit after SIGTERM, and starts a new one", async () => {
     const { supervisor, timers, spawned, last } = setup([entries()[0]])
+    const fetch = liveFetch(supervisor)
+    fetch.alive = false
     supervisor.start()
     supervisor.onRegister("prod", "http://127.0.0.1:41000")
     const hung = last("prod").child
-    timers.advance(LIVENESS_TIMEOUT_MS + 1)
+    await run(timers, LIVENESS_TIMEOUT_MS + 1000)
     assert.deepStrictEqual(hung.signals, ["SIGTERM"])
     // A stopped process does not act on SIGTERM.
     timers.advance(KILL_GRACE_MS + 1)
@@ -368,7 +427,7 @@ describe("collector supervisor", () => {
     assert.strictEqual(spawned.length, 2)
   })
 
-  it("does not check the pings of a child that is not ready", () => {
+  it("does not check the liveness of a child that is not ready", () => {
     const { supervisor, timers } = setup([entries()[0]])
     supervisor.start()
     timers.advance(LIVENESS_TIMEOUT_MS * 3)

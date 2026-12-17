@@ -15,7 +15,6 @@ const primaryPorts = () => cli(bed.clusterPorts[0], "CLUSTER", "NODES").split("\
   .sort((a, b) => a - b)
 
 const monitorConfig = {
-  backend: { ping_interval: 10000 },
   server: { port: 0, data_dir: "/unused" },
   collector: { batch_ms: 200, batch_max: 500 },
   epics: [

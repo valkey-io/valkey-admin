@@ -6,7 +6,11 @@ import {
   ORCHESTRATOR_AUTH_WINDOW_ENV,
   createOrchestratorAuthCredential
 } from "valkey-common"
-import { __test__ } from "../metrics-orchestrator"
+import http from "node:http"
+import express from "express"
+import rateLimit from "express-rate-limit"
+import { __test__, createMetricsOrchestratorRouter } from "../metrics-orchestrator"
+import type { AddressInfo } from "node:net"
 import type { Request, Response } from "express"
 
 const SUBJECT = "collector:prod"
@@ -42,26 +46,25 @@ const signRegister = (fields: { subject?: string; metricsServerUri?: string; tim
     subject: SUBJECT, metricsServerUri: URI, timestamp: Date.now(), ...fields,
   }) as string
 
+// A ping credential, which the register route must refuse (domain separation).
 const signPing = (fields: { subject?: string; timestamp?: number } = {}, key = KEY) =>
   createOrchestratorAuthCredential(key, ORCHESTRATOR_AUTH_DOMAIN.PING, {
     subject: SUBJECT, timestamp: Date.now(), ...fields,
   }) as string
 
 /**
- * The register and ping routes of the configured collectors. Each child signs
- * with the key that the supervisor gave it, under `collector:<name>`.
+ * The register route of the configured collectors. Each child signs with the
+ * key that the supervisor gave it, under `collector:<name>`.
  */
-describe("collector register and ping routes", () => {
+describe("collector register route", () => {
   let registered: Array<[string, string]>
-  let pinged: string[]
 
   beforeEach(() => {
     registered = []
-    pinged = []
+    __test__.resetRejectLog()
     __test__.setCollectorRegistry({
       keyOf: (name: string) => (name === "prod" ? KEY : undefined),
       onRegister: (name: string, uri: string) => { registered.push([name, uri]); return true },
-      onPing: (name: string) => { pinged.push(name); return true },
     })
   })
 
@@ -74,12 +77,6 @@ describe("collector register and ping routes", () => {
   const register = (body: unknown, credential?: string | string[]) => {
     const { res, captured } = makeRes()
     __test__.handleRegister(makeReq(body, credential), res)
-    return captured
-  }
-
-  const ping = (body: unknown, credential?: string | string[]) => {
-    const { res, captured } = makeRes()
-    __test__.handlePing(makeReq(body, credential), res)
     return captured
   }
 
@@ -192,37 +189,85 @@ describe("collector register and ping routes", () => {
     })
 
     it("rejects a collector whose child is not running", () => {
-      __test__.setCollectorRegistry({ keyOf: () => KEY, onRegister: () => false, onPing: () => false })
+      __test__.setCollectorRegistry({ keyOf: () => KEY, onRegister: () => false })
       const timestamp = Date.now()
       assert.strictEqual(register({ nodeId: SUBJECT, metricsServerUri: URI, timestamp }, signRegister({ timestamp })).statusCode, 401)
     })
   })
 
-  describe("POST /orchestrator/ping", () => {
-    it("accepts a correctly signed ping", () => {
-      const timestamp = Date.now()
-      assert.strictEqual(ping({ nodeId: SUBJECT, timestamp }, signPing({ timestamp })).statusCode, 200)
-      assert.deepStrictEqual(pinged, ["prod"])
+  describe("the rate limit", () => {
+    /** A real Express app with the router and a limit of `max` requests per minute. */
+    const startApp = async (max: number) => {
+      const app = express()
+      const limiter = rateLimit({ windowMs: 60_000, max, standardHeaders: true, legacyHeaders: false })
+      app.use("/orchestrator", createMetricsOrchestratorRouter(limiter))
+      const server = http.createServer(app)
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const { port } = server.address() as AddressInfo
+      const post = (body: unknown, credential?: string) => fetch(`http://127.0.0.1:${port}/orchestrator/register`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(credential && { [ORCHESTRATOR_AUTH_HEADER]: credential }) },
+        body: typeof body === "string" ? body : JSON.stringify(body),
+      })
+      return { post, close: () => new Promise((resolve) => server.close(resolve)) }
+    }
+
+    it("lets a signed register pass after unsigned requests used up the limit", async () => {
+      mock.method(console, "warn", () => {})
+      mock.method(console, "log", () => {})
+      const app = await startApp(5)
+      try {
+        for (let i = 0; i < 5; i++) assert.strictEqual((await app.post({ nodeId: SUBJECT, metricsServerUri: URI })).status, 401)
+        assert.strictEqual((await app.post({ nodeId: SUBJECT, metricsServerUri: URI })).status, 429)
+        const timestamp = Date.now()
+        const signed = await app.post({ nodeId: SUBJECT, metricsServerUri: URI, timestamp }, signRegister({ timestamp }))
+        assert.strictEqual(signed.status, 200)
+        assert.deepStrictEqual(registered, [["prod", URI]])
+      } finally {
+        await app.close()
+      }
     })
 
-    it("rejects an unsigned ping, another key, a registration credential and a stale ping", () => {
-      const timestamp = Date.now()
-      assert.strictEqual(ping({ nodeId: SUBJECT }).statusCode, 401)
-      assert.strictEqual(ping({ nodeId: SUBJECT, timestamp }, signPing({ timestamp }, "b".repeat(64))).statusCode, 401)
-      assert.strictEqual(ping({ nodeId: SUBJECT, timestamp }, signRegister({ timestamp })).statusCode, 401)
-      const old = Date.now() - 120_000
-      assert.strictEqual(ping({ nodeId: SUBJECT, timestamp: old }, signPing({ timestamp: old })).statusCode, 401)
-      assert.deepStrictEqual(pinged, [])
+    it("counts a request with a credential of another key, so it cannot skip the limit", async () => {
+      mock.method(console, "warn", () => {})
+      const app = await startApp(2)
+      try {
+        const timestamp = Date.now()
+        const forged = signRegister({ timestamp }, "b".repeat(64))
+        const statuses = []
+        for (let i = 0; i < 3; i++) statuses.push((await app.post({ nodeId: SUBJECT, metricsServerUri: URI, timestamp }, forged)).status)
+        assert.deepStrictEqual(statuses, [401, 401, 429])
+      } finally {
+        await app.close()
+      }
     })
 
-    it("rejects a malformed subject without a forgeable log line, and an unknown collector with 401", () => {
+    it("refuses a body over the limit with 413, counts it, and logs no stack trace", async () => {
+      const errors: string[] = []
+      mock.method(console, "warn", () => {})
+      mock.method(console, "error", (...args: unknown[]) => { errors.push(args.map(String).join(" ")) })
+      const app = await startApp(1)
+      try {
+        const big = { nodeId: SUBJECT, metricsServerUri: URI, pad: "x".repeat(5000) }
+        assert.strictEqual((await app.post(big)).status, 413)
+        assert.strictEqual((await app.post(big)).status, 429)
+        assert.strictEqual((await app.post("{not json")).status, 429)
+        assert.deepStrictEqual(errors, [])
+      } finally {
+        await app.close()
+      }
+    })
+  })
+
+  describe("the log of rejected requests", () => {
+    it("writes the first line of each minute, and gives the count of the others in the next line", () => {
       const logged: string[] = []
-      mock.method(console, "warn", (...args: unknown[]) => { logged.push(args.map(String).join(" ")) })
-      assert.strictEqual(ping({ nodeId: "evil\nforged line" }).statusCode, 401)
-      for (const line of logged) assert.ok(!line.includes("\n"), JSON.stringify(line))
-      const timestamp = Date.now()
-      const subject = "collector:other"
-      assert.strictEqual(ping({ nodeId: subject, timestamp }, signPing({ subject, timestamp })).statusCode, 401)
+      mock.method(console, "warn", (line: string) => { logged.push(line) })
+      __test__.rejected("first", 1_000_000)
+      for (let i = 0; i < 2000; i++) __test__.rejected("flood", 1_000_000 + i)
+      assert.deepStrictEqual(logged, ["first"])
+      __test__.rejected("later", 1_000_000 + 60_000)
+      assert.deepStrictEqual(logged, ["first", "later (and 2000 more rejected requests since the last line)"])
     })
   })
 })

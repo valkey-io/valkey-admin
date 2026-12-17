@@ -77,12 +77,11 @@ const limiter = rateLimit({
 /**
  * Dedicated limit for the collector control plane.
  *
- * `/orchestrator/*` gets its own bucket rather than sharing the UI limiter 
- * because the UI limit is per browser, while this one is effectively per server.
- *
- * The collector children all call back from loopback, so express-rate-limit's
- * per-address keying puts every collector into a single bucket. Sizing this
- * separately from the UI limit keeps the two tunable independently.
+ * `/orchestrator/*` gets its own bucket rather than sharing the UI limiter.
+ * The router checks the credential first, and a request with a verified
+ * register credential does not count (`createMetricsOrchestratorRouter`). So
+ * this limit bounds unauthenticated traffic from one address, and a flood of
+ * it cannot block a collector's register.
  */
 const orchestratorLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -99,8 +98,9 @@ const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 const frontendDist = path.join(__dirname, "../../frontend/dist")
 
+// `/orchestrator` applies its own limit, after it checks the credential.
 app.use((req, res, next) => {
-  if (req.path.startsWith("/orchestrator")) return orchestratorLimiter(req, res, next)
+  if (req.path.startsWith("/orchestrator")) return next()
   return limiter(req, res, next)
 })
 
@@ -125,9 +125,10 @@ app.use(helmet({
 }))
 
 app.use(express.static(frontendDist))
-app.use(express.json())
-const metricsRouter = createMetricsOrchestratorRouter()
+// Before the global JSON parser, which has a larger limit. The router parses its own body.
+const metricsRouter = createMetricsOrchestratorRouter(orchestratorLimiter)
 app.use("/orchestrator", metricsRouter)
+app.use(express.json())
 
 // Fallback to index.html for SPA routing
 app.get("*", (_req: Request, res: Response) => {

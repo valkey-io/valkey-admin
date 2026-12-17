@@ -25,7 +25,7 @@ let fakeServer
 let dataDir
 let stderr = ""
 
-/** Answer register and ping, and resolve with the advertised URI. */
+/** Answer register, and resolve with the advertised URI. */
 const startFakeServer = () => new Promise((resolve) => {
   let resolveUri
   registered = new Promise((r) => { resolveUri = r })

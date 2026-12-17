@@ -3,8 +3,10 @@ import crypto from "node:crypto"
 /**
  * Credential protocol between the server and the metrics collectors.
  *
- * - `register` and `ping`: the collector signs its calls to
- *   `POST /orchestrator/register` and `POST /orchestrator/ping`.
+ * - `register`: the collector signs its call to `POST /orchestrator/register`.
+ *   The `ping` domain is reserved: no route uses it now, because the server
+ *   reads `GET /topology` to check that a collector is alive. It stays so a
+ *   ping credential can never pass as another domain.
  * - `request`: the server signs every call to a collector HTTP route.
  *
  * Shared by the orchestrator (`apps/server`) and every collector
@@ -47,13 +49,10 @@ export const ORCHESTRATOR_RATE_LIMIT_MAX_ENV = "ORCHESTRATOR_RATE_LIMIT_MAX"
 /**
  * Default requests per minute allowed on `/orchestrator/*`, per source address.
  *
- * Sized for the shared-bucket case rather than per-collector traffic. Spawned
- * collectors all call back to `SERVER_HOST` from the same host, so every
- * collector the server runs lands in one loopback bucket. There is one
- * collector per node per Valkey identity that is connected to it. At a 10s
- * ping interval each collector sends about 6 requests per minute, so this
- * default covers about 300 collectors (for example 30 primaries × 10 users)
- * with headroom for registration retries.
+ * The server checks the credential before a request counts, and only a
+ * request that fails the check counts. So this limit bounds unauthenticated
+ * traffic from one address. A collector sends one register when it starts,
+ * so the limit never blocks a collector.
  */
 export const ORCHESTRATOR_RATE_LIMIT_DEFAULT_MAX = 2000
 

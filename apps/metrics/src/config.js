@@ -21,7 +21,6 @@ let config = null
 const EPIC_DEFAULTS = { data_retention_mb: 10, data_retention_days: 30 }
 
 const DEFAULTS = {
-  backend: { ping_interval: 10000 },
   valkey: {},
   server: { port: 3000, data_dir: "/app/data" },
   collector: { batch_ms: 60000, batch_max: 500 },
@@ -131,7 +130,7 @@ const loadConfig = () => {
   const cfg = mergeDeepLeft(parsed, DEFAULTS)
 
   // Type guards
-  for (const key of ["backend", "valkey", "server", "collector"]) {
+  for (const key of ["valkey", "server", "collector"]) {
     if (typeof cfg[key] !== "object" || Array.isArray(cfg[key])) {
       cfg[key] = DEFAULTS[key]
     }

@@ -32,7 +32,7 @@ export const signedHeaders = (method, url, body, key = KEY) => {
   }
 }
 
-/** A server stand-in that answers register and ping, and keeps the register bodies. */
+/** A server stand-in that answers register, and keeps the register bodies. */
 const startFakeServer = () => new Promise((resolve) => {
   const registers = []
   let onRegister
@@ -54,7 +54,6 @@ const startFakeServer = () => new Promise((resolve) => {
 
 /** The collector config: the defaults in apps/metrics/config.yml, with the given epics. */
 export const fastConfig = (pollMs = 1000) => ({
-  backend: { ping_interval: 10000 },
   server: { port: 0, data_dir: "/unused" },
   collector: { batch_ms: 200, batch_max: 500 },
   epics: [

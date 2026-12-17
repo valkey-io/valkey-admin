@@ -2,7 +2,7 @@
  * Start the configured collectors at server start-up.
  *
  * The server reads the collector file once, starts one collector process for
- * each entry, and connects their register and ping requests to the
+ * each entry, and connects their register requests to the
  * supervisor. A collector file that is not valid stops the server with a
  * message that names the file, the entry and the field.
  *
@@ -96,7 +96,6 @@ export function startConfiguredCollectors(
   setCollectorRegistry({
     keyOf: (name) => active.get(name)?.key || undefined,
     onRegister: (name, uri) => active.onRegister(name, uri),
-    onPing: (name) => active.onPing(name),
   })
   supervisor.start()
   console.log(`Started ${entries.length} configured collector${entries.length === 1 ? "" : "s"} from ${file}`)

@@ -17,8 +17,6 @@ The sections below walk through both sources in the order they get applied.
 When the metrics process starts it loads `apps/metrics/config.yml` (or the file at `CONFIG_PATH` if set), parses it with YAML, and merges it on top of these defaults:
 
 ```yaml
-backend:
-  ping_interval: 10000
 server:
   port: 0
   data_dir: /app/data
@@ -170,7 +168,7 @@ Rejections are reported with the server's reason, which distinguishes the common
 | `Register failed: 401 Unauthorized` | Wrong or missing key, or the server has no running collector of this name |
 | `Register failed: 400 Invalid metricsServerUri` | Signed correctly, but the advertised URI is not a usable `http`/`https` address, check `METRICS_ADVERTISE_HOST` and `METRICS_ADVERTISE_PORT` |
 
-A ping answered with `401` triggers one re-registration attempt.
+A collector registers once. It sends no ping: the server reads `GET /topology` to check that the collector is alive. After 30 failed register attempts, 1 s apart, the collector stops, and the server starts it again.
 
 
 ## HTTP & Storage

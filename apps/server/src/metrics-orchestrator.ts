@@ -1,12 +1,14 @@
 /**
- * The register and ping routes of the configured collectors.
+ * The register route of the configured collectors.
  *
- * Each collector child signs `POST /orchestrator/register` and
- * `POST /orchestrator/ping` with the key that the supervisor gave it, under
- * the subject `collector:<name>`. The server checks the credential with that
- * key, and accepts only a loopback URI.
+ * Each collector child signs `POST /orchestrator/register` with the key that
+ * the supervisor gave it, under the subject `collector:<name>`. The server
+ * checks the credential with that key, and accepts only a loopback URI.
+ * After the register, the collector sends nothing to the server: the
+ * supervisor reads `GET /topology` from it, and each reply proves that the
+ * collector is alive.
  */
-import { Router, type Request, type Response } from "express"
+import express, { Router, type NextFunction, type Request, type RequestHandler, type Response } from "express"
 import {
   ORCHESTRATOR_AUTH_DOMAIN,
   ORCHESTRATOR_AUTH_HEADER,
@@ -41,16 +43,15 @@ function collectorNameOf(subject: string): string | undefined {
   return isCollectorName(name) ? name : undefined
 }
 
-/** The supervisor's view for register and ping: the key of each collector, and the callbacks. */
+/** The supervisor's view for register: the key of each collector, and the callback. */
 export type CollectorRegistry = {
   keyOf: (name: string) => string | undefined
   onRegister: (name: string, metricsURI: string) => boolean
-  onPing: (name: string) => boolean
 }
 
 let collectorRegistry: CollectorRegistry | undefined
 
-/** Connect register and ping to the collector supervisor. */
+/** Connect register to the collector supervisor. */
 export function setCollectorRegistry(registry: CollectorRegistry | undefined) {
   collectorRegistry = registry
 }
@@ -91,7 +92,7 @@ function isUsableMetricsUri(value: unknown): value is string {
 /** Loopback hosts that a collector child may advertise. */
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"])
 
-/** The collector name of a register or ping body, or undefined. Logged without the value when it is not valid. */
+/** The collector name of a register body, or undefined. Logged without the value when it is not valid. */
 const subjectName = (subject: unknown): string | undefined =>
   typeof subject === "string" && subject.length <= MAX_SUBJECT_LENGTH ? collectorNameOf(subject) : undefined
 
@@ -100,31 +101,47 @@ function handleRegister(req: Request, res: Response): void {
   const { metricsServerUri, nodeId: subject, timestamp } = req.body ?? {}
   const name = subjectName(subject)
   if (name === undefined) {
-    console.warn("Rejected metrics registration: malformed subject")
+    rejected("Rejected metrics registration: malformed subject")
     res.status(401).send("Unauthorized")
     return
   }
   handleCollectorRegister(req, res, name, subject, metricsServerUri, timestamp)
 }
 
-/** `POST /orchestrator/ping`: a collector child is still running. */
-function handlePing(req: Request, res: Response): void {
-  const { nodeId: subject, timestamp } = req.body ?? {}
+/**
+ * Whether a request carries a register credential that the key of its
+ * collector verifies. Only the signature and the freshness count, not the
+ * URI rules. The rate limiter skips such a request, so unsigned traffic
+ * cannot block a collector's register.
+ */
+export function isVerifiedRegister(req: Request): boolean {
+  const { metricsServerUri, nodeId: subject, timestamp } = req.body ?? {}
   const name = subjectName(subject)
-  if (name === undefined) {
-    console.warn("Rejected metrics ping: malformed subject")
-    res.status(401).send("Unauthorized")
+  if (name === undefined || typeof metricsServerUri !== "string") return false
+  return verifyConfiguredCollector(name, readOrchestratorAuthHeader(req), ORCHESTRATOR_AUTH_DOMAIN.REGISTER, {
+    subject, metricsServerUri, timestamp,
+  }).ok
+}
+
+/** The longest time between two summary lines for rejected requests. */
+const REJECT_LOG_INTERVAL_MS = 60_000
+let rejectedSinceLog = 0
+let lastRejectLogAt = 0
+
+/**
+ * Log a rejected request. The first rejection in each interval is logged with
+ * its reason. The others are counted, and the next logged line gives the
+ * count, so a flood of bad requests writes about one line each minute.
+ */
+function rejected(line: string, now = Date.now()): void {
+  if (now - lastRejectLogAt < REJECT_LOG_INTERVAL_MS) {
+    rejectedSinceLog += 1
     return
   }
-  const verification = verifyConfiguredCollector(
-    name, readOrchestratorAuthHeader(req), ORCHESTRATOR_AUTH_DOMAIN.PING, { subject, timestamp },
-  )
-  if (!verification.ok || !collectorRegistry?.onPing(name)) {
-    console.warn(`Rejected metrics ping for ${subject}: ${verification.ok ? "no running collector" : verification.reason}`)
-    res.status(401).send("Unauthorized")
-    return
-  }
-  res.sendStatus(200)
+  const more = rejectedSinceLog > 0 ? ` (and ${rejectedSinceLog} more rejected requests since the last line)` : ""
+  console.warn(`${line}${more}`)
+  rejectedSinceLog = 0
+  lastRejectLogAt = now
 }
 
 /** Register a configured collector, with the key of its current child. */
@@ -137,18 +154,18 @@ function handleCollectorRegister(
   )
   if (!verification.ok) {
     const skew = verification.skewMs === undefined ? "" : ` (clock skew ${verification.skewMs}ms)`
-    console.warn(`Rejected metrics registration for ${subject}: ${verification.reason}${skew}`)
+    rejected(`Rejected metrics registration for ${subject}: ${verification.reason}${skew}`)
     res.status(401).send("Unauthorized")
     return
   }
   // A configured collector always runs on this host, also in Kubernetes.
   if (!isUsableMetricsUri(metricsServerUri) || !LOOPBACK_HOSTS.has(new URL(metricsServerUri).hostname)) {
-    console.warn(`Rejected metrics registration for ${subject}: advertised host not permitted`)
+    rejected(`Rejected metrics registration for ${subject}: advertised host not permitted`)
     res.status(400).send("Invalid metricsServerUri")
     return
   }
   if (!collectorRegistry?.onRegister(name, metricsServerUri)) {
-    console.warn(`Rejected metrics registration for ${subject}: no running collector`)
+    rejected(`Rejected metrics registration for ${subject}: no running collector`)
     res.status(401).send("Unauthorized")
     return
   }
@@ -156,13 +173,39 @@ function handleCollectorRegister(
   res.send("Registered node")
 }
 
-export function createMetricsOrchestratorRouter() {
+/**
+ * The `/orchestrator` routes: the register of the configured collectors.
+ *
+ * The body parser comes first, with a small limit, so the rate limiter can
+ * skip a request with a verified register credential. Only the other
+ * requests count against the limit of their address. So a flood of unsigned
+ * requests gets 429, and a collector's register still passes.
+ */
+export function createMetricsOrchestratorRouter(limiter: RequestHandler) {
   const router = Router()
 
+  router.use(express.json({ limit: ORCHESTRATOR_BODY_BYTES }))
+  router.use((req, res, next) => (isVerifiedRegister(req) ? next() : limiter(req, res, next)))
   router.post("/register", handleRegister)
-  router.post("/ping", handlePing)
+  // A body that is too large or not JSON. It counts against the limit, and it
+  // gets no stack trace in the log.
+  router.use((err: { status?: number; type?: string }, req: Request, res: Response, next: NextFunction) => {
+    if (typeof err?.status !== "number" || err.status < 400 || err.status >= 500) return next(err)
+    limiter(req, res, () => {
+      rejected(`Rejected an orchestrator request: ${err.type ?? "bad request"}`)
+      res.status(err.status!).send(err.status === 413 ? "Payload Too Large" : "Bad Request")
+    })
+  })
 
   return router
 }
 
-export const __test__ = { handleRegister, handlePing, setCollectorRegistry }
+/** The largest register body, in bytes. A real body is about 200 bytes. */
+export const ORCHESTRATOR_BODY_BYTES = 4096
+
+export const __test__ = {
+  handleRegister,
+  setCollectorRegistry,
+  rejected,
+  resetRejectLog: () => { rejectedSinceLog = 0; lastRejectLogAt = 0 },
+}

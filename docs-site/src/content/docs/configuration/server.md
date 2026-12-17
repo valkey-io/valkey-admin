@@ -96,9 +96,9 @@ How often (in milliseconds) the server repeats the [access check](/configuration
 
 ### `ORCHESTRATOR_AUTH_WINDOW_MS`
 
-How far (in milliseconds) a signed timestamp may sit from the receiver's time before its credential is refused. The server applies it to `register` and `ping`, and each collector applies it to the requests from the server. Widen this only if collectors and the server run on hosts whose clocks cannot be kept closely in sync.
+How far (in milliseconds) a signed timestamp may sit from the receiver's time before its credential is refused. The server applies it to `register`, and each collector applies it to the requests from the server. Widen this only if collectors and the server run on hosts whose clocks cannot be kept closely in sync.
 
-A registration or ping rejected for skew is logged with the measured offset, so a clock problem is distinguishable from a bad credential:
+A registration rejected for skew is logged with the measured offset, so a clock problem is distinguishable from a bad credential:
 
 ```text
 Rejected metrics registration for collector:prod: stale_timestamp (clock skew 94000ms)
@@ -117,11 +117,15 @@ The key that a collector uses to sign its requests. The server mints a new key f
 
 Requests per minute allowed on `/orchestrator/*`, counted per source address and tracked separately from the UI's own limit.
 
-Each collector sends roughly 6 requests per minute at the default 10 s ping interval, and all collectors share one loopback bucket. The default is far above what the collectors of one collector file need. A ceiling that is too low shows as collectors logging `Register failed: 429` or `Ping failed: 429`.
+The server checks the credential before a request counts. A register with a valid credential never counts, so the limit applies only to requests that fail the check: unsigned requests, requests with another key, bodies over 4 KB and bodies that are not JSON. A flood of such requests gets `429`, and the collectors still register. Each collector sends one register when it starts and nothing after that.
+
+The server logs the first rejected request of each minute. The next line gives the number of requests rejected since the last line, so a flood writes about one line each minute.
 
 ## Collector Authentication
 
-The `/orchestrator` routes accept writes that change where the server sends its own requests: a registration records the URI the server will later fetch metrics from. Both routes therefore require a credential, and an unauthenticated or unverifiable request is answered with `401` and changes nothing.
+The `/orchestrator/register` route accepts a write that changes where the server sends its own requests: a registration records the URI the server will later fetch metrics from. The route therefore requires a credential, and an unauthenticated or unverifiable request is answered with `401` and changes nothing.
+
+A collector registers once when it starts. After that, the server checks that the collector is alive with its own `GET /topology` reads, at least every 10 s. A ready collector that answers no read for 30 s is stopped and started again.
 
 This needs no configuration. When the server starts a collector it generates a random key for that collector alone, keeps it in memory, and passes it to the child through the spawn environment as `ORCHESTRATOR_KEY`. The key is discarded when the collector stops.
 
@@ -133,7 +137,7 @@ X-Orchestrator-Auth: v1;<tag>
 {"nodeId":"collector:prod","metricsServerUri":"http://127.0.0.1:54321","timestamp":1772404800000}
 ```
 
-Because the advertised URI is covered by the tag, a captured credential cannot be reused to point the server at a different address — it can only re-assert the URI it was issued for. The timestamp bounds how long a captured credential stays usable, and registration and ping credentials are not interchangeable.
+Because the advertised URI is covered by the tag, a captured credential cannot be reused to point the server at a different address — it can only re-assert the URI it was issued for. The timestamp bounds how long a captured credential stays usable, and a credential of one domain is never valid for another.
 
 Every field in the request body is signed. The server ignores anything else it receives, so an unsigned field cannot influence what gets recorded.
 
@@ -161,7 +165,7 @@ The collector answers:
 
 Every route needs the credential, `GET /health` included.
 
-Requests to `/orchestrator/*` are rate limited separately from the UI, defaulting to 2000 per minute per source address — see [`ORCHESTRATOR_RATE_LIMIT_MAX`](#orchestrator_rate_limit_max).
+Requests to `/orchestrator/*` that fail the credential check are rate limited separately from the UI, by default 2000 per minute for each source address. See [`ORCHESTRATOR_RATE_LIMIT_MAX`](#orchestrator_rate_limit_max).
 
 ### `VALKEY_ADMIN_ALLOWED_WS_ORIGINS`
 

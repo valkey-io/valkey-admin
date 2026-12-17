@@ -34,14 +34,17 @@ const BACKOFF_MAX_MS = 60_000
 const DEFAULT_TOPOLOGY_MS = 5_000
 
 /**
- * A ready collector that sends no ping for this long is stopped and started
- * again: 3 pings at the default `ping_interval` of 10 s.
+ * A ready collector that answers no `GET /topology` for this long is stopped
+ * and started again. The server reads the topology at least every
+ * `LIVENESS_POLL_MS`, so this is 3 missed reads.
  */
 export const LIVENESS_TIMEOUT_MS = 30_000
+/** The longest interval between two `GET /topology` reads, so a long `poll_ms` does not trip the liveness check. */
+export const LIVENESS_POLL_MS = 10_000
 /** A child that does not exit this long after SIGTERM gets SIGKILL. A stopped process ignores SIGTERM. */
 export const KILL_GRACE_MS = 5_000
 
-/** The prefix of the register and ping subject of a configured collector. */
+/** The prefix of the register subject of a configured collector. */
 export const COLLECTOR_SUBJECT_PREFIX = "collector:"
 
 export type CollectorState = "starting" | "ready" | "error" | "stopped"
@@ -131,13 +134,16 @@ export const childEnvFor = ({
  * The interval of the `/topology` reads: the interval that the collector
  * reports, from its merged settings. Before its first reply, or with a
  * value that is not valid, the shortest `poll_ms` of the entry settings.
+ * Never longer than `LIVENESS_POLL_MS`, because each read also proves that
+ * the child is alive.
  */
 const topologyPollMs = (handle: CollectorHandle): number => {
   const reported = handle.topology?.intervalMs
   const { min, max } = EPIC_FIELD_BOUNDS.poll_ms
-  return Number.isInteger(reported) && reported! >= min && reported! <= max
+  const ms = Number.isInteger(reported) && reported! >= min && reported! <= max
     ? reported!
     : topologyIntervalMs(handle.config)
+  return Math.min(ms, LIVENESS_POLL_MS)
 }
 
 /**
@@ -283,10 +289,10 @@ export const createCollectorSupervisor = ({
   }
 
   /**
-   * Check that a ready child pings. A child that hangs after its register
-   * (a blocked event loop, a stuck process) is stopped, and its exit starts
-   * a new child. The handle is not ready meanwhile, so no data request and
-   * no access check goes to it.
+   * Check that a ready child answers. Each `GET /topology` that succeeds sets
+   * `lastSeen`. A child that hangs after its register (a blocked event loop,
+   * a stuck process) is stopped, and its exit starts a new child. The handle
+   * is not ready meanwhile, so no data request and no access check goes to it.
    */
   const watchLiveness = (handle: CollectorHandle) => {
     stopLiveness(handle.name)
@@ -295,7 +301,7 @@ export const createCollectorSupervisor = ({
       livenessTimers.delete(handle.name)
       if (stopped || children.get(handle.name) !== child || handle.state !== "ready") return
       if (timers.now() - handle.lastSeen < LIVENESS_TIMEOUT_MS) return watchLiveness(handle)
-      log.warn(`Collector ${handle.name} sent no ping for ${LIVENESS_TIMEOUT_MS / 1000} s. It is started again.`)
+      log.warn(`Collector ${handle.name} did not answer for ${LIVENESS_TIMEOUT_MS / 1000} s. It is started again.`)
       handle.metricsURI = ""
       stopTopology(handle.name)
       setState(handle, "starting")
@@ -320,6 +326,7 @@ export const createCollectorSupervisor = ({
     fetchTopology(handle)
       .then((topology) => {
         if (children.get(handle.name) !== child) return
+        handle.lastSeen = timers.now()
         const changed = collectedKey(handle.topology) !== collectedKey(topology)
         handle.topology = topology
         // After the assignment, so the callback reads the new topology.
@@ -381,13 +388,6 @@ export const createCollectorSupervisor = ({
       stopTopology(name)
       pollTopology(handle)
       watchLiveness(handle)
-      return true
-    },
-
-    onPing(name: string): boolean {
-      const handle = handleOf(name)
-      if (!handle || !children.has(name)) return false
-      handle.lastSeen = timers.now()
       return true
     },
 

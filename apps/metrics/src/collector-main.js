@@ -29,7 +29,7 @@ import { makeTopologyTracker } from "./topology/tracker.js"
 import { MONITOR } from "./utils/constants.js"
 import { createLogger } from "./utils/logger.js"
 import { readOrchestratorKey } from "./utils/orchestrator-auth.js"
-import { registerAndPing } from "./utils/register.js"
+import { register } from "./utils/register.js"
 import { COLLECTOR_ENV, createCollectorClient } from "./valkey-client.js"
 import { AUTH_FAILED_EXIT_CODE, CollectorAuthError, checkCollectorAuth } from "./collector-auth.js"
 
@@ -257,11 +257,9 @@ export const runCollector = async (collector) => {
     }
   })
 
-  let stopPing = () => {}
   const shutdown = async () => {
     log.debug("shutting down")
     try {
-      stopPing()
       await monitor.shutdown()
       stopTopology()
       topologySub.unsubscribe()
@@ -299,12 +297,11 @@ export const runCollector = async (collector) => {
     }
     const assignedPort = server.address().port
     log.debug(`listening on http://${bindHost}:${assignedPort}`)
-    stopPing = await registerAndPing({
+    await register({
       key: orchestratorKey,
       subject: `collector:${collector.name}`,
       metricsServerUri: `http://${advertiseHost}:${Number(process.env.METRICS_ADVERTISE_PORT || assignedPort)}`,
       serverBase: `http://${process.env.SERVER_HOST || "localhost"}:${process.env.SERVER_PORT || "8080"}`,
-      pingIntervalMs: cfg.backend.ping_interval,
       onGiveUp: shutdown,
       log: console,
     })
