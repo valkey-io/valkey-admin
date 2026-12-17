@@ -23,6 +23,13 @@ import type { ClusterNodeMap } from "./cluster-records"
 
 /** The longest wait for a configured collector that has no topology yet. */
 export const COLLECTOR_WAIT_MS = 10_000
+/**
+ * A connect waits for a collector that was never ready only this long after
+ * the collector first started. This covers the reconnects that browsers send
+ * at once after a server restart. A collector that is still not ready after
+ * that (a seed that is down) does not delay any connect.
+ */
+export const STARTUP_WAIT_WINDOW_MS = 60_000
 const POLL_MS = 200
 
 type Supervisor = { all: () => CollectorHandle[] }
@@ -44,8 +51,18 @@ export const getCollectorDeps = (): CollectorDeps => collectorDeps
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-/** A collector that can still get a topology: starting, or ready with none yet. */
-const isPending = (h: CollectorHandle) => h.state === "starting" || (h.state === "ready" && h.topology === undefined)
+/**
+ * A collector that can still get its first topology, so a connect waits for
+ * it: ready with no topology yet, or starting and never ready, in the first
+ * `STARTUP_WAIT_WINDOW_MS` after it first started. A collector that was ready
+ * before and now restarts, or that is still not ready after the window, is
+ * not waited for: it can stay in `starting` for a long time (a seed that is
+ * down), and a connect that it misses binds on the next reconnect
+ * (`bindAgain`).
+ */
+const isPending = (h: CollectorHandle) =>
+  (h.state === "ready" && h.topology === undefined)
+  || (h.state === "starting" && !h.everReady && Date.now() - h.firstStartAt < STARTUP_WAIT_WINDOW_MS)
 
 /** Wait at most `COLLECTOR_WAIT_MS` for the collectors that have no topology yet. */
 const settledCollectors = async (supervisor: Supervisor): Promise<CollectorHandle[]> => {

@@ -79,6 +79,10 @@ export type CollectorHandle = {
   /** The HMAC key of the current child. */
   key: string
   topology: CollectorTopology | undefined
+  /** True after the first register of any child of this collector. */
+  everReady: boolean
+  /** When the supervisor started this collector the first time (`timers.now()`). */
+  firstStartAt: number
 }
 
 /**
@@ -347,7 +351,7 @@ export const createCollectorSupervisor = ({
       for (const entry of entries) {
         const handle: CollectorHandle = {
           name: entry.name, config: entry, state: "stopped", metricsURI: "", pid: undefined,
-          lastSeen: timers.now(), key: "", topology: undefined,
+          lastSeen: timers.now(), key: "", topology: undefined, everReady: false, firstStartAt: timers.now(),
         }
         handles.set(entry.name, handle)
         launch(handle)
@@ -383,6 +387,7 @@ export const createCollectorSupervisor = ({
       if (!handle || !children.has(name)) return false
       handle.metricsURI = metricsURI
       handle.lastSeen = timers.now()
+      handle.everReady = true
       backoff.delete(name)
       setState(handle, "ready")
       stopTopology(name)

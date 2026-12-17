@@ -24,7 +24,7 @@ The server has no collector file, or no entry in it covers this cluster or node.
 A collector exists, but it did not bind this connection when it connected. Common causes:
 
 - The collector covers another cluster, or another standalone node. A standalone connection binds by the node's `run_id`, so a replica of the seed does not bind.
-- The collector was still starting when you connected (the server waits at most 10 s), or the node restarted between the collector's topology reads.
+- The collector was still starting or restarting when you connected, or the node restarted between the collector's topology reads. In the first minute after a collector starts, the server waits up to 10 s for it. After that, and for a collector that restarts, the server does not wait.
 - The collector was in `error` when you connected, for example because of a wrong password for the collector account.
 - Your connection runs as another Valkey user than the one you typed. With no password, a connection runs as `default`.
 

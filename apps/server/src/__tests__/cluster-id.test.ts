@@ -13,7 +13,7 @@ import {
   setTopology,
   topologyOf
 } from "../cluster-records"
-import { findCollectorFor, resolveClusterId, resolveStandaloneCollector, COLLECTOR_WAIT_MS } from "../cluster-id"
+import { findCollectorFor, resolveClusterId, resolveStandaloneCollector, COLLECTOR_WAIT_MS, STARTUP_WAIT_WINDOW_MS } from "../cluster-id"
 import { createOwnerState } from "../owner"
 import type { ClusterNodeMap } from "../cluster-records"
 import type { CollectorHandle } from "../collector-supervisor"
@@ -176,6 +176,7 @@ describe("records: join, leave and topology", () => {
 describe("findCollectorFor and resolveClusterId (rule 1)", () => {
   const handle = (name: string, state: CollectorHandle["state"], valkeyNodeIds: string[] | undefined, mode = "cluster"): CollectorHandle => ({
     name, state, metricsURI: "http://127.0.0.1:1", pid: 1, lastSeen: 0, key: "k", config: {} as never,
+    everReady: state === "ready", firstStartAt: Date.now(),
     topology: valkeyNodeIds && {
       name, mode: mode as "cluster",
       nodes: valkeyNodeIds.map((id, i) => ({ nodeId: `n${i}`, valkeyNodeId: id, collected: true })),
@@ -223,6 +224,31 @@ describe("findCollectorFor and resolveClusterId (rule 1)", () => {
     assert.strictEqual(COLLECTOR_WAIT_MS, 10_000)
   })
 
+  it("does not wait for a collector that was ready before and now restarts", async () => {
+    mock.timers.enable({ apis: ["setTimeout", "Date"] })
+    // A collector whose seed is down: it was ready, then it exits and restarts with a backoff.
+    const restarting = { ...handle("broken", "starting", undefined), everReady: true }
+    const ready = handle("prod", "ready", [ID("1")])
+    let settled = false
+    const result = findCollectorFor(new Set([ID("1")]), { all: () => [restarting, ready] }).finally(() => { settled = true })
+    await new Promise((r) => setImmediate(r))
+    assert.strictEqual(settled, true, "the connect does not wait")
+    assert.strictEqual((await result)?.name, "prod")
+  })
+
+  it("does not wait for a collector that is still not ready a minute after its first start", async () => {
+    mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 })
+    // A collector whose seed is down: it exits and restarts with a backoff, and it was never ready.
+    const broken = { ...handle("broken", "starting", undefined), firstStartAt: 1_000_000 - STARTUP_WAIT_WINDOW_MS }
+    const ready = handle("prod", "ready", [ID("1")])
+    let settled = false
+    const result = findCollectorFor(new Set([ID("1")]), { all: () => [broken, ready] }).finally(() => { settled = true })
+    await new Promise((r) => setImmediate(r))
+    assert.strictEqual(settled, true, "the connect does not wait")
+    assert.strictEqual((await result)?.name, "prod")
+    assert.strictEqual(STARTUP_WAIT_WINDOW_MS, 60_000)
+  })
+
   it("uses the collector name when the collector finds the nonce with the expected user", async () => {
     const handles = [handle("prod", "ready", [ID("1"), ID("2"), ID("3")])]
     const bind = mock.fn<(handle: CollectorHandle, nonce: string) => Promise<{ found: boolean; users: string[] }>>(
@@ -268,6 +294,7 @@ describe("resolveStandaloneCollector", () => {
   const RUN = "a".repeat(40)
   const standalone = (name: string, runId: string | null, state: CollectorHandle["state"] = "ready"): CollectorHandle => ({
     name, state, metricsURI: "u", pid: 1, lastSeen: 0, key: "k", config: {} as never,
+    everReady: state === "ready", firstStartAt: Date.now(),
     topology: { name, mode: "standalone", nodes: [{ nodeId: "n", runId, collected: true }] },
   })
 

@@ -1341,6 +1341,7 @@ describe("binding again on a reconnect", () => {
 
   const clusterHandle = (): CollectorHandle => ({
     name: "prod", state: "ready", metricsURI: "http://127.0.0.1:1", pid: 1, lastSeen: 0, key: "k", config: {} as never,
+    everReady: true, firstStartAt: 0,
     topology: {
       name: "prod", mode: "cluster",
       nodes: [NODE_1, NODE_2, NODE_3].map((id, i) => ({ nodeId: `n${i}`, valkeyNodeId: id, collected: true })),
@@ -1348,6 +1349,7 @@ describe("binding again on a reconnect", () => {
   } as CollectorHandle)
   const standaloneHandle = (): CollectorHandle => ({
     name: "solo", state: "ready", metricsURI: "http://127.0.0.1:2", pid: 2, lastSeen: 0, key: "k", config: {} as never,
+    everReady: true, firstStartAt: 0,
     topology: { name: "solo", mode: "standalone", nodes: [{ nodeId: "s", runId: RUN_ID, collected: true }] },
   } as CollectorHandle)
   // A collector in `error` has no topology, so no connection can bind to it.
