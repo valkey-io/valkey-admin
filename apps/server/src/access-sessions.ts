@@ -341,20 +341,17 @@ export const createAccessSessions = (deps: AccessSessionDeps) => {
     /**
      * The access of one feature for a data action. With no session, it opens
      * one and checks first. During a check, it waits for the result.
-     * `immediate` reads the current state with no wait.
      */
     async featureAccess(
       ws: WebSocket,
       owner: OwnerState,
-      { connectionId, feature, nodeId, immediate = false }: { connectionId: string; feature: Feature; nodeId?: string; immediate?: boolean },
+      { connectionId, feature, nodeId }: { connectionId: string; feature: Feature; nodeId?: string },
     ): Promise<FeatureAccess & { allowed: boolean }> {
       const page = pageOfFeature(feature)
       const session = open(ws, owner, connectionId, page, page === "nodeDashboard" ? pageNodeOf(owner, connectionId, nodeId) : undefined)
-      if (!immediate) {
-        // A session with no result, or one that waits for its collector, checks now.
-        if (!session.features || Object.values(session.features).some((f) => f.state === "not-ready")) await check(session)
-        else if (session.running) await session.running
-      }
+      // A session with no result, or one that waits for its collector, checks now.
+      if (!session.features || Object.values(session.features).some((f) => f.state === "not-ready")) await check(session)
+      else if (session.running) await session.running
       const access = session.features?.[feature] ?? { state: "not-verified" as const }
       return { ...access, allowed: access.state === "allowed" }
     },

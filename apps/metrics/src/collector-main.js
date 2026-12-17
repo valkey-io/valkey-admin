@@ -219,14 +219,13 @@ export const runCollector = async (collector) => {
   })
 
   // The shared MONITOR run. The server names the Valkey user from the user's binding.
-  const monitorReply = ({ nodes, ...state }) => ({ ...state, nodes })
-  app.get("/monitor", (req, res) => res.json(monitorReply(monitor.state())))
+  app.get("/monitor", (req, res) => res.json(monitor.state()))
 
   const monitorAction = (action) => (req, res) => {
     const user = req.body?.user
     if (!isValkeyUserName(user)) return res.status(400).json({ error: "user must be a Valkey user name" })
     try {
-      res.json(monitorReply(action(user)))
+      res.json(action(user))
     } catch (err) {
       if (err instanceof MonitorNotConfigured) return res.status(409).json({ error: err.message })
       sendError(res, err)
