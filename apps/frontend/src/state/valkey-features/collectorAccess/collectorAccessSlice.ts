@@ -1,13 +1,10 @@
 import { createAction, createSlice, type PayloadAction } from "@reduxjs/toolkit"
 import { VALKEY } from "@common/src/constants.ts"
+import type { AccessPage, FeatureAccess } from "@common/src/collector-access.ts"
 
-export type AccessState =
-  | "allowed" | "denied" | "not-bound" | "not-configured" | "not-ready" | "check-unavailable" | "not-verified"
+export type { AccessState, FeatureAccess } from "@common/src/collector-access.ts"
 
-/** One feature of a page: the state, and the reason and the node (`host:port`) when they are known. */
-export type FeatureAccess = { state: AccessState; reason?: string; node?: string }
-
-export type CollectorAccessPage = "nodeDashboard" | "activity" | "settings"
+export type CollectorAccessPage = AccessPage
 
 export type CollectorAccessRequest = { connectionId: string; clusterId?: string; page: CollectorAccessPage; nodeId?: string }
 

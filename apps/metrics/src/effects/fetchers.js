@@ -1,5 +1,6 @@
 import * as R from "ramda"
 import { Decoder, InfoOptions } from "@valkey/valkey-glide"
+import { NONCE_IN_TEXT, NONCE_PREFIX } from "valkey-common"
 import { COMMANDLOG_LARGE_REQUEST, COMMANDLOG_SLOW, COMMANDLOG_TYPE, COMMANDLOG_LARGE_REPLY, CPU, MEMORY } from "../utils/constants.js"
 import {
   parseCommandLogs,
@@ -64,8 +65,7 @@ const COMMANDLOG_EPICS = [
  * collector masks these names before it stores a row: a name is the binding
  * proof of another user's connection.
  */
-const USER_CLIENT_NAME = /valkey_admin_[0-9a-f]{24}/g
-const maskClientNames = (text) => text.replace(USER_CLIENT_NAME, "valkey_admin_…")
+const maskClientNames = (text) => text.replace(NONCE_IN_TEXT, `${NONCE_PREFIX}…`)
 const toStoredText = (value) => maskClientNames(toDisplayText(value))
 
 const commandLogRow = (epic, type, entries) =>

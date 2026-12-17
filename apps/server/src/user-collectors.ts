@@ -6,10 +6,10 @@
  * collector file, every feature is `not-configured`.
  */
 import { collectorFetch, type CollectorTarget } from "./actions/utils"
-import {
-  createAccessSessions, recheckMsFromEnv, type AccessSessionDeps, type AccessSessions, type Feature, type FeatureAccess
-} from "./access-sessions"
+import { createAccessSessions, recheckMsFromEnv, type AccessSessionDeps, type AccessSessions } from "./access-sessions"
+import { collectedNodes, collectorNodeOf } from "./collector-nodes"
 import { topologyOf } from "./cluster-records"
+import type { Feature, FeatureAccess } from "valkey-common"
 import type WebSocket from "ws"
 import type { CollectorHandle } from "./collector-supervisor"
 import type { OwnerState } from "./owner"
@@ -50,23 +50,9 @@ export const collectorOf = (owner: OwnerState | undefined, connectionId: string)
 
 export const targetOf = (handle: CollectorHandle): CollectorTarget => ({ uri: handle.metricsURI, key: handle.key })
 
-type CollectorNode = { nodeId: string; host?: string; port?: number; valkeyNodeId?: string | null; collected: boolean }
-
-const collectedNodes = (handle: CollectorHandle): CollectorNode[] =>
-  ((handle.topology?.nodes ?? []) as CollectorNode[]).filter((n) => n.collected)
-
-/**
- * The collector `nodeId` of the page node. A cluster node maps by Valkey node
- * id from the record (`nodeId` is the record key). A standalone collector has
- * one collected node.
- */
-export const collectorNodeIdOf = (handle: CollectorHandle, owner: OwnerState, connectionId: string, recordNodeId: string | undefined) => {
-  if (handle.topology?.mode === "standalone") return collectedNodes(handle)[0]?.nodeId
-  const clusterId = owner.clients.get(connectionId)?.clusterId
-  if (!clusterId || !recordNodeId) return undefined
-  const valkeyNodeId = topologyOf(owner, clusterId)?.[recordNodeId]?.id
-  return valkeyNodeId ? collectedNodes(handle).find((n) => n.valkeyNodeId === valkeyNodeId)?.nodeId : undefined
-}
+/** The collector `nodeId` of the page node (`collectorNodeOf`). */
+export const collectorNodeIdOf = (handle: CollectorHandle, owner: OwnerState, connectionId: string, recordNodeId: string | undefined) =>
+  collectorNodeOf(handle, owner, connectionId, recordNodeId)?.nodeId
 
 /** The record `nodeId` of a collector `nodeId`, for replies keyed by the frontend's node ids. */
 export const recordNodeIdOf = (handle: CollectorHandle, owner: OwnerState, connectionId: string, collectorNodeId: string) => {

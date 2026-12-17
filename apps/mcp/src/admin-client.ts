@@ -1,7 +1,7 @@
 // WebSocket client for the Valkey Admin server. Asks the server to connect to
 // Valkey, as the UI does, then sends read-only requests and awaits the replies.
 import WebSocket from "ws"
-import { VALKEY, buildNormalizedConnectionId, toNodeId } from "valkey-common"
+import { VALKEY, buildNormalizedConnectionId, toNodeId, type AccessPage as Page, type Feature, type FeatureAccess } from "valkey-common"
 import { NotReadyError } from "./tools/not-ready"
 import type { AdminEndpoint, ConnectionConfig } from "./config"
 
@@ -17,7 +17,7 @@ export type ConnectionReplyDetails = {
 }
 
 /** The page of the access check, and the feature of that page that the tool reads. */
-export type AccessPage = { page: "nodeDashboard" | "activity"; feature: string }
+export type AccessPage = { page: Extract<Page, "nodeDashboard" | "activity">; feature: Feature }
 
 type RequestPayload = (details: ConnectionReplyDetails) => Record<string, unknown>
 
@@ -37,10 +37,8 @@ const REPLY_TIMEOUT_MS = 10000
 // access check up to 10 s for a collector call, so these replies get 20 s.
 const SLOW_REPLY_TIMEOUT_MS = 20000
 
-type FeatureAccess = { state?: string; reason?: string; node?: string }
-
-/** The error text of an access state that is not `allowed`. */
-export const accessErrorText = ({ state, reason, node }: FeatureAccess, user: string | undefined): string => {
+/** The error text of an access state that is not `allowed`. A reply with no state counts as not verified. */
+export const accessErrorText = ({ state, reason, node }: Partial<FeatureAccess>, user: string | undefined): string => {
   const who = user ? `The Valkey user ${user}` : "The Valkey user of this target"
   const whose = user ? `of the Valkey user ${user}` : "of the Valkey user of this target"
   switch (state) {
@@ -195,7 +193,7 @@ export const createAdminClient = (valkey: ConnectionConfig, admin: AdminEndpoint
         ...(pageNodeId && { nodeId: pageNodeId }),
       },
     }, [VALKEY.COLLECTOR_ACCESS.collectorAccessFulfilled], details, SLOW_REPLY_TIMEOUT_MS)
-    const features = (reply.payload?.features ?? {}) as Record<string, FeatureAccess>
+    const features = (reply.payload?.features ?? {}) as Record<string, Partial<FeatureAccess>>
     const access = features[feature] ?? { state: "not-verified" }
     if (access.state === "allowed") return
     const user = typeof reply.payload?.user === "string" ? reply.payload.user : valkey.username

@@ -1,7 +1,4 @@
-import { isValkeyUserName } from "valkey-common"
-
-/** The client name that the server gives a user client: `valkey_admin_` and 24 hex characters. */
-export const NONCE_PATTERN = /^valkey_admin_[0-9a-f]{24}$/
+import { NONCE_PATTERN, isValkeyUserName } from "valkey-common"
 
 /** The collector account has no permission for a command. */
 export const isNoPermission = (err) => /no permissions to run/i.test(err?.message ?? "")

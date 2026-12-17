@@ -18,14 +18,14 @@
  */
 import { type ChildProcess, spawn as nodeSpawn, type SpawnOptions } from "node:child_process"
 import path from "node:path"
-import { EPIC_FIELD_BOUNDS, generateOrchestratorAuthKey } from "valkey-common"
+import { COLLECTOR_AUTH_FAILED_EXIT_CODE, EPIC_FIELD_BOUNDS, generateOrchestratorAuthKey } from "valkey-common"
 import { readCollectorPassword, type CollectorEntry } from "./collector-file"
 import { secretEnvNames, withoutSecrets } from "./child-env"
 
 export { COLLECTOR_SECRET_ENV, collectorPasswordEnvNames, secretEnvNames, withoutSecrets } from "./child-env"
 
 /** The exit code of a collector whose account failed AUTH on the seed (`EX_CONFIG`). */
-export const AUTH_FAILED_EXIT_CODE = 78
+export const AUTH_FAILED_EXIT_CODE = COLLECTOR_AUTH_FAILED_EXIT_CODE
 /** The interval between attempts of a collector in `error`. */
 export const AUTH_RETRY_MS = 60_000
 const BACKOFF_START_MS = 1_000
@@ -46,12 +46,23 @@ export const COLLECTOR_SUBJECT_PREFIX = "collector:"
 
 export type CollectorState = "starting" | "ready" | "error" | "stopped"
 
+/** One node of `GET /topology`. A cluster node has `valkeyNodeId`. A standalone seed has `runId`. */
+export type CollectorNode = {
+  nodeId: string
+  collected: boolean
+  host?: string
+  port?: number
+  valkeyNodeId?: string | null
+  runId?: string | null
+  [field: string]: unknown
+}
+
 export type CollectorTopology = {
   name: string
   mode: "cluster" | "standalone"
   /** How often the collector reads its topology, from its merged settings. */
   intervalMs?: number
-  nodes: Array<{ nodeId: string; collected: boolean; [field: string]: unknown }>
+  nodes: CollectorNode[]
 }
 
 export type CollectorHandle = {

@@ -9,6 +9,7 @@ vi.mock("@valkey/valkey-glide", () => {
 })
 
 import { TimeoutError } from "@valkey/valkey-glide"
+import { PAGE_FEATURES } from "valkey-common"
 
 import { PAGES, checkAccess, featuresOf } from "./check.js"
 import { parseClientList } from "./bind.js"
@@ -291,6 +292,11 @@ describe("checkAccess: commands", () => {
 
   it("has no SELECT in big keys, which reads database 0", () => {
     expect(PAGES.activity.bigKeys.commands.some((args) => args[0] === "SELECT")).toBe(false)
+  })
+
+  it("has the pages and features of PAGE_FEATURES in valkey-common, in the same order, and the collector-only dashboard", () => {
+    for (const [page, names] of Object.entries(PAGE_FEATURES)) expect(featuresOf(page)).toEqual([...names])
+    expect(Object.keys(PAGES).sort()).toEqual([...Object.keys(PAGE_FEATURES), "dashboard"].sort())
   })
 })
 

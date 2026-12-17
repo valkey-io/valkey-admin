@@ -1,6 +1,6 @@
 import { ClosingError, ConnectionError, TimeoutError } from "@valkey/valkey-glide"
-import { isValkeyUserName } from "valkey-common"
-import { NONCE_PATTERN, bindNonce, isNoPermission } from "./bind.js"
+import { NODE_PAGES, NONCE_PATTERN, PAGE_FEATURES, isValkeyUserName } from "valkey-common"
+import { bindNonce, isNoPermission } from "./bind.js"
 import { allowsDatabase, canReadAllKeys, readGetUser } from "./getuser.js"
 
 /** The probe key. The key gate decides key access, so this key only fills the key argument. */
@@ -19,35 +19,45 @@ const ALL_KEYS_REASON = "The user needs read access to all keys (~* or %R~*) for
  */
 const feature = (name, commands, { keyGate = null, noDryrun = "probe" } = {}) => ({ name, commands, keyGate, noDryrun })
 
-const DASHBOARD = feature("dashboard", [["INFO", "cpu"], ["INFO", "memory"], ["INFO", "keyspace"]])
-const NODE_DASHBOARD = feature("nodeDashboard", [["INFO"], ["MEMORY", "STATS"]])
-const COMMAND_LOGS = feature("commandLogs", [
-  ["COMMANDLOG", "GET", "50", "slow"], ["COMMANDLOG", "GET", "50", "large-request"], ["COMMANDLOG", "GET", "50", "large-reply"],
-])
-// Big keys read database 0 only, so there is no SELECT.
-const BIG_KEYS = feature("bigKeys", [
-  ["SCAN", "0"], ["DBSIZE"], ["MEMORY", "USAGE", PROBE_KEY], ["TYPE", PROBE_KEY], ["TTL", PROBE_KEY], ["OBJECT", "FREQ", PROBE_KEY],
-], { keyGate: 0, noDryrun: "check-unavailable" })
-const HOT_KEYS_SLOTS = feature("hotKeysSlots", [
-  ["CLUSTER", "SLOT-STATS", "ORDERBY", "CPU-USEC", "LIMIT", "1"], ["SCAN", "0"],
-  ["OBJECT", "FREQ", PROBE_KEY], ["MEMORY", "USAGE", PROBE_KEY], ["TTL", PROBE_KEY],
-], { keyGate: "all", noDryrun: "check-unavailable" })
-const HOT_KEYS_MONITOR = feature("hotKeysMonitor", [["MONITOR"], ["MEMORY", "USAGE", PROBE_KEY], ["TTL", PROBE_KEY]], {
-  noDryrun: "check-unavailable",
-})
-const MONITOR = feature("monitor", [["MONITOR"]], { noDryrun: "check-unavailable" })
-const SETTINGS = feature("settings", [["INFO"]])
+const FEATURES = new Map([
+  feature("dashboard", [["INFO", "cpu"], ["INFO", "memory"], ["INFO", "keyspace"]]),
+  feature("nodeDashboard", [["INFO"], ["MEMORY", "STATS"]]),
+  feature("commandLogs", [
+    ["COMMANDLOG", "GET", "50", "slow"], ["COMMANDLOG", "GET", "50", "large-request"], ["COMMANDLOG", "GET", "50", "large-reply"],
+  ]),
+  // Big keys read database 0 only, so there is no SELECT.
+  feature("bigKeys", [
+    ["SCAN", "0"], ["DBSIZE"], ["MEMORY", "USAGE", PROBE_KEY], ["TYPE", PROBE_KEY], ["TTL", PROBE_KEY], ["OBJECT", "FREQ", PROBE_KEY],
+  ], { keyGate: 0, noDryrun: "check-unavailable" }),
+  feature("hotKeysSlots", [
+    ["CLUSTER", "SLOT-STATS", "ORDERBY", "CPU-USEC", "LIMIT", "1"], ["SCAN", "0"],
+    ["OBJECT", "FREQ", PROBE_KEY], ["MEMORY", "USAGE", PROBE_KEY], ["TTL", PROBE_KEY],
+  ], { keyGate: "all", noDryrun: "check-unavailable" }),
+  feature("hotKeysMonitor", [["MONITOR"], ["MEMORY", "USAGE", PROBE_KEY], ["TTL", PROBE_KEY]], {
+    noDryrun: "check-unavailable",
+  }),
+  feature("monitor", [["MONITOR"]], { noDryrun: "check-unavailable" }),
+  feature("settings", [["INFO"]]),
+].map((f) => [f.name, f]))
 
-const byName = (...features) => Object.freeze(Object.fromEntries(features.map((f) => [f.name, f])))
-
-/** The pages that the access check knows, and their features. */
-export const PAGES = Object.freeze({
-  dashboard: byName(DASHBOARD),
-  // A dashboard shows one node: its cards (`INFO`, `MEMORY STATS`) and its history.
-  nodeDashboard: byName(NODE_DASHBOARD, DASHBOARD),
-  activity: byName(COMMAND_LOGS, BIG_KEYS, HOT_KEYS_SLOTS, HOT_KEYS_MONITOR, MONITOR),
-  settings: byName(SETTINGS),
-})
+/**
+ * The pages that the access check knows, and their features, in the order of
+ * `PAGE_FEATURES` from `valkey-common`. A feature name with no commands here
+ * stops the collector at start-up.
+ *
+ * `dashboard` is a page of the collector only: the server never sends it
+ * (`isAccessPage`). The collector tests use it as a page with one feature.
+ */
+export const PAGES = Object.freeze(Object.fromEntries([
+  ...Object.entries(PAGE_FEATURES),
+  ["dashboard", ["dashboard"]],
+].map(([page, names]) => [
+  page,
+  Object.freeze(Object.fromEntries(names.map((name) => {
+    if (!FEATURES.has(name)) throw new Error(`The access check has no commands for the feature "${name}"`)
+    return [name, FEATURES.get(name)]
+  }))),
+])))
 
 const pageOf = (page) => {
   if (typeof page !== "string" || !Object.hasOwn(PAGES, page)) throw new TypeError("Unknown page")
@@ -56,9 +66,6 @@ const pageOf = (page) => {
 
 /** The feature names of a page. */
 export const featuresOf = (page) => Object.keys(pageOf(page))
-
-/** The pages of one node. Only these take a `nodeId`, and the check then runs on that node only. */
-const NODE_PAGES = new Set(["nodeDashboard"])
 
 const routeOptions = (isCluster, { host, port }) => (isCluster ? { route: { type: "routeByAddress", host, port } } : undefined)
 

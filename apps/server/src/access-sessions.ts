@@ -20,34 +20,22 @@
  * The nonce goes only in the body of `POST /access`. No reply holds it.
  */
 import { GlideClusterClient, type GlideClient } from "@valkey/valkey-glide"
-import { VALKEY } from "valkey-common"
-import { topologyOf } from "./cluster-records"
+import {
+  PAGE_FEATURES, VALKEY, type AccessPage, type AccessState, type Feature, type FeatureAccess
+} from "valkey-common"
+import { collectedNodes, collectorNodeOf as collectorNodeOfPage } from "./collector-nodes"
 import type WebSocket from "ws"
-import type { CollectorHandle } from "./collector-supervisor"
+import type { CollectorHandle, CollectorNode } from "./collector-supervisor"
 import type { OwnerState } from "./owner"
+
+export { isAccessPage, PAGE_FEATURES, type AccessPage, type AccessState, type Feature, type FeatureAccess } from "valkey-common"
 
 export const ACCESS_RECHECK_ENV = "VALKEY_ADMIN_ACCESS_RECHECK_MS"
 export const DEFAULT_RECHECK_MS = 30_000
 export const MIN_RECHECK_MS = 5_000
 
-export type AccessState = "allowed" | "denied" | "not-bound" | "not-configured" | "not-ready" | "check-unavailable" | "not-verified"
-export type AccessPage = "nodeDashboard" | "activity" | "settings"
-export type Feature = "nodeDashboard" | "dashboard" | "commandLogs" | "bigKeys" | "hotKeysSlots" | "hotKeysMonitor" | "monitor" | "settings"
-
-/** The features of each page, as the collector's `PAGES`. */
-export const PAGE_FEATURES: Record<AccessPage, Feature[]> = {
-  nodeDashboard: ["nodeDashboard", "dashboard"],
-  activity: ["commandLogs", "bigKeys", "hotKeysSlots", "hotKeysMonitor", "monitor"],
-  settings: ["settings"],
-}
-
 const pageOfFeature = (feature: Feature): AccessPage =>
-  (Object.keys(PAGE_FEATURES) as AccessPage[]).find((page) => PAGE_FEATURES[page].includes(feature))!
-
-export const isAccessPage = (page: unknown): page is AccessPage => typeof page === "string" && Object.hasOwn(PAGE_FEATURES, page)
-
-/** One feature for the browser: the state, the reason and the node (`host:port`) when they are known. */
-export type FeatureAccess = { state: AccessState; reason?: string; node?: string }
+  (Object.keys(PAGE_FEATURES) as AccessPage[]).find((page) => (PAGE_FEATURES[page] as readonly Feature[]).includes(feature))!
 
 /** The reply of `POST /access`. */
 type CollectorVerdict = {
@@ -60,8 +48,6 @@ type CollectorVerdict = {
     nodes?: Array<{ nodeId: string; state: AccessState; probe?: boolean; reason?: string }>
   }>
 }
-
-type CollectorNode = { nodeId: string; host?: string; port?: number; valkeyNodeId?: string | null; collected: boolean }
 
 export type AccessSessionDeps = {
   collector: (name: string) => CollectorHandle | undefined
@@ -130,26 +116,14 @@ export const createAccessSessions = (deps: AccessSessionDeps) => {
 
   const entryOf = (owner: OwnerState, connectionId: string) => owner.clients.get(connectionId)
 
-  const collectorNodes = (handle: CollectorHandle): CollectorNode[] =>
-    (handle.topology?.nodes ?? []).filter((n) => n.collected) as CollectorNode[]
-
   const addressOf = (handle: CollectorHandle, nodeId: string): string | undefined => {
-    const node = collectorNodes(handle).find((n) => n.nodeId === nodeId)
+    const node = collectedNodes(handle).find((n) => n.nodeId === nodeId)
     return node?.host !== undefined && node.port !== undefined ? `${node.host}:${node.port}` : undefined
   }
 
-  /**
-   * The collector `nodeId` of the page node. A cluster node maps by Valkey
-   * node id, so the address spelling of the record does not matter. A
-   * standalone connection has one collected node.
-   */
-  const collectorNodeOf = (session: Session, handle: CollectorHandle): CollectorNode | undefined => {
-    if (handle.topology?.mode === "standalone") return collectorNodes(handle)[0]
-    const clusterId = entryOf(session.owner, session.connectionId)?.clusterId
-    if (!clusterId || !session.nodeId) return undefined
-    const valkeyNodeId = topologyOf(session.owner, clusterId)?.[session.nodeId]?.id
-    return valkeyNodeId ? collectorNodes(handle).find((n) => n.valkeyNodeId === valkeyNodeId) : undefined
-  }
+  /** The collected node of the page node of a session (`collectorNodeOf` in `collector-nodes.ts`). */
+  const collectorNodeOf = (session: Session, handle: CollectorHandle): CollectorNode | undefined =>
+    collectorNodeOfPage(handle, session.owner, session.connectionId, session.nodeId)
 
   const isNodePage = (session: Session) => session.page === "nodeDashboard"
 
@@ -232,7 +206,7 @@ export const createAccessSessions = (deps: AccessSessionDeps) => {
       return setFeatures(session, allIn(session.page, { state: "not-ready" }))
     }
     const body: Record<string, unknown> = { nonce: entry.clientName, expectedUser: entry.valkeyUser, page: session.page }
-    let nodes = collectorNodes(handle)
+    let nodes = collectedNodes(handle)
     if (isNodePage(session)) {
       const node = collectorNodeOf(session, handle)
       if (!node) {
@@ -394,7 +368,7 @@ export const createAccessSessions = (deps: AccessSessionDeps) => {
     async onCollectorTopology(name: string): Promise<void> {
       const handle = deps.collector(name)
       if (!handle) return
-      const collected = new Set(collectorNodes(handle).map((n) => n.nodeId))
+      const collected = new Set(collectedNodes(handle).map((n) => n.nodeId))
       const pending: Promise<void>[] = []
       for (const session of [...live]) {
         if (entryOf(session.owner, session.connectionId)?.collectorName !== name || !session.features) continue

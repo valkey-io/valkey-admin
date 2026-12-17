@@ -178,7 +178,8 @@ describe("collector tools and the access check", () => {
   it("treats a reply with no state for the feature as not-verified", async () => {
     states = [{ state: "allowed" }]
     await assert.rejects(
-      admin.requestWithAccess({ page: "activity", feature: "monitorX" }, VALKEY.COMMANDLOGS.commandLogsRequested, () => ({}), []),
+      // A feature that the reply does not name. The type rejects it, so cast it for the runtime check.
+      admin.requestWithAccess({ page: "activity", feature: "monitorX" as never }, VALKEY.COMMANDLOGS.commandLogsRequested, () => ({}), []),
       /could not check the privileges/,
     )
   })

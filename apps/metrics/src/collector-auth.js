@@ -1,7 +1,8 @@
 import Valkey from "iovalkey"
+import { COLLECTOR_AUTH_FAILED_EXIT_CODE } from "valkey-common"
 
-/** The exit code of a collector whose account failed AUTH on the seed (`EX_CONFIG`). The supervisor reads it. */
-export const AUTH_FAILED_EXIT_CODE = 78
+/** The exit code of a collector whose account failed AUTH on the seed. The supervisor reads it. */
+export const AUTH_FAILED_EXIT_CODE = COLLECTOR_AUTH_FAILED_EXIT_CODE
 
 const AUTH_ERROR = /WRONGPASS|NOAUTH|invalid username-password pair|user is disabled/i
 

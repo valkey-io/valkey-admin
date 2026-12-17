@@ -1,4 +1,5 @@
 // TODO: merge with common/src/constants.ts
+import { EPIC_NAMES } from "valkey-common"
 
 export const MONITOR = "monitor"
 export const MEMORY = "memory"
@@ -11,17 +12,11 @@ export const COMMANDLOG_LARGE_REQUEST = "commandlog_large_request"
 export const EPIC_NAME_PATTERN = /^[a-z0-9_]+$/
 
 /**
- * The collection streams ("epics"), one identifier per data kind.
+ * The collection streams ("epics"), one identifier per data kind. The list
+ * is `EPIC_NAMES` from `valkey-common`, which the server's collector file
+ * schema uses too.
  */
-export const EPIC_KINDS = [
-  MEMORY,
-  CPU,
-  SLOWLOG_LEN,
-  COMMANDLOG_SLOW,
-  COMMANDLOG_LARGE_REPLY,
-  COMMANDLOG_LARGE_REQUEST,
-  MONITOR,
-]
+export const EPIC_KINDS = EPIC_NAMES
 
 export const ALLKEYS_LFU = "allkeys-lfu"
 export const VOLATILE_LFU = "volatile-lfu"

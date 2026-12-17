@@ -12,7 +12,7 @@ import fs from "node:fs"
 import path from "node:path"
 import YAML from "yaml"
 import { z } from "zod"
-import { COLLECTOR_NAME_PATTERN, EPIC_FIELD_BOUNDS, isCollectorName } from "valkey-common"
+import { COLLECTOR_NAME_PATTERN, EPIC_FIELD_BOUNDS, EPIC_NAMES, isCollectorName } from "valkey-common"
 
 /** Environment variable with the path of the collector file. */
 export const COLLECTORS_FILE_ENV = "VALKEY_ADMIN_COLLECTORS_FILE"
@@ -21,11 +21,6 @@ export const COLLECTORS_FILE_ENV = "VALKEY_ADMIN_COLLECTORS_FILE"
 export const ELECTRON_COLLECTORS_FILE = "collectors.yml"
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
-
-/** The epics that the collector knows (`apps/metrics/src/utils/constants.js`). */
-const EPIC_NAMES = [
-  "memory", "cpu", "slowlog_len", "commandlog_slow", "commandlog_large_reply", "commandlog_large_request", "monitor",
-] as const
 
 const boundedInt = ({ min, max }: { min: number; max: number }) => z.number().int().min(min).max(max).optional()
 

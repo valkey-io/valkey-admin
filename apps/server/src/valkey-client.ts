@@ -1,7 +1,7 @@
 import { GlideClient, GlideClusterClient, NodeDiscoveryMode, type ServerCredentials } from "@valkey/valkey-glide"
 import { randomBytes } from "node:crypto"
 import { readFileSync, statSync } from "node:fs"
-import { APP_VERSION, deploymentSuffix } from "valkey-common"
+import { APP_VERSION, NONCE_HEX_LENGTH, NONCE_PREFIX, deploymentSuffix } from "valkey-common"
 
 type Address = {
   host: string
@@ -20,12 +20,13 @@ type ClientOptions = {
 }
 
 /**
- * A nonce client name for a user client: `valkey_admin_` and 24 hex
- * characters (96 random bits). A collector finds it with `CLIENT LIST` to
- * bind the connection (design, Access check step 1). The server never logs
- * it and never sends it to a browser.
+ * A nonce client name for a user client: `NONCE_PREFIX` and 24 hex
+ * characters (96 random bits), the form of `NONCE_PATTERN` in `valkey-common`.
+ * A collector finds it with `CLIENT LIST` to bind the connection (design,
+ * Access check step 1). The server never logs it and never sends it to a
+ * browser.
  */
-export const mintClientName = (): string => `valkey_admin_${randomBytes(12).toString("hex")}`
+export const mintClientName = (): string => `${NONCE_PREFIX}${randomBytes(NONCE_HEX_LENGTH / 2).toString("hex")}`
 
 const clientInfoTag = `valkey-admin-${deploymentSuffix()}:${APP_VERSION}`
 
