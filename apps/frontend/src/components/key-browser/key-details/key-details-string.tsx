@@ -31,6 +31,7 @@ export default function KeyDetailsString(
   const dispatch = useAppDispatch()
   const [isEditable, setIsEditable] = useState(false)
   const [editedValue, setEditedValue] = useState("")
+  const originalElements = useRef<string>("")
   const originalSep = useRef<string | undefined>(undefined)
   const isDirty = useRef(false)
 
@@ -40,6 +41,7 @@ export default function KeyDetailsString(
       setEditedValue("")
     } else {
       const elements = selectedKeyInfo.elements ?? ""
+      originalElements.current = elements
       originalSep.current = detectSeparator(elements)
       isDirty.current = false
       setEditedValue(elements.replace(/\r\n|\r/g, "\n"))
@@ -56,7 +58,7 @@ export default function KeyDetailsString(
       // If the user typed nothing, dispatch the original bytes unchanged.
       // Otherwise editedValue is LF-only (CodeEditor normalizes internally); re-apply the original separator.
       value: !isDirty.current
-        ? (selectedKeyInfo.elements ?? editedValue)
+        ? originalElements.current
         : (sep ? editedValue.replace(/\n/g, sep) : editedValue),
     }))
     setIsEditable(false)
