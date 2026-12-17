@@ -28,14 +28,17 @@ export default function KeyDetailsString(
   const dispatch = useAppDispatch()
   const [isEditable, setIsEditable] = useState(false)
   const [editedValue, setEditedValue] = useState("")
+  const [originalValue, setOriginalValue] = useState("")
 
   const handleEdit = () => {
     if (isEditable) {
       // Cancel edit
       setIsEditable(false)
       setEditedValue("")
+      setOriginalValue("")
     } else {
       // Start editing
+      setOriginalValue(selectedKeyInfo.elements)
       setEditedValue(selectedKeyInfo.elements)
       setIsEditable(true)
     }
@@ -46,10 +49,11 @@ export default function KeyDetailsString(
       connectionId: connectionId,
       key: selectedKey,
       keyType: "string",
-      value: restoreLineEndings(selectedKeyInfo.elements, editedValue),
+      value: restoreLineEndings(originalValue, editedValue),
     }))
     setIsEditable(false)
     setEditedValue("")
+    setOriginalValue("")
   }
   return (
     <div className="flex items-center justify-center w-full p-4">
