@@ -140,6 +140,14 @@ const topologyPollMs = (handle: CollectorHandle): number => {
     : topologyIntervalMs(handle.config)
 }
 
+/**
+ * The fields of the collected nodes that an access check depends on. Other
+ * fields, such as `lastSeenAt`, change on every read.
+ */
+const collectedKey = (topology: CollectorTopology | undefined): string => JSON.stringify(
+  (topology?.nodes ?? []).filter((n) => n.collected).map((n) => [n.nodeId, n.valkeyNodeId ?? null]).sort(),
+)
+
 /** The shortest `poll_ms` of an entry's settings, or the config default. */
 const topologyIntervalMs = (entry: CollectorEntry): number => {
   const intervals = Object.entries(entry.settings?.epics ?? {})
@@ -195,6 +203,7 @@ export const createCollectorSupervisor = ({
   const loggedError = new Map<string, string>()
   let stopped = false
   let fetchTopology: ((handle: CollectorHandle) => Promise<CollectorTopology>) | undefined
+  let onTopologyChange: ((handle: CollectorHandle) => void) | undefined
 
   const setState = (handle: CollectorHandle, state: CollectorState, reason?: string) => {
     if (state === "error") {
@@ -309,7 +318,13 @@ export const createCollectorSupervisor = ({
     if (!fetchTopology || stopped || handle.state !== "ready") return
     const child = children.get(handle.name)
     fetchTopology(handle)
-      .then((topology) => { if (children.get(handle.name) === child) handle.topology = topology })
+      .then((topology) => {
+        if (children.get(handle.name) !== child) return
+        const changed = collectedKey(handle.topology) !== collectedKey(topology)
+        handle.topology = topology
+        // After the assignment, so the callback reads the new topology.
+        if (changed) onTopologyChange?.(handle)
+      })
       .catch((err) => log.warn(`Collector ${handle.name}: GET /topology failed: ${(err as Error).message}`))
       .finally(() => {
         if (children.get(handle.name) !== child || handle.state !== "ready") return
@@ -376,9 +391,17 @@ export const createCollectorSupervisor = ({
       return true
     },
 
-    /** Set how the supervisor reads `GET /topology` from a ready child. */
-    setTopologyFetch(fetch: (handle: CollectorHandle) => Promise<CollectorTopology>) {
+    /**
+     * Set how the supervisor reads `GET /topology` from a ready child, and
+     * the callback for a change of its collected nodes. The callback runs
+     * after `handle.topology` holds the new topology.
+     */
+    setTopologyFetch(
+      fetch: (handle: CollectorHandle) => Promise<CollectorTopology>,
+      onChange?: (handle: CollectorHandle) => void,
+    ) {
       fetchTopology = fetch
+      onTopologyChange = onChange
     },
   }
 }

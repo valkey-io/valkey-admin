@@ -396,6 +396,47 @@ describe("collector supervisor", () => {
     assert.deepStrictEqual(lines.filter((l) => /^Collector \w+ is stopped$/.test(l)).sort(), ["Collector cache is stopped", "Collector prod is stopped"])
   })
 
+  it("calls the change callback once for each change of the collected nodes, after the new topology is set", async () => {
+    const { supervisor, timers } = setup([entries()[0]])
+    const node = (nodeId: string, valkeyNodeId: string, lastSeenAt: number, collected = true) =>
+      ({ nodeId, valkeyNodeId, lastSeenAt, collected })
+    let tick = 0
+    let nodes = () => [node("10-0-0-1-7001", "a".repeat(40), tick)]
+    const seen: string[][] = []
+    supervisor.setTopologyFetch(async (handle) => {
+      tick += 1
+      return { name: handle.name, mode: "cluster", nodes: nodes() }
+    }, (handle) => { seen.push(handle.topology!.nodes.filter((n) => n.collected).map((n) => n.nodeId)) })
+    supervisor.start()
+    supervisor.onRegister("prod", "http://127.0.0.1:41000")
+    await new Promise((r) => setImmediate(r))
+    // The first topology is a change from none.
+    assert.deepStrictEqual(seen, [["10-0-0-1-7001"]])
+    // The same nodes with a new lastSeenAt: no call.
+    for (let i = 0; i < 3; i++) {
+      timers.advance(2000)
+      await new Promise((r) => setImmediate(r))
+    }
+    assert.strictEqual(seen.length, 1)
+    // A new collected node: one call, and it sees the new node.
+    nodes = () => [node("10-0-0-1-7001", "a".repeat(40), tick), node("10-0-0-2-7002", "b".repeat(40), tick)]
+    timers.advance(2000)
+    await new Promise((r) => setImmediate(r))
+    assert.deepStrictEqual(seen.at(-1), ["10-0-0-1-7001", "10-0-0-2-7002"])
+    // A replica that is not collected changes nothing.
+    nodes = () => [node("10-0-0-1-7001", "a".repeat(40), tick), node("10-0-0-2-7002", "b".repeat(40), tick),
+      node("10-0-0-3-7003", "c".repeat(40), tick, false)]
+    timers.advance(2000)
+    await new Promise((r) => setImmediate(r))
+    assert.strictEqual(seen.length, 2)
+    // A node that is no longer collected is a change.
+    nodes = () => [node("10-0-0-1-7001", "a".repeat(40), tick), node("10-0-0-2-7002", "b".repeat(40), tick, false)]
+    timers.advance(2000)
+    await new Promise((r) => setImmediate(r))
+    assert.deepStrictEqual(seen.at(-1), ["10-0-0-1-7001"])
+    supervisor.stop()
+  })
+
   it("reads the topology again on the interval that the collector reports", async () => {
     const { supervisor, timers } = setup([entries()[0]])
     const fetched: string[] = []

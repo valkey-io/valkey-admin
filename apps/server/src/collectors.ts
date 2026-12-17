@@ -75,15 +75,11 @@ export function startConfiguredCollectors(
   supervisor.setTopologyFetch(async (handle) => {
     const res = await collectorFetch({ uri: handle.metricsURI, key: handle.key }, "GET", "/topology")
     if (!res.ok) throw new Error(`status ${res.status}`)
-    const topology = await res.json() as CollectorTopology
-    // A changed topology can add a collected node that no verdict covers.
-    if (JSON.stringify(handle.topology?.nodes) !== JSON.stringify(topology.nodes)) {
-      queueMicrotask(() => {
-        accessSessions().onCollectorTopology(handle.name)
-          .catch((err) => console.warn(`Collector ${handle.name}: access check after a topology change failed: ${(err as Error).message}`))
-      })
-    }
-    return topology
+    return await res.json() as CollectorTopology
+  }, (handle) => {
+    // A changed set of collected nodes can add a node that no verdict covers.
+    accessSessions().onCollectorTopology(handle.name)
+      .catch((err) => console.warn(`Collector ${handle.name}: access check after a topology change failed: ${(err as Error).message}`))
   })
   setCollectorDeps({
     supervisor: active,
