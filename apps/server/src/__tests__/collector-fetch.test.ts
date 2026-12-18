@@ -14,48 +14,62 @@ import { commandLogsRequested } from "../actions/commandLogs"
 import { cpuUsageRequested } from "../actions/cpuUsage"
 import { memoryUsageRequested } from "../actions/memoryUsage"
 import { monitorRequested } from "../actions/monitorAction"
-import { runConfigPushSession } from "../actions/config"
+import { collectorSettingsRequested } from "../actions/config"
 import { setData } from "../actions/stats"
 import { collectorFetch } from "../actions/utils"
-import { closeMetricsServer } from "../connection"
 import { createOwnerState } from "../owner"
+import { setUserCollectorSupervisor } from "../user-collectors"
 
 const NODE_ID = "127-0-0-1-7000"
 const CONNECTION_ID = `${NODE_ID}-db0`
 const URI = "http://127.0.0.1:45123"
 const KEY = "a".repeat(64)
+const NONCE = `valkey_admin_${"1".repeat(24)}`
 
 type Call = { url: URL; method: string; headers: Record<string, string>; body: string | undefined }
+
+const allowedVerdict = (body: any) => ({
+  binding: { bound: true, users: ["default"] },
+  features: Object.fromEntries((body.page === "activity"
+    ? ["commandLogs", "bigKeys", "hotKeysSlots", "hotKeysMonitor", "monitor"]
+    : body.page === "settings" ? ["settings"] : ["nodeDashboard", "dashboard"]).map((f) => [f, { state: "allowed" }])),
+})
 
 describe("every server call to a collector is signed", () => {
   const originalFetch = globalThis.fetch
   let calls: Call[]
+  let handle: any
 
   beforeEach(() => {
     calls = []
+    handle = {
+      name: "solo", state: "ready", metricsURI: URI, key: KEY, pid: 1, lastSeen: 0, config: {},
+      topology: { name: "solo", mode: "standalone", nodes: [{ nodeId: NODE_ID, host: "127.0.0.1", port: 7000, collected: true }] },
+    }
+    setUserCollectorSupervisor({ get: (name) => (name === "solo" ? handle : undefined), all: () => [handle] })
     globalThis.fetch = (async (url: any, init: RequestInit = {}) => {
-      calls.push({
+      const call = {
         url: new URL(String(url)),
         method: init.method ?? "GET",
         headers: (init.headers ?? {}) as Record<string, string>,
         body: init.body as string | undefined,
-      })
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({ rows: [], keys: [], hotKeys: [], monitorRunning: false, checkAt: null, success: true }),
-      } as unknown as Response
+      }
+      calls.push(call)
+      const body = call.url.pathname === "/access"
+        ? allowedVerdict(JSON.parse(call.body ?? "{}"))
+        : { rows: [], keys: [], hotKeys: [], running: false, nodes: [], epics: {}, info: {}, memory: {} }
+      return { ok: true, status: 200, json: async () => body } as unknown as Response
     }) as any
   })
 
   afterEach(() => {
     globalThis.fetch = originalFetch
+    setUserCollectorSupervisor(undefined)
   })
 
   const ownerWithCollector = () => {
     const state = createOwnerState("password~default@127.0.0.1:7000")
-    state.metricsServerMap.set(NODE_ID, { metricsURI: URI, pid: 1, lastSeen: Date.now() })
-    state.collectorKeys.set(NODE_ID, KEY)
+    state.clients.set(CONNECTION_ID, { client: {} as any, clientName: NONCE, collectorName: "solo", valkeyUser: "default" })
     return state
   }
 
@@ -63,9 +77,6 @@ describe("every server call to a collector is signed", () => {
     ws: { OPEN: 1, readyState: 1, send: () => {} },
     clients: state.clients,
     connectionId: CONNECTION_ID,
-    metricsServerMap: state.metricsServerMap,
-    connectedNodesByCluster: new Map(),
-    clusterNodesRegistry: state.clusterNodesRegistry,
     ownerKey: state.ownerKey,
     ownerState: state,
     binding: {},
@@ -74,13 +85,13 @@ describe("every server call to a collector is signed", () => {
   const action = (type: string, payload: Record<string, unknown> = {}) =>
     ({ type, payload: { connectionId: CONNECTION_ID, ...payload } }) as any
 
-  const assertSigned = (call: Call) => {
+  const assertSigned = (call: Call, key = KEY) => {
     const credential = call.headers[ORCHESTRATOR_AUTH_HEADER]
     const timestamp = call.headers[ORCHESTRATOR_AUTH_TIMESTAMP_HEADER]
     assert.ok(credential, `${call.method} ${call.url.pathname} has no credential`)
     assert.ok(timestamp, `${call.method} ${call.url.pathname} has no timestamp`)
     assert.deepStrictEqual(verifyRequestCredential({
-      key: KEY,
+      key,
       credential,
       fields: {
         method: call.method,
@@ -92,52 +103,47 @@ describe("every server call to a collector is signed", () => {
     }), { ok: true }, `${call.method} ${call.url.pathname} has a credential that does not verify`)
   }
 
+  const node = `/nodes/${NODE_ID}`
   const cases: [string, string, (d: any) => Promise<unknown>][] = [
-    ["big keys", "/big-keys", (d) => bigKeysRequested(d)(action(VALKEY.BIGKEYS.bigKeysRequested))],
-    ["hot keys", "/hot-keys", (d) => hotKeysRequested(d)(action(VALKEY.HOTKEYS.hotKeysRequested))],
-    ["command logs", "/commandlog", (d) => commandLogsRequested(d)(action(VALKEY.COMMANDLOGS.commandLogsRequested, { commandLogType: "slow" }))],
-    ["cpu", "/cpu", (d) => cpuUsageRequested(d)(action(VALKEY.CPU.cpuUsageRequested))],
-    ["memory", "/memory", (d) => memoryUsageRequested(d)(action(VALKEY.MEMORY.memoryUsageRequested))],
-    ["monitor", "/monitor", (d) => monitorRequested(d)(action(VALKEY.MONITOR.monitorRequested, { monitorAction: "status" }))],
-    ["dashboard info (setDashboardData)", "/info", (d) => setData(d)(action(VALKEY.STATS.setData))],
-    ["config push", "/update-config", (d) => runConfigPushSession(d)(action(VALKEY.CONFIG.updateConfig, { config: { epics: [] } }))],
-    ["close (closeMetricsServer)", "/connection/close", (d) => closeMetricsServer(CONNECTION_ID, d.ownerState)],
+    ["big keys", `${node}/big-keys`, (d) => bigKeysRequested(d)(action(VALKEY.BIGKEYS.bigKeysRequested))],
+    ["hot keys", `${node}/hot-keys`, (d) => hotKeysRequested(d)(action(VALKEY.HOTKEYS.hotKeysRequested))],
+    ["command logs", `${node}/commandlog`, (d) => commandLogsRequested(d)(action(VALKEY.COMMANDLOGS.commandLogsRequested, { commandLogType: "slow" }))],
+    ["cpu", `${node}/cpu`, (d) => cpuUsageRequested(d)(action(VALKEY.CPU.cpuUsageRequested))],
+    ["memory", `${node}/memory`, (d) => memoryUsageRequested(d)(action(VALKEY.MEMORY.memoryUsageRequested))],
+    ["monitor status", "/monitor", (d) => monitorRequested(d)(action(VALKEY.MONITOR.monitorRequested, { monitorAction: "status" }))],
+    ["monitor start", "/monitor/start", (d) => monitorRequested(d)(action(VALKEY.MONITOR.monitorRequested, { monitorAction: "start" }))],
+    ["dashboard info (setDashboardData)", `${node}/info`, (d) => setData(d)(action(VALKEY.STATS.setData))],
+    ["settings", "/settings", (d) => collectorSettingsRequested(d)(action(VALKEY.CONFIG.collectorSettingsRequested))],
   ]
 
   for (const [name, path, run] of cases) {
-    it(`signs the ${name} request`, async () => {
+    it(`signs the ${name} request and its access check`, async () => {
       await run(deps())
       const matching = calls.filter((call) => call.url.pathname === path)
-      assert.ok(matching.length > 0, `no request to ${path}`)
-      matching.forEach(assertSigned)
+      assert.ok(matching.length > 0, `no request to ${path}: ${calls.map((c) => c.url.pathname).join(", ")}`)
+      const access = calls.filter((call) => call.url.pathname === "/access")
+      assert.ok(access.length > 0, "the access check ran first")
+      for (const call of calls) assertSigned(call)
     })
 
-    it(`sends no ${name} request when the owner has no key for the collector`, async () => {
-      const state = ownerWithCollector()
-      state.collectorKeys.clear()
-      await run(deps(state)).catch(() => {})
+    it(`sends no ${name} request when the collector has no key`, async () => {
+      handle.key = ""
+      await run(deps()).catch(() => {})
       assert.deepStrictEqual(calls.map((call) => call.url.pathname), [])
     })
   }
 
-  it("never sends another owner's key", async () => {
-    const alice = ownerWithCollector()
-    const bob = createOwnerState("password~bob@127.0.0.1:7000")
-    bob.metricsServerMap.set(NODE_ID, { metricsURI: URI, pid: 2, lastSeen: Date.now() })
-    bob.collectorKeys.set(NODE_ID, "b".repeat(64))
-    await cpuUsageRequested(deps(bob))(action(VALKEY.CPU.cpuUsageRequested))
-    assert.strictEqual(calls.length, 1)
-    assert.notDeepStrictEqual(verifyRequestCredential({
-      key: alice.collectorKeys.get(NODE_ID),
-      credential: calls[0].headers[ORCHESTRATOR_AUTH_HEADER],
-      fields: {
-        method: "GET",
-        path: "/cpu",
-        query: calls[0].url.search.slice(1),
-        bodySha256: hashRequestBody(undefined),
-        timestamp: Number(calls[0].headers[ORCHESTRATOR_AUTH_TIMESTAMP_HEADER]),
-      },
-    }), { ok: true })
+  it("signs with the key of the connection's own collector only", async () => {
+    const other = { ...handle, name: "other", key: "b".repeat(64), metricsURI: "http://127.0.0.1:45124" }
+    setUserCollectorSupervisor({ get: (name) => ({ solo: handle, other }[name]), all: () => [handle, other] })
+    const state = ownerWithCollector()
+    state.clients.get(CONNECTION_ID)!.collectorName = "other"
+    await cpuUsageRequested(deps(state))(action(VALKEY.CPU.cpuUsageRequested))
+    assert.ok(calls.length > 0)
+    for (const call of calls) {
+      assert.strictEqual(call.url.port, "45124")
+      assertSigned(call, other.key)
+    }
   })
 
   it("collectorFetch throws, and sends nothing, with no key", async () => {

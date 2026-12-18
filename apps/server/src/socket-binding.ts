@@ -1,8 +1,9 @@
-import { VALKEY, toNodeId } from "valkey-common"
+import { VALKEY } from "valkey-common"
 import { CONNECTION_TEARDOWN_DELAY_MS } from "valkey-common"
 import { findOwnerState, type OwnerState } from "./owner"
 import { getWatcherCount, scopedId } from "./node-watchers"
 import { teardownConnection } from "./connection"
+import { isPrimaryOf, topologyOf } from "./cluster-records"
 
 /**
  * What one browser WebSocket may act on.
@@ -15,63 +16,37 @@ import { teardownConnection } from "./connection"
 export type SocketBinding = {
   /** connectionId → owner key */
   connections: Map<string, string>
-  /** db-less node id → owner key, for actions that name a node */
-  nodes: Map<string, string>
-  /** owner key → (clusterId → connectionIds), per-socket cluster bookkeeping */
-  clustersByOwner: Map<string, Map<string, string[]>>
 }
 
 export const createSocketBinding = (): SocketBinding => ({
   connections: new Map(),
-  nodes: new Map(),
-  clustersByOwner: new Map(),
 })
 
 /** Bind a connection to the socket. Returns the owner it was bound to before, if that was another owner. */
 export const bindConnection = (binding: SocketBinding, ownerKey: string, connectionId: string): string | undefined => {
   const previous = binding.connections.get(connectionId)
   binding.connections.set(connectionId, ownerKey)
-  binding.nodes.set(toNodeId(connectionId), ownerKey)
   return previous !== undefined && previous !== ownerKey ? previous : undefined
 }
 
 export const unbindConnection = (binding: SocketBinding, connectionId: string): void => {
   binding.connections.delete(connectionId)
-  const nodeId = toNodeId(connectionId)
-  const nodeStillBound = [...binding.connections.keys()].some((id) => toNodeId(id) === nodeId)
-  if (!nodeStillBound) binding.nodes.delete(nodeId)
 }
 
-export const connectedNodesFor = (binding: SocketBinding, ownerKey: string): Map<string, string[]> => {
-  let clusters = binding.clustersByOwner.get(ownerKey)
-  if (!clusters) {
-    clusters = new Map()
-    binding.clustersByOwner.set(ownerKey, clusters)
-  }
-  return clusters
+type ActionLike = {
+  type: string
+  payload?: { connectionId?: string; clusterId?: unknown; nodeId?: unknown; connectionDetails?: unknown }
 }
-
-type ActionLike = { type: string; payload?: { connectionId?: string; clusterId?: unknown; connectionDetails?: unknown } }
 
 export type ResolvedAction =
   /**
    * A connect or a discovery. The owner is not known yet: it depends on the
-   * endpoint that the AUTH probe succeeds against, and for a cluster on the
-   * join rule. `connectPending` picks it after the probe.
+   * endpoint that the AUTH probe succeeds against. `connectPending` picks it
+   * after the probe.
    */
   | { ok: true; connect: true; ownerKey?: undefined; state?: undefined }
   | { ok: true; connect?: false; ownerKey: string; state: OwnerState }
   | { ok: false; reason: string }
-
-// The cluster that a bound connection (or a db-less node id) belongs to in its owner's state.
-const clusterOf = (state: OwnerState, connectionId: string): string | undefined => {
-  const direct = state.clients.get(connectionId)?.clusterId
-  if (direct) return direct
-  for (const [id, entry] of state.clients) {
-    if (toNodeId(id) === connectionId && entry.clusterId) return entry.clusterId
-  }
-  return undefined
-}
 
 /**
  * Decide which owner's state an action runs against, or reject it.
@@ -79,9 +54,12 @@ const clusterOf = (state: OwnerState, connectionId: string): string | undefined 
  * - A connect or a discovery carries connection details and no owner yet. The
  *   handler proves the credentials and then picks the owner. The connection is
  *   bound to the socket only after Valkey accepts the credentials.
- * - Any other action must name a connectionId (or db-less node id) bound on
- *   this socket. A clusterId is accepted only if it is the cluster of that
- *   connection in the owner's state. An empty clusterId counts as absent.
+ * - Any other action must name a connectionId bound on this socket. A
+ *   clusterId is accepted only if it is the cluster of that connection. An
+ *   empty clusterId counts as absent.
+ * - A nodeId is accepted only on a cluster connection, and only when it is a
+ *   primary in the topology of that connection's cluster. The handler takes
+ *   the node's address from that topology, never from the request.
  */
 export const resolveAction = (
   binding: SocketBinding,
@@ -100,14 +78,21 @@ export const resolveAction = (
   if (typeof connectionId !== "string" || connectionId.length === 0) {
     return { ok: false, reason: "missing connectionId" }
   }
-  const ownerKey = binding.connections.get(connectionId) ?? binding.nodes.get(connectionId)
+  const ownerKey = binding.connections.get(connectionId)
   if (ownerKey === undefined) return { ok: false, reason: `connection ${connectionId} is not bound to this socket` }
   const state = lookup(ownerKey)
   if (!state) return { ok: false, reason: `no state for the owner of ${connectionId}` }
 
-  const { clusterId } = payload
-  if (clusterId && clusterOf(state, connectionId) !== clusterId) {
+  const connectionCluster = state.clients.get(connectionId)?.clusterId
+  const { clusterId, nodeId } = payload
+  if (clusterId && connectionCluster !== clusterId) {
     return { ok: false, reason: `connection ${connectionId} is not part of cluster ${String(clusterId)}` }
+  }
+  if (nodeId !== undefined) {
+    if (!connectionCluster) return { ok: false, reason: `connection ${connectionId} is not a cluster connection` }
+    if (!isPrimaryOf(topologyOf(state, connectionCluster), nodeId)) {
+      return { ok: false, reason: `node ${String(nodeId)} is not a primary of cluster ${connectionCluster}` }
+    }
   }
   return { ok: true, ownerKey, state }
 }

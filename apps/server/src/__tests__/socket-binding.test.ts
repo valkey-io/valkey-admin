@@ -9,8 +9,9 @@ import {
   scheduleRelease,
   unbindConnection
 } from "../socket-binding"
-import { createOwnerState, getEnvOwnerState, type OwnerState } from "../owner"
+import { createOwnerState, type OwnerState } from "../owner"
 import { teardownConnection } from "../connection"
+import { _resetClusterRecords, clusterRecordOf, joinRecord, recordFor } from "../cluster-records"
 import { CONNECTION_ID_MISMATCH_MESSAGE, connectPending } from "../actions/connection"
 import { scopedId, subscribe, unsubscribe, _reset as resetNodeWatchers } from "../node-watchers"
 import { mockAuthProbe } from "./auth-probe-mock"
@@ -44,7 +45,7 @@ describe("resolveAction", () => {
     assert.strictEqual(result.state, alice)
   })
 
-  it("accepts the db-less nodeId of a bound connection with its own clusterId", () => {
+  it("rejects the db-less node id of a bound connection: actions name the connectionId", () => {
     const binding = createSocketBinding()
     bindConnection(binding, alice.ownerKey, "h-7001-db0")
     const result = resolveAction(
@@ -52,7 +53,7 @@ describe("resolveAction", () => {
       action(VALKEY.MONITOR.monitorRequested, { connectionId: "h-7001", clusterId: "cluster-1" }),
       lookup,
     )
-    assert.ok(result.ok)
+    assert.strictEqual(result.ok, false)
   })
 
   it("rejects a clusterId that is not the cluster of the bound connection", () => {
@@ -239,53 +240,27 @@ describe("release", () => {
   })
 })
 
-describe("teardown prunes an owner's collectors", () => {
-  afterEach(() => mock.restoreAll())
+describe("teardown", () => {
+  afterEach(() => {
+    mock.restoreAll()
+    _resetClusterRecords()
+  })
 
-  it("stops the cluster's collectors after the owner's last cluster connection, and keeps nodes still used", () => {
-    const killed: number[] = []
-    mock.method(process, "kill", (pid: number) => { killed.push(pid); return true })
-
-    const state = createOwnerState("password~prune")
+  it("closes the client of the owner's last cluster connection and leaves the record", () => {
+    const state = createOwnerState("password~prune@b:7001")
     const clusterClient = fakeClient()
-    state.clients.set("a-6379-db0", { client: fakeClient() })
-    state.clients.set("b-7001-db0", { client: clusterClient, clusterId: "c1" })
-    state.clusterNodesRegistry.set("c1", {
-      "b-7001": { host: "b", port: 7001, tls: false, verifyTlsCertificate: false },
-      "c-7002": { host: "c", port: 7002, tls: false, verifyTlsCertificate: false },
+    const record = recordFor({
+      identity: state.identity, seed: { host: "b", port: 7001 }, collectorName: undefined,
+      topology: { "b-7001": { host: "b", port: 7001, tls: false, verifyTlsCertificate: false } },
     })
-    state.clusterCredentials.set("c1", "pw")
-    for (const [nodeId, pid] of [["a-6379", 1], ["b-7001", 2], ["c-7002", 3]] as const) {
-      state.metricsServerMap.set(nodeId, { metricsURI: "", pid, lastSeen: 0 })
-      state.collectorKeys.set(nodeId, `key-${pid}`)
-    }
+    joinRecord(record, { owner: state, connectionId: "b-7001-db0", seed: { host: "b", port: 7001 } })
+    state.clients.set("a-6379-db0", { client: fakeClient() })
+    state.clients.set("b-7001-db0", { client: clusterClient, clusterId: record.clusterId })
 
     teardownConnection(state, "b-7001-db0")
 
     assert.strictEqual(clusterClient.close.mock.calls.length, 1)
-    assert.deepStrictEqual(killed.sort(), [2, 3])
-    assert.deepStrictEqual([...state.metricsServerMap.keys()], ["a-6379"])
-    assert.deepStrictEqual([...state.collectorKeys.keys()], ["a-6379"])
-    assert.strictEqual(state.clusterNodesRegistry.has("c1"), false)
-    assert.strictEqual(state.clusterCredentials.has("c1"), false)
-  })
-
-  it("does not prune the env owner's collectors", () => {
-    const killed: number[] = []
-    mock.method(process, "kill", (pid: number) => { killed.push(pid); return true })
-    mock.method(globalThis, "fetch", async () => new Response("{}", { status: 500 }))
-    mock.method(console, "warn", () => {})
-
-    const env = getEnvOwnerState()
-    env.clients.set("env-6379-db0", { client: fakeClient() })
-    env.metricsServerMap.set("other-7000", { metricsURI: "http://127.0.0.1:1", pid: 9, lastSeen: 0 })
-    try {
-      teardownConnection(env, "env-6379-db0")
-      assert.deepStrictEqual(killed, [])
-      assert.strictEqual(env.metricsServerMap.has("other-7000"), true)
-    } finally {
-      env.metricsServerMap.clear()
-      env.clients.clear()
-    }
+    assert.strictEqual(clusterRecordOf(state.identity, record.clusterId), undefined)
+    assert.deepStrictEqual([...state.clients.keys()], ["a-6379-db0"])
   })
 })

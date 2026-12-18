@@ -178,13 +178,13 @@ export function Cluster() {
           filteredRows.map((row) => (
             <ClusterNodeRow
               clusterId={clusterId!}
+              dataKey={row.dataKey}
               highlight={highlight}
               host={row.host}
               isGroupEnd={row.isGroupEnd}
               key={row.dataKey}
               nodeData={clusterData.data[row.dataKey]}
               port={row.port}
-              primaryConfig={row.primary}
               role={row.role}
               utilization={clusterData.utilization?.[row.dataKey]}
             />

@@ -1,100 +1,71 @@
-import { useEffect, useState } from "react"
+import { useEffect } from "react"
 import { useSelector } from "react-redux"
 import { AlertTriangle } from "lucide-react"
 import { TooltipProvider } from "@radix-ui/react-tooltip"
-import { MONITOR_ACTION, EPIC_FIELD_BOUNDS } from "@common/src/constants"
+import { MONITOR_ACTION } from "@common/src/constants"
 import { toNodeId } from "@common/src/connection-id.ts"
+import { formatDuration } from "@common/src/time-utils"
 import { ChartModal } from "../../ui/chart-modal"
 import { Button } from "../../ui/button"
-import { NumberInput } from "../../ui/number-input"
 import { Typography } from "../../ui/typography"
 import { TooltipIcon } from "../../ui/tooltip-icon"
-import type { RootState } from "@/store"
+import type { ReactNode } from "react"
 import { useAppDispatch } from "@/hooks/hooks"
-import { selectConfig } from "@/state/valkey-features/config/configSlice"
+import { collectorSettingsRequested, selectConfig } from "@/state/valkey-features/config/configSlice"
 import { monitorRequested, selectMonitorRunning, selectClusterMonitorRunning } from "@/state/valkey-features/monitor/monitorSlice"
-import { updateConfig } from "@/state/valkey-features/config/configSlice"
 
 interface HotKeysConfigModalProps {
   open: boolean
   onClose: () => void
-  // Connection identifier of the target (db-less nodeId also accepted:
-  // `toNodeId` is idempotent and the server ignores it for clusters), so the
-  // modal can be opened from outside the routed activity view (e.g. the
-  // monitor warning banner).
+  // The connectionId of a connection that this tab opened. The server rejects
+  // any other id. The monitor warning banner passes the connectionId of the
+  // monitor reply.
   connectionId: string
   clusterId?: string
 }
 
+const seconds = (ms: number | undefined) => (ms === undefined ? "—" : `${(ms / 1000).toLocaleString()} s`)
+const count = (n: number | undefined) => (n === undefined ? "—" : n.toLocaleString())
+const duration = (ms: number | undefined) => (ms === undefined ? "—" : formatDuration(ms))
+
+function SettingRow({ label, description, value }: { label: string; description: string; value: ReactNode }) {
+  return (
+    <div className="flex items-center justify-between">
+      <dt className="flex items-center gap-2">
+        <Typography variant="bodySm">{label}</Typography>
+        <TooltipIcon description={description} size={16} />
+      </dt>
+      <dd>
+        <Typography variant="bodySm">{value}</Typography>
+      </dd>
+    </div>
+  )
+}
+
+/**
+ * The MONITOR settings of the collector, read only, and the Start and Stop
+ * buttons of the shared MONITOR run. The operator sets the values in the
+ * collector file.
+ */
 export function HotKeysParamsModal({ open, onClose, connectionId, clusterId }: HotKeysConfigModalProps) {
   const dispatch = useAppDispatch()
-  // Config and monitor state are cluster-keyed for clusters, node-keyed otherwise.
-  const config = useSelector(selectConfig(clusterId ?? toNodeId(connectionId)))
-  const monitorRunning = useSelector((state: RootState) =>
-    clusterId ? selectClusterMonitorRunning(clusterId)(state) : selectMonitorRunning(toNodeId(connectionId))(state),
-  )
+  const targetId = clusterId ?? toNodeId(connectionId)
+  const config = useSelector(selectConfig(targetId))
+  const monitorRunning = useSelector(clusterId ? selectClusterMonitorRunning(clusterId) : selectMonitorRunning(targetId))
+  const settings = config?.monitoring
 
-  const [monitorDuration, setMonitorDuration] = useState(config?.monitoring?.monitoringDuration ?? 10000)
-  const [monitorInterval, setMonitorInterval] = useState(config?.monitoring?.monitoringInterval ?? 10000)
-  const [maxCommandsPerRun, setMaxCommandsPerRun] = useState(config?.monitoring?.maxCommandsPerRun ?? 1000000)
-  const [cutoffFrequency, setCutoffFrequency] = useState(config?.monitoring?.cutoffFrequency ?? 100)
-
+  // The dialog asks for the settings each time it opens. The epic sends the request.
   useEffect(() => {
-    if (config?.monitoring) {
-      setMonitorDuration(config.monitoring.monitoringDuration)
-      setMonitorInterval(config.monitoring.monitoringInterval)
-      setMaxCommandsPerRun(config.monitoring.maxCommandsPerRun)
-      setCutoffFrequency(config.monitoring.cutoffFrequency)
-    }
-  }, [config?.monitoring])
-
-  const hasConfigChanges =
-    config?.monitoring &&
-    (monitorDuration !== config.monitoring.monitoringDuration ||
-      monitorInterval !== config.monitoring.monitoringInterval ||
-      maxCommandsPerRun !== config.monitoring.maxCommandsPerRun ||
-      cutoffFrequency !== config.monitoring.cutoffFrequency)
+    if (open) dispatch(collectorSettingsRequested({ connectionId, ...(clusterId && { clusterId }) }))
+  }, [open, connectionId, clusterId, dispatch])
 
   const handleStart = () => {
-    if (hasConfigChanges) {
-      // Config changed: push it (with server-side retry) and start MONITOR on
-      // the config-succeeded nodes once the session resolves. On an
-      // already-running monitor the metrics process restarts it with the new
-      // settings, and the start rider is an idempotent no-op.
-      dispatch(updateConfig({
-        connectionId,
-        clusterId,
-        config: {
-          epics: {
-            monitor: {
-              monitoringDuration: monitorDuration,
-              monitoringInterval: monitorInterval,
-              maxCommandsPerRun,
-              cutoffFrequency,
-            },
-          },
-        },
-        monitorAction: MONITOR_ACTION.START,
-      }))
-    } else {
-      // No config change: a pure toggle needs no config session.
-      dispatch(monitorRequested({
-        connectionId,
-        clusterId,
-        monitorAction: MONITOR_ACTION.START,
-      }))
-    }
+    dispatch(monitorRequested({ connectionId, clusterId, monitorAction: MONITOR_ACTION.START }))
     onClose()
   }
 
-  const handleCancel = () => {
-    if (monitorRunning) {
-      dispatch(monitorRequested({
-        connectionId,
-        clusterId,
-        monitorAction: MONITOR_ACTION.STOP,
-      }))
-    }
+  const handleStop = () => {
+    dispatch(monitorRequested({ connectionId, clusterId, monitorAction: MONITOR_ACTION.STOP }))
     onClose()
   }
 
@@ -126,96 +97,46 @@ export function HotKeysParamsModal({ open, onClose, connectionId, clusterId }: H
             </Typography>
           </div>
 
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Typography variant="bodySm">Monitor Duration (ms)</Typography>
-              <TooltipIcon description="Duration in milliseconds during which monitoring data is collected." size={16} />
-            </div>
-            <NumberInput
-              aria-label="Monitor Duration"
-              max={EPIC_FIELD_BOUNDS.monitoringDuration.max}
-              min={EPIC_FIELD_BOUNDS.monitoringDuration.min}
-              onChange={setMonitorDuration}
-              step={1000}
-              style={{ width: "100px" }}
-              value={monitorDuration}
+          <dl className="flex flex-col gap-3">
+            <SettingRow
+              description="Duration during which monitoring data is collected."
+              label="Monitor Duration"
+              value={seconds(settings?.monitoringDuration)}
             />
-          </div>
+            <SettingRow
+              description="Delay between consecutive monitoring cycles."
+              label="Monitor Interval"
+              value={seconds(settings?.monitoringInterval)}
+            />
+            <SettingRow
+              description="Maximum number of commands captured during each monitoring cycle."
+              label="Max Commands Per Run"
+              value={count(settings?.maxCommandsPerRun)}
+            />
+            <SettingRow
+              description={"Minimum number of times a key must be accessed during a monitoring cycle"
+                + " to be considered hot. Keys accessed fewer times are filtered out."}
+              label="Cutoff Frequency"
+              value={count(settings?.cutoffFrequency)}
+            />
+            <SettingRow
+              description="The collector stops the shared run this long after its start, also when no user stops it."
+              label="Max Run Time"
+              value={duration(settings?.maxRunMs)}
+            />
+          </dl>
 
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Typography variant="bodySm">Monitor Interval (ms)</Typography>
-              <TooltipIcon description="Delay in milliseconds between consecutive monitoring cycles." size={16} />
-            </div>
-            <NumberInput
-              aria-label="Monitor Interval"
-              max={EPIC_FIELD_BOUNDS.monitoringInterval.max}
-              min={EPIC_FIELD_BOUNDS.monitoringInterval.min}
-              onChange={setMonitorInterval}
-              step={1000}
-              style={{ width: "100px" }}
-              value={monitorInterval}
-            />
-          </div>
-
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Typography variant="bodySm">Max Commands Per Run</Typography>
-              <TooltipIcon
-                description={"Maximum number of commands captured during each monitoring cycle."
-                  + " Higher values capture more data but use more memory."}
-                size={16}
-              />
-            </div>
-            <NumberInput
-              aria-label="Max Commands Per Run"
-              max={EPIC_FIELD_BOUNDS.maxCommandsPerRun.max}
-              min={EPIC_FIELD_BOUNDS.maxCommandsPerRun.min}
-              onChange={setMaxCommandsPerRun}
-              step={100000}
-              style={{ width: "140px" }}
-              value={maxCommandsPerRun}
-            />
-          </div>
-
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Typography variant="bodySm">Cutoff Frequency</Typography>
-              <TooltipIcon
-                description={"Minimum number of times a key must be accessed during a monitoring cycle"
-                  + " to be considered hot. Keys accessed fewer times are filtered out."}
-                size={16}
-              />
-            </div>
-            <NumberInput
-              aria-label="Cutoff Frequency"
-              max={EPIC_FIELD_BOUNDS.cutoffFrequency.max}
-              min={EPIC_FIELD_BOUNDS.cutoffFrequency.min}
-              onChange={setCutoffFrequency}
-              step={10}
-              style={{ width: "100px" }}
-              value={cutoffFrequency}
-            />
-          </div>
+          <Typography className="text-muted-foreground" variant="bodyXs">
+            Set in the collector file by the operator.
+            {config?.errorMessage && <> {config.errorMessage}</>}
+          </Typography>
 
           <div className="flex justify-end mt-2 gap-2">
-            <Button
-              disabled={!monitorRunning && !hasConfigChanges}
-              onClick={handleCancel}
-              size="sm"
-              type="button"
-              variant="ghost"
-            >
+            <Button disabled={!monitorRunning} onClick={handleStop} size="sm" type="button" variant="ghost">
               Stop
             </Button>
-            <Button
-              disabled={monitorRunning && !hasConfigChanges}
-              onClick={handleStart}
-              size="sm"
-              type="button"
-              variant="default"
-            >
-              {monitorRunning ? (hasConfigChanges ? "Apply & Restart" : "Started") : "Start"}
+            <Button disabled={monitorRunning} onClick={handleStart} size="sm" type="button" variant="default">
+              {monitorRunning ? "Started" : "Start"}
             </Button>
           </div>
         </div>

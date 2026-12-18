@@ -5,6 +5,20 @@ description: Track hot keys, big keys, slow logs, large requests, and large repl
 
 The Activity view provides real-time visibility into hot keys, big keys, and [command logs](https://valkey.io/commands/commandlog-get/) across your cluster.
 
+## Collector data and access
+
+The Activity data comes from the [collector](/configuration/collectors/) of the cluster or the node, which all users share. Each tab shows its data only when your own Valkey user passes the [access check](/configuration/collectors/#access-check) on every collected node:
+
+| Tab | Your user needs |
+|-----|-----------------|
+| Command Logs | `COMMANDLOG GET` |
+| Big Keys | `SCAN`, `DBSIZE`, `MEMORY USAGE`, `TYPE`, `TTL`, `OBJECT FREQ`, read access to all keys (`~*` or `%R~*`), and the database of the connection |
+| Hot Keys from hot slots | `CLUSTER SLOT-STATS`, `SCAN`, `OBJECT FREQ`, `MEMORY USAGE`, `TTL`, read access to all keys, and the database of the connection |
+| Hot Keys from MONITOR | `MONITOR`, `MEMORY USAGE`, `TTL` |
+| Start and stop MONITOR | `MONITOR` |
+
+When a tab does not pass, it shows the reason in place of the data, with the missing permission and the node, for example "no permissions to run the 'commandlog|get' command". A user with an ACL key pattern such as `~app:*`, or with ACL selectors, does not see big keys or hot keys from hot slots. When the collector does not scan the database of the connection, these two tabs show "The collector does not scan database N" (the `not-collected` state). An operator adds the database to `settings.databases` in the [collector file](/configuration/collectors/#format). The check runs again every 30 s while the page is open (the interval is `VALKEY_ADMIN_ACCESS_RECHECK_MS`).
+
 ## Hot Keys Monitoring
 
 Track the most frequently accessed keys in your cluster.
@@ -30,7 +44,9 @@ Uses the `CLUSTER SLOT-STATS` command to identify hot slots by CPU usage, networ
 - LFU eviction policy (`allkeys-lfu` or `volatile-lfu`) configured on the cluster
 - Cluster mode (not available for standalone instances)
 
-When all conditions are met, Valkey Admin queries each shard's slot statistics, identifies the hottest slots by `cpu-usec`, and resolves the keys within those slots. The number of hot keys returned can be adjusted using the configure button in the Activity view.
+The collector scans each primary on the `hotslots` schedule (every 1 min by default): it reads the slot statistics, finds the 50 hottest slots by `cpu-usec`, and stores the hottest keys in those slots for the database of each connection that it scans (`settings.databases`). The page shows the latest stored scan and sends no command to Valkey. The configure button sets how many of the stored keys the page shows, up to the `topN` of the collector (50 by default).
+
+The page uses hot slots when at least one collected primary meets the conditions. A primary that does not meet them is listed in the partial-data warning with the reason, for example "cluster-slot-stats-enabled is not yes on this node". The collector checks the conditions on each scan, so a change of `cluster-slot-stats-enabled` or `maxmemory-policy` shows within one scan, with no reconnect.
 
 :::note
 The access count shown for hot slots keys is the LFU logarithmic frequency (0–255), not a raw access count. A key accessed millions of times may show a frequency of ~70.
@@ -40,52 +56,52 @@ The access count shown for hot slots keys is the LFU logarithmic frequency (0–
 
 Uses the Valkey `MONITOR` command to capture all commands in real time, then aggregates key access frequency from the command stream. Works with any Valkey or Redis version, in both standalone and cluster modes.
 
-When you start monitoring, four settings control the sampling behavior:
+Five settings control the sampling behavior. The operator sets them in the `settings` block of the [collector file](/configuration/collectors/). The Monitoring dialog shows them as read-only text, and its **Start** button starts the shared run:
 
 - **Duration:** How long each sampling run captures commands (default: 10 seconds).
 - **Interval:** How long to wait between sampling runs (default: 10 seconds).
 - **Max Commands Per Run:** Maximum commands captured per cycle (default: 1,000,000). Lower values reduce memory usage on busy clusters.
 - **Cutoff Frequency:** Minimum access count for a key to be considered hot (default: 100). Lower values show more keys; higher values surface only the most active keys.
+- **Max Run Time:** How long the shared run continues after its start (default: 15 minutes). Then the collector stops it, also when no user stops it.
 
-This creates a repeating cycle: capture for *duration*, pause for *interval*, capture again. The hot keys displayed are from the most recent sampling run.
+This creates a repeating cycle: capture for *duration*, pause for *interval*, capture again, until a user stops the run or the *max run time* ends. The hot keys displayed are from the most recent sampling run.
 
-**Cluster behavior:**
-- **Web/Docker mode:** Monitoring starts on all primary nodes simultaneously.
-- **Desktop (Electron) mode:** Monitoring only starts on nodes you have explicitly connected to.
+One MONITOR run sees the commands of every database. The collector keeps the database of each command, and the tab counts only the commands of the connection's database. Rows from a version before this one have no database, and count as database 0. The size and the TTL of each key come from the collector's client of that database. For a database that is not in `settings.databases` of the [collector file](/configuration/collectors/), the collector has no such client, so the tab shows the counts with no size and no TTL, and a notice that says why.
 
-In both modes, hot keys are aggregated across all monitored nodes and sorted by access count.
+**One shared run.** The collector runs one MONITOR run on all its primaries, for all users. Any user whose access check allows `MONITOR` can start or stop it, and a stop ends the run for every user. The MONITOR banner shows who started the run and when, when it stops by itself, and who stopped the last one. A run that stopped at its max run time shows that reason. To continue after that, start the run again. Hot keys are aggregated across all primaries and sorted by access count.
 
 Valkey Admin counts each key under its exact bytes, so a key with a space or a newline counts as one key. A key that is not valid UTF-8 shows with `\x` escapes for the bytes that are not printable, as in the key browser. A key that contains a quote followed by a space (`" `) is counted under a wrong name, because the MONITOR client splits the line at that point.
 
-If some nodes are unreachable when monitoring starts, the reachable nodes still start (and apply any changed settings); monitoring is reported as running, and the failed nodes are listed in a separate partial-data warning.
+If some nodes are unreachable during a run, the other nodes still run; monitoring is reported as running, and the failed nodes are listed in a separate partial-data warning. Each run opens a new MONITOR connection to each node, so a node that comes back joins the next run.
 
 :::caution
 `MONITOR` has a performance impact on the server — it streams every command to the monitoring client. Best suited for short diagnostic sessions, not continuous monitoring.
 :::
 
-When hot slots requirements are not met, Valkey Admin prompts you to start monitoring to calculate hot keys.
+When no collected primary meets the hot slots requirements, or the connection is not a cluster, Valkey Admin prompts you to start monitoring to calculate hot keys.
 
 
 ## Big Keys
 
-Identify the largest keys in your keyspace by memory usage. Big Keys scans a sample of keys using `SCAN` and ranks them by `MEMORY USAGE`.
+Identify the largest keys in your keyspace by memory usage. The collector scans every key with `SCAN` and ranks them by `MEMORY USAGE`.
 
 ![Big Keys](../../../assets/monitoring_big_keys.png)
 
 ### How It Works
 
-The scan iterates through the keyspace up to a configurable limit and returns the top N largest keys. It does **not** walk the entire keyspace by default.
+The collector scans every key of each database in `settings.databases` (default `[0]`) on each primary, on the `bigkeys` schedule (every 10 min by default). It stores the `topN` largest keys of each node and database (50 by default). The tab shows the latest stored scan of the connection's database, with the time of the scan. Opening the tab or pressing Refresh sends no command to Valkey.
 
-For cluster connections, each primary node is scanned independently and results are merged into a single ranked list showing which node owns each key.
+For cluster connections, the keys of every primary are merged into one ranked list, which shows the node of each key. The scan time is the time of the oldest scan of the primaries.
+
+The operator sets the schedule and `topN` in the [collector file](/configuration/collectors/#format). See [Key scan fields](/configuration/metrics/#key-scan-fields) for the cost of a scan.
 
 ### Configuration
 
-Configure these settings using the configure button in the Activity view before starting a scan:
+The configure button in the Activity view shows the scan interval and the database, read only, and sets how many keys the tab shows:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| **Scan Limit** | `10,000` | Maximum keys to sample. Higher values are more thorough but slower. |
-| **Top N** | `50` | Number of largest keys to return. |
+| **Top N** | `50` | Number of largest keys to show. At most the `topN` of the collector. |
 
 ### Results
 
@@ -109,6 +125,8 @@ Access frequency requires an LFU eviction policy (`allkeys-lfu` or `volatile-lfu
 Command Logs ([`COMMANDLOG`](https://valkey.io/commands/commandlog-get/)) capture commands that exceed configured thresholds for execution time, request size, or reply size. They replace the legacy `SLOWLOG` interface and require Valkey 8.1+.
 
 Thresholds can be adjusted using the configure button in the Activity view, or via environment variables (see [Server Configuration](/configuration/server/)).
+
+Valkey Admin gives each user connection a random client name, and uses it to check each user's access. In a command log, such a name shows as `valkey_admin_…` in the command arguments (for example in `CLIENT SETNAME`), and it is masked in the data that the [MCP tools](/features/mcp/) return. Valkey Admin does not show these names to other users.
 
 ### Slow Commands
 

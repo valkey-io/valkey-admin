@@ -9,7 +9,7 @@ Valkey Admin is designed to work across multiple platforms with varying levels o
 
 Valkey Admin uses [Valkey GLIDE](https://github.com/valkey-io/valkey-glide) as its client library and works with all versions of Valkey. Some features require newer Valkey versions:
 
-When inspecting `CLIENT LIST` or `CLIENT INFO`, operators can identify Valkey Admin connections by the reported `lib-name`, for example `GlideJS(valkey-admin-web:1.2.0)` for the server or `GlideJS(valkey-admin-metrics-k8s:1.2.0)` for a Kubernetes metrics collector. The deployment suffix is `electron`, `web`, or `k8s`.
+When inspecting `CLIENT LIST` or `CLIENT INFO`, operators can identify Valkey Admin connections by the reported `lib-name`, for example `GlideJS(valkey-admin-web:1.2.0)` for the server or `GlideJS(valkey-admin-metrics-k8s:1.2.0)` for a collector in a Kubernetes pod. The deployment suffix is `electron`, `web`, or `k8s` (when the process runs in a pod, `KUBERNETES_SERVICE_HOST` is set).
 
 | Feature | Minimum Version | Additional Requirement |
 |---------|----------------|----------------------|
@@ -71,17 +71,15 @@ Running the web server directly on a host (bare metal or a VM, without a contain
 **Features:**
 - Web interface with all core features
 - Hot Keys monitoring and Command Logs (Valkey 8.0+/8.1+)
-- Pre-configured cluster connection via environment variables
+- Metrics collection from a [collector file](/configuration/collectors/)
 
 ### Kubernetes (Web Deployment)
 
-- **Support Method:** Sidecar pattern — metrics servers run inside each Valkey pod
-- **Recommended for:** Large clusters (50+ primaries)
+- **Support Method:** The Docker image in `DEPLOYMENT_MODE=Web`, with the collector file from a ConfigMap
+- **Recommended for:** Teams that run their Valkey clusters in Kubernetes
 
 **Features:**
-- Web interface with the key browser, Send Command and the cluster dashboard
-- Lower memory usage on the main Valkey Admin pod compared to Docker mode
-- The collector features are not available in this release: dashboard history (CPU and memory charts), the node dashboard, hot keys, big keys, command logs, Monitor and collector settings. See [Kubernetes deployment](/deployment/kubernetes/).
+- The same features as Docker. The collectors run in the app pod. See [Kubernetes deployment](/deployment/kubernetes/).
 
 ## Desktop vs Web Features
 
@@ -165,5 +163,5 @@ Pick the installation guide for your platform:
 
 - [Desktop](/deployment/desktop/) — native app for macOS and Linux
 - [Docker](/deployment/docker/) — web deployment on any host (and the WSL path on Windows)
-- [Kubernetes](/deployment/kubernetes/) — sidecar deployment for large clusters
+- [Kubernetes](/deployment/kubernetes/) — deployment in a Kubernetes cluster
 - [AWS ElastiCache](/deployment/aws-elasticache/) — managed Valkey on AWS

@@ -52,6 +52,8 @@ export const memoryQuerySchema = z.object({
   maxPoints: optionalInt({ min: 4, max: 600, abs: true }),
   since: optionalInt(),
   until: optionalInt(),
+  // The database of the key count. The default is 0.
+  db: optionalInt({ min: 0 }),
 })
 
 export const cpuQuerySchema = z.object({
@@ -59,11 +61,4 @@ export const cpuQuerySchema = z.object({
   tolerance: optionalNumber({ min: 0, max: 0.3, abs: true }),
   since: optionalInt(),
   until: optionalInt(),
-})
-
-// absent or invalid values fall back to the defaults defined in scanBigKeys
-export const bigKeysQuerySchema = z.object({
-  scanLimit: optionalInt({ min: 1, abs: true }),
-  topN: optionalInt({ min: 1, abs: true }),
-  batchSize: optionalInt({ min: 1, abs: true }),
 })

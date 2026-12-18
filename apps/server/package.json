@@ -10,7 +10,9 @@
     "test": "npx tsx --test src/__tests__/**/*.test.ts",
     "test:watch": "npx tsx --test --watch src/__tests__/**/*.test.ts",
     "test:coverage": "npx tsx --test --experimental-test-coverage src/__tests__/**/*.test.ts",
-    "test:integration": "npx tsx --test 'src/__integration__/**/*.integration.test.ts'"
+    "test:integration": "npx tsx --test 'src/__integration__/*.integration.test.ts'",
+    "test:integration:failover": "npx tsx --test --test-concurrency=1 'src/__integration__/failover/*.integration.test.ts'",
+    "test:e2e": "npx tsx --test --test-concurrency=1 'src/__e2e__/**/*.e2e.test.ts'"
   },
   "dependencies": {
     "@valkey/valkey-glide": "^2.5.2",
@@ -22,7 +24,9 @@
     "p-limit": "^6.1.0",
     "ramda": "^0.31.3",
     "valkey-common": "*",
-    "ws": "^8.18.3"
+    "ws": "^8.18.3",
+    "yaml": "^2.8.1",
+    "zod": "^4.3.5"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",

@@ -1,5 +1,5 @@
 import net from "node:net"
-import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { beforeAll, describe, expect, it } from "vitest"
 import { calculateHotKeysFromMonitor } from "../analyzers/calculate-hot-keys.js"
 import { collectLogs, connectMonitor } from "../effects/monitor-stream.js"
 import { toDisplayKey } from "../utils/valkey-bytes.js"
@@ -30,36 +30,18 @@ const sendRaw = (port, commands) => new Promise((resolve, reject) => {
 })
 
 describe.skipIf(!bed)("MONITOR arguments on a real Valkey node", () => {
-  const saved = {}
-  const env = {
-    VALKEY_HOST: "127.0.0.1",
-    VALKEY_PORT: String(bed?.standalonePort),
-    VALKEY_USERNAME: "va_collector",
-    VALKEY_PASSWORD: bed?.collectorPassword,
-    VALKEY_AUTH_TYPE: "password",
-    VALKEY_TLS: "false",
-  }
   let rows
 
   beforeAll(async () => {
-    for (const [name, value] of Object.entries(env)) {
-      saved[name] = process.env[name]
-      process.env[name] = value
-    }
-    const handle = await connectMonitor()
+    const handle = await connectMonitor({
+      host: "127.0.0.1", port: bed.standalonePort, username: "va_collector", password: bed.collectorPassword,
+    })
     const collected = collectLogs(handle, { monitoringDuration: 1500, maxCommandsPerRun: 1000 })
     await new Promise((r) => setTimeout(r, 200))
     const keys = [Buffer.from("hot key"), Buffer.from("a\nb"), Buffer.from([0xff, 0xfe]), Buffer.from("q\"\\")]
     await sendRaw(bed.standalonePort, keys.flatMap((key) => [["SET", key, "v"], ["GET", key]]))
     rows = await collected
   }, 20_000)
-
-  afterAll(() => {
-    for (const [name, value] of Object.entries(saved)) {
-      if (value === undefined) delete process.env[name]
-      else process.env[name] = value
-    }
-  })
 
   it("keeps each argument separate, also when it has a space", () => {
     const sets = rows.filter((row) => row.args?.[0] === "SET")

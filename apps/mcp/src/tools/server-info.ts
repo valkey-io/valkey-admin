@@ -26,7 +26,8 @@ const errorPayloadSchema = z.object({
 // Requests the dashboard data and turns an error reply into a thrown error, marking "not ready" errors as retryable.
 const fetchServerInfo = async (admin: AdminClient) => {
   const payload: StatsRequestPayload = { connectionId: admin.connectionId }
-  const reply = await admin.request(
+  const reply = await admin.requestWithAccess(
+    { page: "nodeDashboard", feature: "nodeDashboard" },
     VALKEY.STATS.setData,
     () => ({ ...payload }),
     [VALKEY.STATS.setData, VALKEY.STATS.setError],

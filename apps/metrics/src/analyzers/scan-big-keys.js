@@ -1,12 +1,21 @@
 import { Heap } from "heap-js"
-import { Batch, Decoder } from "@valkey/valkey-glide"
+import { Batch, ClusterBatch, Decoder } from "@valkey/valkey-glide"
 import { toDisplayKey, toDisplayText } from "../utils/valkey-bytes.js"
 import { VALKEY_CLIENT } from "../../../../common/src/constants.js"
 
-export const scanBigKeys = async (client, { scanLimit = 10000, topN = 50, batchSize = VALKEY_CLIENT.PIPELINE_CHUNK_SIZE } = {}) => {
+/**
+ * Scan one node for its largest keys: every key of the client's database.
+ *
+ * With `route`, the client is a cluster client: every command and batch goes
+ * to that node, and the batches are `ClusterBatch`. With no route, the client
+ * is a standalone client.
+ */
+export const scanBigKeys = async (client, { topN = 50, batchSize = VALKEY_CLIENT.PIPELINE_CHUNK_SIZE, route } = {}) => {
   const heap = new Heap((a, b) => a.sizeBytes - b.sizeBytes)
+  const routed = route ? { route } : {}
+  const newBatch = () => (route ? new ClusterBatch(false) : new Batch(false))
 
-  const totalKeys = Number(await client.customCommand(["DBSIZE"]))
+  const totalKeys = Number(await client.customCommand(["DBSIZE"], routed))
 
   let cursor = "0"
   let scanned = 0
@@ -16,20 +25,20 @@ export const scanBigKeys = async (client, { scanLimit = 10000, topN = 50, batchS
     // goes back to Valkey as the same bytes.
     const [nextCursor, keys] = await client.customCommand(
       ["SCAN", cursor, "COUNT", batchSize.toString()],
-      { decoder: Decoder.Bytes },
+      { decoder: Decoder.Bytes, ...routed },
     )
     cursor = nextCursor.toString()
 
     if (keys.length === 0) continue
 
     // Pipeline all per-key commands in a single round trip
-    const batch = new Batch(false)
+    const batch = newBatch()
     for (const key of keys) {
       batch.customCommand(["MEMORY", "USAGE", key, "SAMPLES", "5"])
       batch.customCommand(["TYPE", key])
       batch.customCommand(["TTL", key])
     }
-    const results = await client.exec(batch, undefined, { decoder: Decoder.Bytes })
+    const results = await client.exec(batch, undefined, { decoder: Decoder.Bytes, ...routed })
 
     for (let i = 0; i < keys.length; i++) {
       const [sizeBytes, type, ttl] = results.slice(i * 3, i * 3 + 3)
@@ -44,21 +53,20 @@ export const scanBigKeys = async (client, { scanLimit = 10000, topN = 50, batchS
 
       scanned++
     }
-    // scanLimit controls how many keys are scanned, not how many are returned
-  } while (cursor !== "0" && scanned < scanLimit)
+  } while (cursor !== "0")
 
   // topN keys returned in descending order of sizeBytes
   const topKeys = heap.toArray().sort((a, b) => b.sizeBytes - a.sizeBytes)
 
   // Pipeline OBJECT FREQ for all top keys
-  const freqBatch = new Batch(false)
+  const freqBatch = newBatch()
   for (const entry of topKeys) {
     freqBatch.customCommand(["OBJECT", "FREQ", entry.key])
   }
 
   let freqResults
   try {
-    freqResults = await client.exec(freqBatch)
+    freqResults = await client.exec(freqBatch, undefined, routed)
   } catch {
     freqResults = null
   }

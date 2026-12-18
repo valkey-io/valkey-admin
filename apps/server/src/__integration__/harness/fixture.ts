@@ -46,3 +46,10 @@ export const standaloneConnectionDetailsAs = (
   ...defaultStandaloneConnectionDetails(db),
   ...user,
 })
+
+/**
+ * A user with the key pattern `~app:*`, so the key gate of the collector
+ * access check denies big keys. Created by `cluster_init.sh` and by the
+ * standalone node's `--user` arguments.
+ */
+export const KEYSCOPED_USER = { username: "keyscoped", password: "keyscoped" }

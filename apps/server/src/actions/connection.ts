@@ -3,9 +3,8 @@ import { EndpointType, buildConnectionId, normalizeEndpoint } from "valkey-commo
 import { VALKEY } from "valkey-common"
 import { connectToValkey, proveCredentials, teardownConnection, type ProbedTopology } from "../connection"
 import { unsubscribe, getWatcherCount, scopedId } from "../node-watchers"
-import { bindConnection, connectedNodesFor, scheduleRelease, unbindConnection } from "../socket-binding"
-import { findOwnerState, getOwnerState, identityOf, ownerStatesWithIdentity, removeOwnerStateIfUnused } from "../owner"
-import { findClusterOwner } from "../cluster-owner"
+import { bindConnection, scheduleRelease, unbindConnection } from "../socket-binding"
+import { findOwnerState, getOwnerState, removeOwnerStateIfUnused } from "../owner"
 import { type Deps, withDeps } from "./utils"
 import { setClusterDashboardData } from "../set-dashboard-data"
 
@@ -44,33 +43,6 @@ const isPasswordAuth = (details: ConnectionDetails) =>
 
 export const CONNECTION_ID_MISMATCH_MESSAGE =
   "Connection id does not match the host and port. Edit the connection and connect again."
-
-/**
- * The owner for a connection that just passed AUTH against `endpoint`.
- *
- * Standalone: this identity on this endpoint. Cluster: the owner of the same
- * identity whose registry lists this node and whose seed the node's topology
- * lists back (`findClusterOwner`); otherwise a new owner seeded here. A second
- * owner for one cluster is allowed (it costs a second set of collectors) and
- * is logged, because it can also mean a node that reports a false clusterId.
- */
-const pickOwnerState = (details: ConnectionDetails, endpoint: ReturnType<typeof normalizeEndpoint>, probed: ProbedTopology) => {
-  if (probed.cluster) {
-    const identity = identityOf(details)
-    const candidates = ownerStatesWithIdentity(identity)
-    const joined = findClusterOwner(probed.clusterId, endpoint, probed.discoveredClusterNodes, candidates)
-    if (joined) return joined
-    const others = candidates.filter((state) => state.clusterNodesRegistry.has(probed.clusterId))
-    if (others.length > 0) {
-      console.warn(
-        `Cluster ${probed.clusterId}: ${endpoint.host}:${endpoint.port} did not join ${others.map((o) => o.ownerKey).join(", ")} `
-          + "(the node is not in that owner's topology, or that owner's seed is not in this node's topology). "
-          + "Creating a separate owner for it.",
-      )
-    }
-  }
-  return getOwnerState(details, endpoint)
-}
 
 export const connectPending = withDeps<Deps, void>(
   async ({ ws, action, binding }) => {
@@ -114,14 +86,12 @@ export const connectPending = withDeps<Deps, void>(
       return
     }
 
-    const ownerState = pickOwnerState(connectionDetails, endpoint, probed)
+    // The owner is this identity on the endpoint that the probe proved. A
+    // cluster connection shares its cluster's topology through the cluster
+    // record, never an owner.
+    const ownerState = getOwnerState(connectionDetails, endpoint)
     const { ownerKey } = ownerState
-    const client = await connectToValkey(
-      { ...ownerState, connectedNodesByCluster: connectedNodesFor(binding, ownerKey) },
-      ws,
-      payload,
-      { probed, endpoint },
-    )
+    const client = await connectToValkey(ownerState, ws, payload, { probed, endpoint })
     if (!client) {
       // The connect failed after AUTH (for example a bad database index).
       removeOwnerStateIfUnused(ownerState)
@@ -167,12 +137,10 @@ export const resetConnection = withDeps<Deps, void>(
 )
 
 export const closeConnection = withDeps<Deps, void>(
-  async ({ ws, clients, action, connectedNodesByCluster, ownerKey, ownerState, binding }) => {
+  async ({ ws, action, ownerKey, ownerState, binding }) => {
     // Resolved against a bound connection, so the owner is known.
     if (ownerKey === undefined) return
     const { connectionId } = action.payload
-    const connection = clients.get(connectionId)
-    const clusterId = connection?.clusterId
 
     unbindConnection(binding, connectionId)
     unsubscribe(scopedId(ownerKey, connectionId), ws)
@@ -182,14 +150,6 @@ export const closeConnection = withDeps<Deps, void>(
       type: VALKEY.CONNECTION.closeConnectionFulfilled,
       payload: { connectionId },
     }))
-
-    const nodes = connectedNodesByCluster.get(clusterId!)
-    // Remove node from this socket's cluster map accordingly
-    if (clusterId && nodes) {
-      const index = nodes.indexOf(connectionId)
-      if (index !== -1) nodes.splice(index, 1)
-      if (nodes.length === 0) connectedNodesByCluster.delete(clusterId)
-    }
 
     // Don't tear down a connection another socket of the same owner still uses
     if (getWatcherCount(scopedId(ownerKey, connectionId)) > 0) return

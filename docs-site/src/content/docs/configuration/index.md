@@ -3,7 +3,7 @@ title: Configuration
 description: Runtime, build-time, and code-level configuration for the Valkey Admin server, metrics, and frontend processes
 ---
 
-Valkey Admin is composed of three processes — a **server** that handles WebSocket and orchestrator traffic, one or more **metrics** processes that sample a Valkey node, and a **frontend** Vite/Electron client. Together with the shared `common` package they expose three kinds of configuration:
+Valkey Admin is composed of three processes — a **server** that handles WebSocket and orchestrator traffic, one **metrics** collector process for each entry of the collector file, and a **frontend** Vite/Electron client. Together with the shared `common` package they expose three kinds of configuration:
 
 - **Environment variables** read at startup from `process.env`
 - **YAML config** loaded by the metrics process from `config.yml`
@@ -15,8 +15,9 @@ This section documents every knob the application actually reads, what it does, 
 
 | Process | Purpose | Docs |
 |---|---|---|
-| `apps/server` | Express + WebSocket server, metrics orchestrator | [Server](/configuration/server/) |
-| `apps/metrics` | Per-node metrics collector that registers with the server | [Metrics](/configuration/metrics/) |
+| `apps/server` | Express + WebSocket server, collector supervisor | [Server](/configuration/server/) |
+| `apps/metrics` | The collector of one cluster or standalone node, which registers with the server | [Metrics](/configuration/metrics/) |
+| Collector file | The operator's list of collectors, read by the server | [Collectors](/configuration/collectors/) |
 | `apps/frontend` | React/Vite client (browser or Electron) | [Frontend](/configuration/frontend/) |
 | `apps/mcp` | Optional read-only MCP server for AI assistants, started by the server in Web mode | [MCP Server](/configuration/server/#mcp-server) |
 | `common` | Shared constants compiled into both server and frontend | [Shared constants](/configuration/shared/) |
@@ -32,17 +33,10 @@ The server reads everything from environment variables at startup. There is no c
 What it cares about:
 
 - Its own listen port (`PORT`).
-- Which mode to run in (`DEPLOYMENT_MODE`).
-   - **You usually do not set this yourself.** The application picks it for you. **Kubernetes is the exception** — your pod spec must export `DEPLOYMENT_MODE=K8` explicitly (see [`examples/k8s/app.yaml`](https://github.com/valkey-io/valkey-admin/blob/main/examples/k8s/app.yaml)).
-   - Accepted values:
-      - `Electron` — spawns a metrics child only for nodes the UI explicitly connects to (Desktop default)
-      - `Web` — spawns metrics children for every cluster node on first successful connection (Docker default)
-      - `K8` — does not spawn children; expects externally-managed metrics sidecars to self-register via `/orchestrator/register` (Kubernetes)
-   - **Note**: In `Web` and `K8` modes, set `VALKEY_HOST` / `VALKEY_PORT` plus the rest of the `VALKEY_*` credential variables so the server can discover cluster nodes on its own.
-   - See [Picking a Mode](/configuration/server/#picking-a-mode) for the full breakdown.
-- In `Electron` and `Web` modes the server **spawns** a metrics child process per node. It copies its own environment into the child and overrides a handful of values (`VALKEY_HOST`, `VALKEY_PORT`, credentials, `DATA_DIR`, `CONFIG_PATH`, `CONNECTION_ID`) so each child knows which node it is sampling. The server runs one child per node for each Valkey identity connected to it, and gives each child the data directory `<DATA_DIR>/<owner>/<nodeId>` and the settings file `<DATA_DIR>/<owner>/config.yml` of its identity.
+- Which mode to run in (`DEPLOYMENT_MODE`): `Electron` (desktop default) or `Web` (Docker and Kubernetes). `K8` is an old name for `Web`. See [Picking a Mode](/configuration/server/#picking-a-mode).
+- The [collector file](/configuration/collectors/) (`VALKEY_ADMIN_COLLECTORS_FILE`). The server starts one collector child for each entry, at start-up. It copies its own environment into the child without the secrets, and adds the collector entry, the data directory `<DATA_DIR>/collectors/<name>` and a new key. User connections never start a collector.
 
-In short: configure the server, and most of its settings flow through to the metrics children automatically.
+In short: configure the server and the collector file, and the collectors get the rest from the server.
 
 ### Metrics
 
@@ -57,7 +51,7 @@ The metrics process has **two** sources of configuration, and they layer on top 
    - `LOG_LEVEL` and `LOG_FORMAT` override the matching fields under `logging`
    - `DEBUG_METRICS` overrides the top-level `debug_metrics` flag
 
-Connection details (`VALKEY_HOST`, `VALKEY_PORT`, credentials, TLS, AWS/IAM settings) come **only** from environment variables — the YAML never carries them, because in normal mode they are injected by the server when it spawns the child.
+Connection details (the seed, the collector account, TLS, AWS/IAM settings) come **only** from the collector file, through the `VALKEY_ADMIN_COLLECTOR_*` variables that the server sets. The YAML never carries them.
 
 ### Frontend
 

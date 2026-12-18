@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, it, mock } from "node:test"
 import assert from "node:assert"
 import { DEPLOYMENT_TYPE } from "valkey-common"
+import { setCollectorEntries } from "../child-env"
 import {
   MCP_ENABLED_ENV,
   MCP_TARGETS_ENV,
   MCP_TOKEN_ENV,
+  mcpChildEnv,
   proxyMcpRequest,
   startMcpServer
 } from "../mcp-process"
@@ -92,5 +94,19 @@ describe("MCP server process", () => {
 
     assert.strictEqual(proxyStatus(), 503)
     assert.match(String(warnings.mock.calls[0]?.arguments[0]), /ignored in the desktop app/)
+  })
+
+  it("gives the MCP child no collector password and no user credentials", () => {
+    const env = {
+      HOME: "/home/app", VALKEY_USERNAME: "u", VALKEY_PASSWORD: "p", PROD_COLLECTOR_PASSWORD: "collector-secret", PATH: "/bin",
+    }
+    setCollectorEntries([{ auth: { type: "password", passwordEnv: "PROD_COLLECTOR_PASSWORD" } } as never])
+    try {
+      const child = mcpChildEnv(env)
+      assert.deepStrictEqual(child, { HOME: "/home/app", PATH: "/bin" })
+    } finally {
+      setCollectorEntries([])
+    }
+    assert.strictEqual(mcpChildEnv(env).PROD_COLLECTOR_PASSWORD, "collector-secret")
   })
 })

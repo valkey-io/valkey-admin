@@ -42,52 +42,30 @@ $ docker run -d --name valkey-admin -p 8080:8080 valkey/valkey-admin
 
 Then open `http://localhost:8080` in your browser and connect to your Valkey instance.
 
-### Pre-configured connection
+### Metrics collection
 
-Start with a pre-configured Valkey connection so metrics collection begins immediately:
+The dashboard history, hot keys, big keys, command logs, MONITOR and OTel export come from collectors. List them in a collector file, and keep each password in a file or an environment variable:
+
+```yaml
+# collectors.yml
+collectors:
+  - name: prod
+    seed: { host: your-valkey-host, port: 6379 }
+    tls: { enabled: true }
+    auth: { type: password, username: va_collector, passwordEnv: PROD_COLLECTOR_PASSWORD }
+```
 
 ```console
-$ docker run -d --name valkey-admin -p 8080:8080 \
-  -e VALKEY_HOST=your-valkey-host \
-  -e VALKEY_PORT=6379 \
-  -e VALKEY_USERNAME=default \
-  -e VALKEY_PASSWORD=your-password \
-  -e VALKEY_TLS=true \
+$ docker run -d --name valkey-admin -p 127.0.0.1:8080:8080 \
+  -e VALKEY_ADMIN_COLLECTORS_FILE=/etc/valkey-admin/collectors.yml \
+  -e PROD_COLLECTOR_PASSWORD=your-collector-password \
+  -e DATA_DIR=/data \
+  -v /path/to/collectors.yml:/etc/valkey-admin/collectors.yml:ro \
+  -v valkey-admin-data:/data \
   valkey/valkey-admin
 ```
 
-### AWS ElastiCache with IAM authentication
-
-```console
-$ docker run -d --name valkey-admin -p 8080:8080 \
-  -e VALKEY_HOST=your-cluster-endpoint \
-  -e VALKEY_PORT=6379 \
-  -e VALKEY_USERNAME=your-iam-user \
-  -e VALKEY_AUTH_TYPE=iam \
-  -e VALKEY_TLS=true \
-  -e VALKEY_AWS_REGION=us-west-1 \
-  -e VALKEY_REPLICATION_GROUP_ID=your-replication-group-id \
-  valkey/valkey-admin
-```
-
-### GCP Memorystore for Valkey with IAM authentication
-
-Runs with Application Default Credentials (Workload Identity in GKE, the metadata
-server on GCE, or a mounted `GOOGLE_APPLICATION_CREDENTIALS` key file locally).
-No password is supplied — the token is minted and rotated automatically. TLS with
-certificate verification is required for `gcp-iam`, so provide the instance's
-server CA via `VALKEY_CA_CERT_PATH`.
-
-```console
-$ docker run -d --name valkey-admin -p 8080:8080 \
-  -e VALKEY_HOST=your-instance-endpoint \
-  -e VALKEY_PORT=6379 \
-  -e VALKEY_AUTH_TYPE=gcp-iam \
-  -e VALKEY_TLS=true \
-  -e VALKEY_CA_CERT_PATH=/etc/valkey/tls/valkey-ca.pem \
-  -v /path/to/valkey-ca.pem:/etc/valkey/tls/valkey-ca.pem:ro \
-  valkey/valkey-admin
-```
+Create the collector account on every node first. ElastiCache with IAM (`auth: { type: iam, ... }`) and Memorystore with GCP IAM (`auth: { type: gcp-iam }`) work too. See [Collectors](https://valkey-admin.valkey.io/configuration/collectors/) for the account, the access check and the examples. Each user sees collector data only after an access check with that user's own Valkey account.
 
 ### Environment variables
 
@@ -95,28 +73,26 @@ Here are all the relevant environment variables for configuration
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `DEPLOYMENT_MODE` | Deployment mode (`Web`, `K8`) | `Web` |
+| `DEPLOYMENT_MODE` | Deployment mode. `K8` is an old name for `Web` | `Web` |
+| `VALKEY_ADMIN_COLLECTORS_FILE` | Path of the collector file. With no file, no collector runs | — |
+| `VALKEY_ADMIN_ACCESS_RECHECK_MS` | How often the access check of an open page runs again (minimum `5000`) | `30000` |
+| `DATA_DIR` | Directory for collector data. Mount a volume to keep the history | `apps/server/data` |
 | `PORT` | Server port | `8080` |
 | `VALKEY_ADMIN_ALLOWED_WS_ORIGINS` | Comma-separated origins allowed to open the WebSocket. Set it when users open the UI through a DNS name. Unset: same-origin only, and the `Host` header must be `localhost` or an IP address | — |
 | `VALKEY_ADMIN_ALLOW_ANY_HOST` | `true` turns off the local-`Host` rule above. Leaves the server open to DNS rebinding; prefer the allowlist | — |
-| `VALKEY_HOST` | Pre-configured Valkey host | — |
-| `VALKEY_PORT` | Pre-configured Valkey port | `6379` |
-| `VALKEY_USERNAME` | Valkey username | — |
-| `VALKEY_PASSWORD` | Valkey password | — |
-| `VALKEY_TLS` | Enable TLS | `false` |
-| `VALKEY_VERIFY_CERT` | Verify the server's TLS certificate; set `false` to disable (not allowed for `gcp-iam`) | `true` |
 | `VALKEY_CA_CERT_PATH` | Path to a PEM CA cert used to verify the server's TLS certificate. The only CA source; required for `gcp-iam` | — |
-| `VALKEY_AUTH_TYPE` | Authentication type (`password`, `iam`, `gcp-iam`) | `password` |
-| `HOT_KEYS_COUNT` | Maximum hot keys returned per query | `50` |
+| `HOT_KEYS_COUNT` | Hot keys returned by a query that names no count. Every count is limited to 500 | `50` |
 | `COMMAND_LOGS_COUNT` | Maximum command log entries returned per query | `100` |
 | `KEY_VALUE_SIZE_LIMIT_BYTES` | Max value size (bytes) shown in the Key Browser before a size warning. Does not apply to hash, list, set and sorted set keys, which are paginated | `2048` |
-| `CONFIG_PATH` | Path to custom metrics config.yml | — |
-| `METRICS_OTEL_ENABLED` | `true` turns on OTLP export of memory, keyspace and CPU metrics from every metrics collector. `OTEL_SDK_DISABLED=true` turns it off again. See [OpenTelemetry Export](https://valkey-admin.valkey.io/features/otel-export/) | — |
+| `CONFIG_PATH` | Path to a custom base metrics config.yml | — |
+| `METRICS_OTEL_ENABLED` | `true` turns on OTLP export of memory, keyspace and CPU metrics from every collector. `OTEL_SDK_DISABLED=true` turns it off again. See [OpenTelemetry Export](https://valkey-admin.valkey.io/features/otel-export/) | — |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Base URL of the OTLP/HTTP receiver, for example `http://otel-collector:4318` | `http://localhost:4318` |
+
+The server no longer reads `VALKEY_HOST`, `VALKEY_PORT`, `VALKEY_USERNAME`, `VALKEY_PASSWORD`, `VALKEY_TLS` and the other `VALKEY_*` connection variables. It logs a warning when they are set. The MCP server still reads some of them.
 
 ### Custom metrics configuration
 
-Mount a custom `config.yml` to adjust collection intervals and data retention:
+The `settings` block of a collector entry sets the collection intervals and the data retention of that collector. Mount a custom `config.yml` to change the defaults of all collectors:
 
 ```console
 $ docker run -d --name valkey-admin -p 8080:8080 \

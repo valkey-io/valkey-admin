@@ -8,12 +8,14 @@ import {
   toNodeId
 } from "valkey-common"
 import * as R from "ramda"
-import { withDeps, Deps, collectorFeaturesDisabled, collectorFetch, collectorTargetFor, KUBERNETES_METRICS_UNAVAILABLE } from "./utils"
+import { withDeps, Deps } from "./utils"
+import { denialText, featureGate, readAllNodes, type AccessDenied } from "../user-collectors"
 
-// Scan-policy defaults, always forwarded to the metrics nodes.
-// batchSize is left to the metrics layer's own default.
+/** The keys of a reply when the request names no `topN`. */
 const DEFAULT_TOP_N = 50
-const DEFAULT_SCAN_LIMIT = 10000
+
+/** One node's stored scan, from the collector. `scannedAt` is null before the first scan. */
+type NodeBigKeys = BigKeysResponse
 
 const sendBigKeysFulfilled = (
   ws: WebSocket,
@@ -38,8 +40,9 @@ const sendBigKeysError = (
   nodeId: string,
   error: unknown,
   clusterId?: unknown,
+  denied?: AccessDenied,
 ) => {
-  console.error(error)
+  if (!denied) console.error(error)
   ws.send(
     JSON.stringify({
       type: VALKEY.BIGKEYS.bigKeysError,
@@ -47,89 +50,67 @@ const sendBigKeysError = (
         ...(typeof clusterId === "string" && clusterId && { clusterId }),
         nodeId,
         error: error instanceof Error ? error.message : String(error),
+        ...(denied && { errorKind: "collector-access", accessState: denied.state }),
       },
     }),
   )
 }
 
+/**
+ * The stored big keys of the connection's database, from every collected
+ * node. The collector scans on its own schedule, so a request sends no
+ * command to Valkey. `topN` is at most the `topN` that the collector stores.
+ */
 export const bigKeysRequested = withDeps<Deps, void>(
-  async ({ ws, metricsServerMap, action, clusterNodesRegistry, ownerState }) => {
-    const { connectionId, clusterId, scanLimit, topN } = action.payload
-    if (collectorFeaturesDisabled()) {
-      sendBigKeysError(ws, toNodeId(connectionId), KUBERNETES_METRICS_UNAVAILABLE, clusterId)
+  async ({ ws, action, ownerState }) => {
+    const { connectionId, clusterId, topN } = action.payload
+    const isCluster = typeof clusterId === "string" && clusterId !== ""
+    const standaloneNodeId = toNodeId(connectionId)
+
+    const gate = await featureGate(ws, ownerState, connectionId, "bigKeys")
+    if ("denied" in gate) {
+      sendBigKeysError(ws, standaloneNodeId, new Error(denialText(gate.denied)), clusterId, gate.denied)
       return
     }
 
-    // Resolve once so every node and the merge cap use the same value.
-    const effectiveTopN = Number(topN) || DEFAULT_TOP_N
-    const effectiveScanLimit = Number(scanLimit) || DEFAULT_SCAN_LIMIT
-
-    const nodes =
-      typeof clusterId === "string"
-        ? clusterNodesRegistry.get(clusterId)
-        : undefined
-
-    const nodeIds = nodes ? Object.keys(nodes) : [toNodeId(connectionId)]
-
-    const promises = nodeIds.map(async (nodeId: string) => {
-      const target = collectorTargetFor(nodeId, metricsServerMap, ownerState)
-      if (!target.uri) {
-        console.warn("Metrics server not started for node: ", nodeId)
-        return { nodeId, error: "Metrics server not started" } as NodeError
-      }
-      try {
-        console.debug("[Big keys] Fetching /big-keys for node:", nodeId)
-        const response = await collectorFetch(target, "GET", "/big-keys", {
-          scanLimit: effectiveScanLimit,
-          topN: effectiveTopN,
-        }, undefined, { timeoutMs: null })
-        if (!response.ok) {
-          const errorBody = await response.json() as { error?: string }
-          return { nodeId, error: errorBody.error ?? `HTTP ${response.status}` } as NodeError
-        }
-        return await response.json() as BigKeysResponse
-      } catch (error) {
-        return { nodeId, error: error instanceof Error ? error.message : String(error) } as NodeError
-      }
-    })
-
-    const settled = await Promise.all(promises)
-    const results = settled.filter((r): r is BigKeysResponse => !!r && "keys" in r)
-    const nodeErrors = settled.filter((r): r is NodeError => !!r && "error" in r)
-
+    const db = ownerState!.clients.get(connectionId)?.db ?? 0
+    let reads
+    try {
+      reads = await readAllNodes<NodeBigKeys>(gate.handle, ownerState!, connectionId, "big-keys", { db })
+    } catch (error) {
+      sendBigKeysError(ws, standaloneNodeId, error, clusterId)
+      return
+    }
+    const results = reads.flatMap((r) => ("data" in r ? [{ ...r.data, nodeId: r.nodeId }] : []))
+    const nodeErrors: NodeError[] = reads.flatMap((r) => ("error" in r ? [{ nodeId: r.nodeId, error: r.error }] : []))
     if (results.length === 0) {
-      if (nodes) {
-        const emptyResponse: BigKeysResponse = { keys: [], scanned: 0, totalKeys: 0, nodeId: "", scannedAt: Date.now() }
-        sendBigKeysFulfilled(ws, { clusterId: clusterId as string }, emptyResponse, nodeErrors)
-        return
-      }
-      const nodeId = toNodeId(connectionId)
-      if (nodeErrors[0]) {
-        sendBigKeysError(ws, nodeId, nodeErrors[0].error)
-      } else {
-        const emptyResponse: BigKeysResponse = { keys: [], scanned: 0, totalKeys: 0, nodeId, scannedAt: Date.now() }
-        sendBigKeysFulfilled(ws, { nodeId }, emptyResponse)
-      }
+      sendBigKeysError(ws, standaloneNodeId, nodeErrors[0]?.error ?? "No big keys data", clusterId)
       return
     }
 
-    if (!nodes) {
-      // Tag each key with the node it came from so the UI can show which node it belongs to.
-      const single = results[0]
-      const keys = single.keys.map((k) => ({ ...k, nodeId: single.nodeId }))
-      sendBigKeysFulfilled(ws, { nodeId: toNodeId(connectionId) }, { ...single, keys })
-      return
-    }
+    // Every node has the same settings. Resolve the cap once so every node and the merge use the same value.
+    const { maxTopN, intervalMs } = results[0]
+    const limit = Math.min(Number(topN) || DEFAULT_TOP_N, maxTopN ?? Infinity)
+    const replyId: AggregateReplyId = isCluster ? { clusterId: clusterId as string } : { nodeId: standaloneNodeId }
+    const targetNodeId = isCluster ? clusterId as string : standaloneNodeId
 
-    // Merge every node's keys, keep the globally largest top N, each key carries its nodeId.
-    const mergedKeys = R.pipe(
-      R.chain((res: BigKeysResponse) => res.keys.map((k): BigKey => ({ ...k, nodeId: res.nodeId }))),
+    // Merge every node's keys, keep the largest `limit`, and tag each key with its node.
+    const keys = R.pipe(
+      R.chain((res: NodeBigKeys) => res.keys.map((k): BigKey => ({ ...k, nodeId: isCluster ? res.nodeId : standaloneNodeId }))),
       R.sort<BigKey>(R.descend((k) => k.sizeBytes)),
-      R.take(effectiveTopN),
+      R.take(limit),
     )(results) as BigKey[]
-    const scanned = R.sum(results.map((r) => r.scanned))
-    const totalKeys = R.sum(results.map((r) => r.totalKeys))
-    const scannedAt = Math.max(...results.map((r) => r.scannedAt))
-    const aggregatedResponse: BigKeysResponse = { keys: mergedKeys, scanned, totalKeys, nodeId: clusterId as string, scannedAt }
-    sendBigKeysFulfilled(ws, { clusterId: clusterId as string }, aggregatedResponse, nodeErrors)
+    // The oldest scan of the nodes that have one, so the time is true for every key. Null before the first scan.
+    const scanTimes = results.flatMap((r) => (typeof r.scannedAt === "number" ? [r.scannedAt] : []))
+    const scannedAt = scanTimes.length > 0 ? Math.min(...scanTimes) : null
+    sendBigKeysFulfilled(ws, replyId, {
+      keys,
+      scanned: R.sum(results.map((r) => r.scanned)),
+      totalKeys: R.sum(results.map((r) => r.totalKeys)),
+      nodeId: targetNodeId,
+      scannedAt,
+      db,
+      maxTopN,
+      intervalMs,
+    }, nodeErrors)
   })

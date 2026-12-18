@@ -5,7 +5,7 @@ import {
   ORCHESTRATOR_AUTH_KEY_ENV,
   verifyOrchestratorAuthCredential
 } from "valkey-common"
-import { buildPingRequest, buildRegisterRequest, readOrchestratorKey } from "./orchestrator-auth.js"
+import { buildRegisterRequest, readOrchestratorKey } from "./orchestrator-auth.js"
 
 const KEY = "c".repeat(64)
 const NODE_ID = "127-0-0-1-6379"
@@ -86,46 +86,5 @@ describe("buildRegisterRequest", () => {
   it("returns null when the fields cannot be signed", () => {
     expect(buildRegisterRequest({ key: KEY, nodeId: "", metricsServerUri: URI })).toBeNull()
     expect(buildRegisterRequest({ key: KEY, nodeId: NODE_ID, metricsServerUri: "" })).toBeNull()
-  })
-})
-
-describe("buildPingRequest", () => {
-  it("carries only the signed ping fields", () => {
-    const timestamp = 1_772_404_800_000
-    const request = buildPingRequest({ key: KEY, nodeId: NODE_ID, timestamp })
-
-    expect(JSON.parse(request.body)).toEqual({ nodeId: NODE_ID, timestamp })
-    expect(request.headers[ORCHESTRATOR_AUTH_HEADER]).toMatch(/^v1;[A-Za-z0-9_-]+$/)
-  })
-
-  it("produces a credential the orchestrator accepts as a ping", () => {
-    const timestamp = Date.now()
-    const request = buildPingRequest({ key: KEY, nodeId: NODE_ID, timestamp })
-
-    expect(verifyOrchestratorAuthCredential({
-      key: KEY,
-      credential: request.headers[ORCHESTRATOR_AUTH_HEADER],
-      domain: ORCHESTRATOR_AUTH_DOMAIN.PING,
-      fields: { subject: NODE_ID, timestamp },
-      nowMs: timestamp,
-    })).toEqual({ ok: true })
-  })
-
-  // Domain separation, verified from the collector's own output.
-  it("produces a credential the orchestrator refuses as a registration", () => {
-    const timestamp = Date.now()
-    const request = buildPingRequest({ key: KEY, nodeId: NODE_ID, timestamp })
-
-    expect(verifyOrchestratorAuthCredential({
-      key: KEY,
-      credential: request.headers[ORCHESTRATOR_AUTH_HEADER],
-      domain: ORCHESTRATOR_AUTH_DOMAIN.REGISTER,
-      fields: { subject: NODE_ID, metricsServerUri: URI, timestamp },
-      nowMs: timestamp,
-    })).toEqual({ ok: false, reason: "invalid_signature" })
-  })
-
-  it("returns null rather than an unsigned request when no key is available", () => {
-    expect(buildPingRequest({ nodeId: NODE_ID })).toBeNull()
   })
 })

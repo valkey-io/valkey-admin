@@ -1,6 +1,7 @@
 import { type WebSocket } from "ws"
-import { VALKEY, toNodeId, MILLISECONDS_IN_AN_HOUR } from "valkey-common"
-import { withDeps, Deps, collectorFeaturesDisabled, collectorFetch, collectorTargetFor, KUBERNETES_METRICS_UNAVAILABLE } from "./utils"
+import { VALKEY, MILLISECONDS_IN_AN_HOUR } from "valkey-common"
+import { withDeps, Deps, collectorFetch, nodeTargetOf, type NodeTarget } from "./utils"
+import { collectorNodeIdOf, denialText, featureGate, targetOf } from "../user-collectors"
 
 interface MemoryMetric {
   description: string
@@ -16,7 +17,7 @@ type MemoryUsageResponse = {
 
 const sendMemoryUsageFulfilled = (
   ws: WebSocket,
-  connectionId: string,
+  replyId: NodeTarget["replyId"],
   parsedResponse: MemoryUsageResponse,
   requestId?: string,
 ) => {
@@ -24,7 +25,7 @@ const sendMemoryUsageFulfilled = (
     JSON.stringify({
       type: VALKEY.MEMORY.memoryUsageFulfilled,
       payload: {
-        connectionId,
+        ...replyId,
         parsedResponse,
         requestId,
       },
@@ -34,18 +35,20 @@ const sendMemoryUsageFulfilled = (
 
 const sendMemoryUsageError = (
   ws: WebSocket,
-  connectionId: string,
+  replyId: NodeTarget["replyId"],
   error: unknown,
   requestId?: string,
+  accessState?: string,
 ) => {
-  console.error(error)
+  if (!accessState) console.error(error)
   ws.send(
     JSON.stringify({
       type: VALKEY.MEMORY.memoryUsageError,
       payload: {
-        connectionId,
+        ...replyId,
         error: error instanceof Error ? error.message : String(error),
         requestId,
+        ...(accessState && { errorKind: "collector-access", accessState }),
       },
     }),
   )
@@ -53,39 +56,39 @@ const sendMemoryUsageError = (
 
 type RequestPayload = {
   connectionId: string,
-  clusterId: string,
+  nodeId?: string,
   timeRange?: number,
   requestId?: string,
 }
 
 export const memoryUsageRequested = withDeps<Deps, void>(
-  async ({ ws, metricsServerMap, action, connectedNodesByCluster, ownerState }) => {
-    const { connectionId, clusterId, timeRange = 12 * MILLISECONDS_IN_AN_HOUR, requestId } = action.payload as unknown as RequestPayload
-    if (collectorFeaturesDisabled()) {
-      sendMemoryUsageError(ws, connectionId, new Error(KUBERNETES_METRICS_UNAVAILABLE), requestId)
+  async ({ ws, action, connectionId, ownerState }) => {
+    const { nodeId: requestedNodeId, timeRange = 12 * MILLISECONDS_IN_AN_HOUR, requestId } = action.payload as unknown as RequestPayload
+    // One node: the page's nodeId on a cluster connection (checked against the
+    // cluster's topology), or the seed node, or the standalone node.
+    const { nodeId, replyId } = nodeTargetOf(connectionId, requestedNodeId, ownerState)
+    const recordNodeId = "nodeId" in replyId ? nodeId : undefined
+    const gate = await featureGate(ws, ownerState, connectionId, "dashboard", recordNodeId)
+    if ("denied" in gate) {
+      sendMemoryUsageError(ws, replyId, new Error(denialText(gate.denied)), requestId, gate.denied.state)
       return
     }
-    const connectionIds = clusterId ? connectedNodesByCluster.get(clusterId as string) ?? [] : [connectionId]
-    const promises = connectionIds.map(async (connectionId: string) => {
-      // metricsServerMap is keyed by metrics-node-id.
-      // Idempotent on the cluster-fan-out path where ids already lack `-db`.
-      const target = collectorTargetFor(toNodeId(connectionId), metricsServerMap, ownerState)
-
-      if (!target.uri) {
-        sendMemoryUsageError(ws, connectionId, new Error("Metrics server URI not found"), requestId)
-        return
-      }
-
-      try {
-        const since = Date.now() - timeRange
-
-        const response = await collectorFetch(target, "GET", "/memory", { since, maxPoints: 60 })
-        const parsedResponse: MemoryUsageResponse = await response.json() as MemoryUsageResponse
-
-        sendMemoryUsageFulfilled(ws, connectionId, parsedResponse, requestId)
-      } catch (error) {
-        sendMemoryUsageError(ws, connectionId, error, requestId)
-      }
-    })
-    await Promise.all(promises)
+    const collectorNodeId = collectorNodeIdOf(gate.handle, ownerState!, connectionId, recordNodeId)
+    if (!collectorNodeId) {
+      sendMemoryUsageError(ws, replyId, new Error("The node is not collected now"), requestId, "not-verified")
+      return
+    }
+    try {
+      const since = Date.now() - timeRange
+      // The key count chart shows the database of the connection.
+      const db = ownerState!.clients.get(connectionId)?.db ?? 0
+      const response = await collectorFetch(targetOf(gate.handle), "GET", `/nodes/${encodeURIComponent(collectorNodeId)}/memory`, {
+        since, maxPoints: 60, db,
+      })
+      if (!response.ok) throw new Error(`Collector responded with ${response.status}`)
+      const parsedResponse: MemoryUsageResponse = await response.json() as MemoryUsageResponse
+      sendMemoryUsageFulfilled(ws, replyId, parsedResponse, requestId)
+    } catch (error) {
+      sendMemoryUsageError(ws, replyId, error, requestId)
+    }
   })

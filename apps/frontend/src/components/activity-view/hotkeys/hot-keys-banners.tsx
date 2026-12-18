@@ -77,3 +77,18 @@ export function MonitorNotRunningBanner({ error }: MonitorNotRunningBannerProps)
     </div>
   )
 }
+
+/** MONITOR hot keys of a database that the collector does not scan: no size and no TTL. */
+export function SizeUnavailableBanner({ reason }: { reason: string }) {
+  return (
+    <div className="m-3">
+      <Alert variant="warning">
+        <AlertDescription className="flex items-center gap-2">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          {reason} The size and the TTL of the keys are not shown. An operator can add the database to settings.databases in the
+          collector file.
+        </AlertDescription>
+      </Alert>
+    </div>
+  )
+}

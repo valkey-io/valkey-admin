@@ -1,44 +1,6 @@
-import { Subject, timer, race, firstValueFrom, defer, of } from "rxjs"
-import { exhaustMap, catchError, map } from "rxjs"
+import { NEVER, Subject, race, firstValueFrom, timer } from "rxjs"
+import { defaultIfEmpty, map } from "rxjs"
 import Valkey from "iovalkey"
-import { readFileSync } from "node:fs"
-import { mintGcpAccessToken, signElastiCacheIamToken } from "valkey-common"
-
-function getConnectionOptions() {
-  const host = process.env.VALKEY_HOST
-  const port = Number(process.env.VALKEY_PORT)
-  // GCP IAM authenticates as the fixed "default" user; any other username is rejected.
-  const username = process.env.VALKEY_AUTH_TYPE === "gcp-iam"
-    ? "default"
-    : process.env.VALKEY_USERNAME
-  const verifyTlsCertificate = process.env.VALKEY_VERIFY_CERT
-  let tls = undefined
-  if (process.env.VALKEY_TLS === "true") {
-    if (verifyTlsCertificate === "false") {
-      tls = { rejectUnauthorized: false }
-    } else if (process.env.VALKEY_CA_CERT_PATH) {
-      tls = { ca: readFileSync(process.env.VALKEY_CA_CERT_PATH) }
-    } else {
-      tls = {}
-    }
-  }
-  return { host, port, username, tls }
-}
-
-async function getPassword() {
-  const username = process.env.VALKEY_USERNAME
-  if (process.env.VALKEY_AUTH_TYPE === "iam") {
-    return await signElastiCacheIamToken(username, process.env.VALKEY_REPLICATION_GROUP_ID, process.env.VALKEY_AWS_REGION)
-  }
-  if (process.env.VALKEY_AUTH_TYPE === "gcp-iam") {
-    return await mintGcpAccessToken(
-      process.env.VALKEY_TLS === "true",
-      process.env.VALKEY_VERIFY_CERT !== "false",
-      process.env.VALKEY_CA_CERT_PATH,
-    )
-  }
-  return process.env.VALKEY_PASSWORD
-}
 
 // iovalkey emits this when a reply arrives that no queued command is waiting for.
 const QUEUE_STATE_ERROR = "Command queue state error"
@@ -59,9 +21,7 @@ const QUEUE_STATE_ERROR = "Command queue state error"
  * monitor-stream.race.test.js reproduces this against a real iovalkey
  * connection and a fake server that sends the OK and monitor lines in one write.
  */
-export const connectMonitor = async () => {
-  const { host, port, username, tls } = getConnectionOptions()
-  const password = await getPassword()
+export const connectMonitor = async ({ host, port, username, password, tls }) => {
   const monitor = new Valkey({ host, port, username, password, tls, monitor: true, lazyConnect: true })
 
   let monitoring = false
@@ -93,16 +53,20 @@ export const connectMonitor = async () => {
 
 /**
  * Phase 2: Collect logs from an active monitor handle.
- * Listens for monitoringDuration or until maxLogs is reached, then disconnects.
+ * Listens for monitoringDuration, until maxLogs is reached, or until `abort$`
+ * emits, then disconnects.
  */
-export const collectLogs = async ({ monitor }, { monitoringDuration, maxCommandsPerRun: maxLogs }) => {
+export const collectLogs = async ({ monitor }, { monitoringDuration, maxCommandsPerRun: maxLogs }, abort$ = NEVER) => {
   const rows = []
   const overflow$ = new Subject()
 
   // Keep the argument array. Joining it with spaces loses the boundary of an
-  // argument that contains a space.
-  const processEvent = (time, args) => {
-    rows.push({ ts: time, args })
+  // argument that contains a space. iovalkey gives the database of each line
+  // as text after the source address; a row keeps it as a number, so hot keys
+  // count each database apart.
+  const processEvent = (time, args, _source, database) => {
+    const db = Number(database)
+    rows.push(Number.isInteger(db) && db >= 0 ? { ts: time, db, args } : { ts: time, args })
     if (rows.length >= maxLogs) overflow$.next()
   }
 
@@ -115,6 +79,8 @@ export const collectLogs = async ({ monitor }, { monitoringDuration, maxCommands
       race([
         timer(monitoringDuration).pipe(map(() => "Monitor duration completed.")),
         overflow$.pipe(map(() => "Max logs read")),
+        // A stop that completes with no value also ends the run.
+        abort$.pipe(map(() => "Monitor stopped."), defaultIfEmpty("Monitor stopped.")),
       ]),
     )
   } finally {
@@ -127,30 +93,4 @@ export const collectLogs = async ({ monitor }, { monitoringDuration, maxCommands
   }
 
   return rows
-}
-
-export const makeMonitorStream = (onLogs = async () => { }, config) => {
-  const { monitoringInterval } = config
-
-  const runMonitorOnce = async () => {
-    const handle = await connectMonitor()
-    const rows = await collectLogs(handle, config)
-    if (rows.length > 0) await onLogs(rows)
-    return rows
-  }
-
-  const monitorStream$ = timer(0, monitoringInterval).pipe(
-    exhaustMap(() =>
-      defer(runMonitorOnce).pipe(
-        catchError((err) => {
-          console.error("Monitor cycle failed:", err.message)
-          if (err.message?.includes("unknown command")) {
-            throw err
-          }
-          return of([])
-        }),
-      ),
-    ),
-  )
-  return monitorStream$
 }

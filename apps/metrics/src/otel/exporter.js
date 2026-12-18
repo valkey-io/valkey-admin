@@ -49,28 +49,22 @@ export const exportIntervalMs = (cfg) => {
 }
 
 /**
- * The resource that identifies this collector's Valkey node.
+ * The resource of one node of a collector for a cluster or a standalone node.
  *
- * Every attribute comes from the node, never from the process, so a collector
- * that the server restarts keeps exporting the same series.
- *
- * Cluster id: this collector exports one node and does not know its cluster, so
- * `service.namespace` is not set here. An operator can set it with
- * OTEL_RESOURCE_ATTRIBUTES. When collectors become one per cluster, the cluster
- * id goes here as `service.namespace`.
+ * `service.namespace` is the collector name, and it replaces any value from
+ * OTEL_RESOURCE_ATTRIBUTES, so the series of each cluster can be grouped.
  */
-export const buildResource = ({ env, nodeId }) => {
+export const buildNodeResource = ({ env, collectorName, target }) => {
   const own = {
     "service.name": "valkey",
-    "service.instance.id": nodeId,
+    "service.namespace": collectorName,
+    "service.instance.id": target.nodeId,
     "db.system.name": "valkey",
-    "server.address": env.VALKEY_HOST,
-    "server.port": Number(env.VALKEY_PORT),
+    "server.address": target.host,
+    "server.port": target.port,
     ...(env.POD_NAME && { "k8s.pod.name": env.POD_NAME }),
     ...(env.POD_NAMESPACE && { "k8s.namespace.name": env.POD_NAMESPACE }),
   }
-  // envDetector reads OTEL_RESOURCE_ATTRIBUTES and OTEL_SERVICE_NAME. The node
-  // identity is merged last, so the environment cannot replace it.
   return detectResources({ detectors: [envDetector] }).merge(resourceFromAttributes(own))
 }
 
@@ -174,10 +168,10 @@ export const startOtelExporter = ({ intervalMs, resource, cache, log, exporter, 
 }
 
 /**
- * Starts the export when METRICS_OTEL_ENABLED is "true" and there is data to
- * export. Returns `null` otherwise, and nothing OTel-related is created.
+ * The export interval when export is on and there is data to export, else
+ * `null`. Logs why export stays off when the settings ask for it.
  */
-export const maybeStartOtel = ({ cfg, env, nodeId, log }) => {
+const otelIntervalOrNull = ({ cfg, env, log }) => {
   if (!isOtelEnabled(env)) {
     // A value such as "True" or "1" turns nothing on, so say why no metrics arrive.
     // Unset, empty and "false" are the usual ways to keep export off, so they stay silent.
@@ -193,24 +187,69 @@ export const maybeStartOtel = ({ cfg, env, nodeId, log }) => {
     log.warn(`METRICS_OTEL_ENABLED is "true", but the config has no "${MEMORY}" or "${CPU}" epic with a valid poll_ms, so there is nothing to export.`)
     return null
   }
+  return intervalMs
+}
 
-  const cache = makeInfoCache()
-  let otel
-  try {
-    otel = startOtelExporter({ intervalMs, resource: buildResource({ env, nodeId }), cache, log })
-  } catch (err) {
-    // Export must never stop collection, so an SDK setup error turns export off.
-    log.error(`OTel metrics export is off: it could not start: ${describe(err)}`)
-    return null
+/**
+ * The export for a collector of many nodes: one `MeterProvider` for each node.
+ *
+ * A node gets its provider with its first INFO result. `removeNode` shuts
+ * down the provider of a node that the collector no longer collects. Returns
+ * `null` when export is off.
+ *
+ * @param {object} options
+ * @param {string} options.collectorName - the `service.namespace` of every node
+ * @param {() => import("@opentelemetry/sdk-metrics").PushMetricExporter} [options.makeExporter]
+ */
+export const maybeStartNodeOtel = ({ cfg, env, collectorName, log, makeExporter, now }) => {
+  const intervalMs = otelIntervalOrNull({ cfg, env, log })
+  if (intervalMs == null) return null
+
+  /** nodeId -> { cache, otel } */
+  const nodes = new Map()
+  let failed = false
+
+  const nodeFor = (target) => {
+    const existing = nodes.get(target.nodeId)
+    if (existing) return existing
+    const cache = makeInfoCache()
+    const otel = startOtelExporter({
+      intervalMs,
+      resource: buildNodeResource({ env, collectorName, target }),
+      cache,
+      log,
+      exporter: makeExporter?.(),
+      now,
+    })
+    const entry = { cache, otel }
+    nodes.set(target.nodeId, entry)
+    return entry
   }
-  log.info(`OTel metrics export is on, every ${intervalMs} ms`)
+
+  log.info(`OTel metrics export is on, every ${intervalMs} ms, with one series set for each collected node`)
 
   return {
-    onInfo: (kind, data) => {
-      if (kind === MEMORY) cache.setMemory(data)
-      else if (kind === CPU) cache.setCpu(data)
+    onInfo: (target, kind, data) => {
+      if (failed || (kind !== MEMORY && kind !== CPU)) return
+      let entry
+      try {
+        entry = nodeFor(target)
+      } catch (err) {
+        // Export must never stop collection, so an SDK setup error turns export off.
+        failed = true
+        log.error(`OTel metrics export is off: it could not start: ${describe(err)}`)
+        return
+      }
+      if (kind === MEMORY) entry.cache.setMemory(data)
+      else entry.cache.setCpu(data)
     },
-    forceFlush: otel.forceFlush,
-    shutdown: otel.shutdown,
+    removeNode: async (nodeId) => {
+      const entry = nodes.get(nodeId)
+      if (!entry) return
+      nodes.delete(nodeId)
+      await entry.otel.shutdown()
+    },
+    forceFlush: () => Promise.all([...nodes.values()].map(({ otel }) => otel.forceFlush())).then(() => undefined),
+    shutdown: () => Promise.all([...nodes.values()].map(({ otel }) => otel.shutdown())).then(() => undefined),
   }
 }

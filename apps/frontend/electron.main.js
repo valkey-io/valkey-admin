@@ -21,6 +21,9 @@ function startServer() {
         ELECTRON_WS_TOKEN: wsToken,
         PROCESS_RESOURCES_PATH: process.resourcesPath,
         DATA_DIR: path.join(app.getPath("userData"), "metrics-data"),
+        // An operator can point to another collector file.
+        VALKEY_ADMIN_COLLECTORS_FILE: process.env.VALKEY_ADMIN_COLLECTORS_FILE
+          ?? path.join(app.getPath("userData"), "collectors.yml"),
       },
     })
 

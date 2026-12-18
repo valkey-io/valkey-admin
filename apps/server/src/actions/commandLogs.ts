@@ -9,15 +9,10 @@ import {
   toNodeId
 } from "valkey-common"
 import * as R from "ramda"
-import {
-  withDeps,
-  Deps,
-  collectorFeaturesDisabled,
-  collectorFetch,
-  collectorTargetFor,
-  type CollectorTarget,
-  KUBERNETES_METRICS_UNAVAILABLE
-} from "./utils"
+import { withDeps, Deps } from "./utils"
+import { denialText, featureGate, readAllNodes, type AccessDenied, type NodeRead } from "../user-collectors"
+import type { CollectorHandle } from "../collector-supervisor"
+import type { OwnerState } from "../owner"
 
 const sendCommandLogsFulfilled = (
   ws: WebSocket,
@@ -44,8 +39,9 @@ const sendCommandLogsError = (
   nodeId: string,
   error: unknown,
   clusterId?: unknown,
+  denied?: AccessDenied,
 ) => {
-  console.error(error)
+  if (!denied) console.error(error)
   ws.send(
     JSON.stringify({
       type: VALKEY.COMMANDLOGS.commandLogsError,
@@ -53,63 +49,61 @@ const sendCommandLogsError = (
         ...(typeof clusterId === "string" && clusterId && { clusterId }),
         nodeId,
         error: error instanceof Error ? error.message : String(error),
+        ...(denied && { errorKind: "collector-access", accessState: denied.state }),
       },
     }),
   )
 }
 
-const fetchCommandLogs = async (target: CollectorTarget, commandLogType: CommandLogType, count: number): Promise<CommandLogsResponse> => {
-  const fetchOnce = () =>
-    collectorFetch(target, "GET", "/commandlog", { type: commandLogType, count }, undefined, { timeoutMs: null })
-  const initialResponse = await fetchOnce()
-  if (!initialResponse.ok) {
-    const body = await initialResponse.json().catch(() => ({})) as { error?: string }
-    throw new Error(body.error ?? `HTTP ${initialResponse.status}`)
-  }
-  const parsed = await initialResponse.json() as CommandLogsResponse
-  if (parsed.checkAt) {
-    const delay = parsed.checkAt - Date.now()
-    await new Promise((resolve) => setTimeout(resolve, delay))
-    const dataResponse = await fetchOnce()
-    return await dataResponse.json() as CommandLogsResponse
-  }
-  return parsed
+type NodeCommandLogs = CommandLogsResponse & { checkAt?: number | null; nodeId?: string }
+
+/**
+ * Read the command logs of every collected node. A node whose first collection
+ * has not run yet answers `checkAt`; the read is repeated once after that time.
+ */
+const readCommandLogs = async (
+  handle: CollectorHandle,
+  owner: OwnerState,
+  connectionId: string,
+  commandLogType: CommandLogType,
+  count: number,
+): Promise<NodeRead<NodeCommandLogs>[]> => {
+  const read = () => readAllNodes<NodeCommandLogs>(handle, owner, connectionId, "commandlog", { type: commandLogType, count })
+  const first = await read()
+  const checkAt = Math.max(0, ...first.map((r) => ("data" in r && r.data.checkAt ? r.data.checkAt : 0)))
+  if (checkAt === 0) return first
+  await new Promise((resolve) => setTimeout(resolve, Math.max(0, checkAt - Date.now())))
+  return read()
 }
 
 export const commandLogsRequested = withDeps<Deps, void>(
-  async ({ ws, metricsServerMap, action, clusterNodesRegistry, ownerState }) => {
+  async ({ ws, action, ownerState }) => {
     const { connectionId, clusterId } = action.payload
-    if (collectorFeaturesDisabled()) {
-      sendCommandLogsError(ws, toNodeId(connectionId), KUBERNETES_METRICS_UNAVAILABLE, clusterId)
-      return
-    }
     const commandLogType: CommandLogType = action.payload.commandLogType as CommandLogType
     const count = Number(action.payload.count) || Number(process.env.COMMAND_LOGS_COUNT) || 100
+    const isCluster = typeof clusterId === "string" && clusterId !== ""
+    const standaloneNodeId = toNodeId(connectionId)
 
-    const nodes = typeof clusterId === "string" ? clusterNodesRegistry.get(clusterId) : undefined
-    const nodeIds = nodes ? Object.keys(nodes) : [toNodeId(connectionId)]
+    const gate = await featureGate(ws, ownerState, connectionId, "commandLogs")
+    if ("denied" in gate) {
+      sendCommandLogsError(ws, standaloneNodeId, new Error(denialText(gate.denied)), clusterId, gate.denied)
+      return
+    }
 
-    const promises = nodeIds.map(async (nodeId: string) => {
-      const target = collectorTargetFor(nodeId, metricsServerMap, ownerState)
-      if (!target.uri) {
-        if (!nodes) sendCommandLogsError(ws, nodeId, new Error("Metrics server URI not found"))
-        return { nodeId, error: "Metrics server not started" } as NodeError
-      }
-      try {
-        console.debug(`[Command Logs ${commandLogType}] Fetching /commandlog for node:`, nodeId)
-        return await fetchCommandLogs(target, commandLogType, count)
-      } catch (error) {
-        if (!nodes) sendCommandLogsError(ws, nodeId, error)
-        return { nodeId, error: error instanceof Error ? error.message : String(error) } as NodeError
-      }
-    })
+    let reads: NodeRead<NodeCommandLogs>[]
+    try {
+      reads = await readCommandLogs(gate.handle, ownerState!, connectionId, commandLogType, count)
+    } catch (error) {
+      sendCommandLogsError(ws, standaloneNodeId, error, clusterId)
+      return
+    }
+    const results = reads.flatMap((r) => ("data" in r ? [{ ...r.data, nodeId: r.nodeId }] : []))
+    const nodeErrors: NodeError[] = reads.flatMap((r) => ("error" in r ? [{ nodeId: r.nodeId, error: r.error }] : []))
 
-    const settled = await Promise.all(promises)
-    const results = settled.filter((r): r is CommandLogsResponse => !!r && "rows" in r)
-    const nodeErrors = nodes ? settled.filter((r): r is NodeError => !!r && "error" in r) : []
-
-    if (!nodes) {
-      if (results[0]) sendCommandLogsFulfilled(ws, { nodeId: toNodeId(connectionId) }, results[0], commandLogType)
+    if (!isCluster) {
+      // Standalone keeps the reply of one node, keyed by the db-less node id of the connection.
+      if (results[0]) sendCommandLogsFulfilled(ws, { nodeId: standaloneNodeId }, results[0], commandLogType)
+      else sendCommandLogsError(ws, standaloneNodeId, new Error(nodeErrors[0]?.error ?? "No command log data"))
       return
     }
 

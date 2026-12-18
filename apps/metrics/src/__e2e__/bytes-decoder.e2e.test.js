@@ -3,7 +3,7 @@ import { GlideClient } from "@valkey/valkey-glide"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { scanBigKeys } from "../analyzers/scan-big-keys.js"
 import { calculateHotKeysFromHotSlots } from "../analyzers/calculate-hot-keys.js"
-import { makeFetcher } from "../effects/fetchers.js"
+import { makeNodeFetcher } from "../effects/fetchers.js"
 import { readTestBed } from "./test-bed.js"
 
 const bed = readTestBed()
@@ -53,7 +53,8 @@ describe.skipIf(!bed)("command logs and scans with a key that is not UTF-8", () 
   })
 
   it("reads the slow log, and shows the key with \\x escapes", async () => {
-    const [row] = await makeFetcher(client).commandlog_slow(100)
+    const target = { nodeId: "solo", host: "127.0.0.1", port: bed.standalonePort }
+    const [{ row }] = await makeNodeFetcher(client, { targets: () => [target], isCluster: false }).commandlog_slow(100)
     expect(row.values.length).toBeGreaterThan(0)
     const entry = row.values.find((value) => value.argv[0] === "SET" && value.argv[1] === "\\xff\\xfe")
     expect(entry, JSON.stringify(row.values.map((value) => value.argv))).toBeDefined()
@@ -63,7 +64,7 @@ describe.skipIf(!bed)("command logs and scans with a key that is not UTF-8", () 
   })
 
   it("scans big keys, and returns the key with \\x escapes and its size, type and TTL", async () => {
-    const result = await scanBigKeys(client, { scanLimit: 100000, topN: 1000 })
+    const result = await scanBigKeys(client, { topN: 1000 })
     const entry = result.keys.find((key) => key.key === "\\xff\\xfe")
     expect(entry, JSON.stringify(result.keys.map((key) => key.key))).toBeDefined()
     expect(entry.sizeBytes).toBeGreaterThan(2000)

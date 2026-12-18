@@ -87,25 +87,30 @@ describe("integration / identity isolation", async () => {
     }
   })
 
-  it("gives each user a metrics collector that runs as that user", async () => {
-    // Collectors register a moment after connect; poll CLIENT LIST for both users.
-    let users = new Set<string>()
-    for (let attempt = 0; attempt < 30 && users.size < 2; attempt++) {
-      const list = await run(admin, standaloneId, "CLIENT LIST")
-      // The server parses `key:value` replies into an object; rebuild the lines.
-      const text = typeof list.payload === "string"
-        ? list.payload
-        : Object.entries(list.payload ?? {}).map(([k, v]) => `${k}:${String(v)}`).join("\n")
-      users = new Set(
-        text
-          .split("\n")
-          .filter((line) => line.includes("valkey_admin_metrics"))
-          .map((line) => / user=(\S+)/.exec(line)?.[1] ?? ""),
-      )
-      if (users.size < 2) await new Promise((r) => setTimeout(r, 1000))
+  it("users share the operator collector and each passes its own check", async () => {
+    // Both users' standalone connections bind to the configured `standalone`
+    // collector. No collector runs as a user.
+    const states: Record<string, string> = {}
+    for (const [ws, user] of [[admin, "appuser"], [limited, RESTRICTED_USER.username]] as const) {
+      let reply: InboundMessage | undefined
+      for (let attempt = 0; attempt < 30; attempt++) {
+        ws.send({ type: VALKEY.COLLECTOR_ACCESS.collectorAccessRequested, payload: { connectionId: standaloneId, page: "activity" } })
+        reply = await ws.waitFor(VALKEY.COLLECTOR_ACCESS.collectorAccessFulfilled, 15000)
+        if (reply.payload.features.commandLogs.state !== "not-ready") break
+        await new Promise((r) => setTimeout(r, 1000))
+      }
+      assert.equal(reply?.payload.user, user)
+      states[user] = reply?.payload.features.commandLogs.state
     }
-    assert.ok(users.has("appuser"), `appuser collector missing: ${[...users].join(",")}`)
-    assert.ok(users.has(RESTRICTED_USER.username), `restricted collector missing: ${[...users].join(",")}`)
+    assert.deepEqual(states, { appuser: "allowed", [RESTRICTED_USER.username]: "denied" })
+
+    const list = await run(admin, standaloneId, "CLIENT LIST")
+    const text = typeof list.payload === "string"
+      ? list.payload
+      : Object.entries(list.payload ?? {}).map(([k, v]) => `${k}:${String(v)}`).join("\n")
+    const collectorUsers = new Set(text.split("\n").filter((line) => line.includes("name=valkey_admin_metrics"))
+      .map((line) => / user=(\S+)/.exec(line)?.[1] ?? ""))
+    assert.deepEqual([...collectorUsers], [], `no per-user collector: ${[...collectorUsers].join(",")}`)
   })
 
   it("rejects a wrong password for an existing owner and keeps that owner's socket working", async () => {
@@ -154,14 +159,24 @@ describe("integration / identity isolation", async () => {
     }
   })
 
-  it("accepts a db-less nodeId with its own clusterId (monitor banner path)", async () => {
+  it("answers the monitor banner path with the cluster connectionId, and rejects a db-less node id", async () => {
     assert.ok(clusterId)
+    admin.send({
+      type: VALKEY.MONITOR.monitorRequested,
+      payload: { connectionId: clusterId0, clusterId, monitorAction: MONITOR_ACTION.STATUS },
+    })
+    // Only the monitoring test starts and stops MONITOR, so a STATUS here is the only source of a reply.
+    const reply = await admin.waitFor(VALKEY.MONITOR.monitorFulfilled, 10000)
+    assert.equal(reply.payload?.connectionId, clusterId0, "the monitor reply names the connectionId")
+    assert.equal(reply.payload?.clusterId, clusterId)
+    assert.equal(reply.payload?.nodeId, undefined, "one reply for the collector, not one for each node")
+
     admin.send({
       type: VALKEY.MONITOR.monitorRequested,
       payload: { connectionId: toNodeId(clusterId0), clusterId, monitorAction: MONITOR_ACTION.STATUS },
     })
-    const replies = await admin.collectFor(VALKEY.MONITOR.monitorFulfilled, 10000)
-    assert.ok(replies.length >= 1, `expected at least one node to answer STATUS; got ${replies.length}`)
+    const rejected = await admin.waitFor(VALKEY.ERROR.actionRejected, 5000)
+    assert.equal(rejected.payload?.actionType, VALKEY.MONITOR.monitorRequested)
   })
 
   it("accepts an empty-string clusterId on a standalone connection", async () => {
@@ -221,64 +236,32 @@ describe("integration / identity isolation", async () => {
     }
   })
 
-  // Two node connects of one identity into one cluster share one owner, so the
-  // second sees the collectors the first started. Checked within 3 s of the
-  // second connect: the reconcile loop runs every 10 s, so a separate owner
-  // could not have spawned its own collectors in that window.
-  const assertSharesCollectors = async (
-    ws: WsClient,
-    user: { username: string; password: string },
-    requestType: string,
-    fulfilledType: string,
-    payloadExtra: Record<string, unknown>,
-  ) => {
+  // A second seed of one cluster is a separate cluster connection: it gets the
+  // same cluster id from the collector, and its own client with its own nonce.
+  it("gives a second real seed the same cluster id and its own client", async () => {
+    const ws = await WsClient.connect(WS_URL)
     const first = defaultConnectionDetails()
-    const firstId = buildConnectionId(first.host, first.port, 0)
     const second = { ...first, host: "valkey-7002", port: "7002" }
+    const firstId = buildConnectionId(first.host, first.port, 0)
     const secondId = buildConnectionId(second.host, second.port, 0)
-    ws.send({ type: VALKEY.CONNECTION.connectPending, payload: { connectionId: firstId, connectionDetails: { ...first, ...user } } })
-    const a = await ws.waitFor(VALKEY.CONNECTION.clusterConnectFulfilled, 30000)
-    // Give the first owner's collectors time to register.
-    await new Promise((r) => setTimeout(r, 8000))
-    ws.send({ type: VALKEY.CONNECTION.connectPending, payload: { connectionId: secondId, connectionDetails: { ...second, ...user } } })
-    const b = await ws.waitFor(VALKEY.CONNECTION.clusterConnectFulfilled, 30000)
-    const cid = a.payload?.connectionDetails?.clusterId
-    assert.ok(cid)
-    assert.equal(b.payload?.connectionDetails?.clusterId, cid)
-
-    ws.send({ type: requestType, payload: { connectionId: secondId, clusterId: cid, ...payloadExtra } })
-    const reply = await ws.waitFor(fulfilledType, 3000)
-    const nodeErrors = reply.payload?.nodeErrors ?? []
-    assert.deepEqual(nodeErrors, [], `no node may lack a collector: ${JSON.stringify(nodeErrors)}`)
-    return [firstId, secondId]
-  }
-
-  it("joins the env owner when the same identity connects through a second cluster node", async () => {
-    const ws = await WsClient.connect(WS_URL)
-    const ids: string[] = []
     try {
-      ids.push(...await assertSharesCollectors(
-        ws, { username: "appuser", password: "admin" },
-        VALKEY.COMMANDLOGS.commandLogsRequested, VALKEY.COMMANDLOGS.commandLogsFulfilled,
-        { commandLogType: COMMANDLOG_TYPE.SLOW },
-      ))
-    } finally {
-      for (const id of ids) ws.send({ type: VALKEY.CONNECTION.closeConnection, payload: { connectionId: id } })
-      await ws.close()
-    }
-  })
+      ws.send({ type: VALKEY.CONNECTION.connectPending, payload: { connectionId: firstId, connectionDetails: first } })
+      const a = await ws.waitFor(VALKEY.CONNECTION.clusterConnectFulfilled, 30000)
+      ws.send({ type: VALKEY.CONNECTION.connectPending, payload: { connectionId: secondId, connectionDetails: second } })
+      const b = await ws.waitFor(VALKEY.CONNECTION.clusterConnectFulfilled, 30000)
+      assert.equal(a.payload?.connectionDetails?.clusterId, "integration")
+      assert.equal(b.payload?.connectionDetails?.clusterId, "integration")
 
-  it("joins a non-env owner through the two-way rule when the same identity connects through a second node", async () => {
-    const ws = await WsClient.connect(WS_URL)
-    const ids: string[] = []
-    try {
-      ids.push(...await assertSharesCollectors(
-        ws, RESTRICTED_USER,
-        VALKEY.HOTKEYS.hotKeysRequested, VALKEY.HOTKEYS.hotKeysFulfilled,
-        { count: 5 },
-      ))
+      const name = async (connectionId: string) => {
+        const reply = await run(ws, connectionId, "CLIENT GETNAME")
+        return String(reply.payload)
+      }
+      const [nameA, nameB] = [await name(firstId), await name(secondId)]
+      assert.match(nameA, /^valkey_admin_[0-9a-f]{24}$/)
+      assert.match(nameB, /^valkey_admin_[0-9a-f]{24}$/)
+      assert.notEqual(nameA, nameB)
     } finally {
-      for (const id of ids) ws.send({ type: VALKEY.CONNECTION.closeConnection, payload: { connectionId: id } })
+      for (const id of [firstId, secondId]) ws.send({ type: VALKEY.CONNECTION.closeConnection, payload: { connectionId: id } })
       await ws.close()
     }
   })

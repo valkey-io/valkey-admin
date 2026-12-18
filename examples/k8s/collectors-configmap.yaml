@@ -1,0 +1,26 @@
+# The collector file of Valkey Admin, for app.yaml.
+#
+# One entry for each Valkey cluster or standalone node to collect. The server
+# starts one collector process for each entry, inside the app pod. The
+# collector account and its rules are in
+# https://valkey-admin.valkey.io/configuration/collectors/#collector-account
+#
+# The password of each entry comes from the `valkey-admin-collectors` Secret,
+# mounted at /run/secrets/valkey-admin. Create the Secret with a command. Do
+# not commit a password:
+#
+#   kubectl create secret generic valkey-admin-collectors -n valkey \
+#     --from-literal=prod="<password of va_collector>"
+#
+# The key of the Secret (`prod`) is the file name under the mount path.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: valkey-admin-collectors
+  namespace: valkey
+data:
+  collectors.yml: |
+    collectors:
+      - name: prod
+        seed: { host: valkey-0.valkey-headless.valkey.svc.cluster.local, port: 6379 }
+        auth: { type: password, username: va_collector, passwordFile: /run/secrets/valkey-admin/prod }

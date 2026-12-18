@@ -56,6 +56,7 @@ export default defineConfig({
 						{ label: 'Overview', slug: 'configuration' },
 						{ label: 'Server', slug: 'configuration/server' },
 						{ label: 'Metrics', slug: 'configuration/metrics' },
+						{ label: 'Collectors', slug: 'configuration/collectors' },
 						{ label: 'Frontend', slug: 'configuration/frontend' },
 						{ label: 'Shared Constants', slug: 'configuration/shared' },
 					],

@@ -27,6 +27,31 @@ describe("command restrictions", () => {
       }
     })
 
+    // #472: these change the state of the connection that the other views use.
+    for (const command of [
+      "MULTI", "EXEC", "DISCARD", "WATCH k", "UNWATCH",
+      "BLPOP k 0", "BRPOP k 0", "BRPOPLPUSH a b 0", "BLMOVE a b LEFT RIGHT 0", "BLMPOP 0 1 k LEFT",
+      "BZPOPMIN k 0", "BZPOPMAX k 0", "BZMPOP 0 1 k MIN", "WAIT 1 0", "WAITAOF 1 0 0",
+      "SUBSCRIBE c", "PSUBSCRIBE c*", "SSUBSCRIBE c", "MONITOR", "CLIENT REPLY OFF",
+      "CLIENT SETNAME x", "CLIENT SETINFO LIB-NAME x", "READONLY", "READWRITE", "CLIENT TRACKING ON", "CLIENT NO-EVICT ON",
+      "multi", "client setname x",
+    ]) {
+      it(`blocks ${command}, with the reason`, () => {
+        const restriction = findBlockedCommand(argsOf(command))
+        assert.ok(restriction, command)
+        assert.match(restriction.reason, /shared connection/)
+      })
+    }
+
+    it("keeps the commands that do not change the shared connection, XREAD BLOCK included for now", () => {
+      for (const command of [
+        "LPOP k", "RPOP k", "ZPOPMIN k", "XREAD STREAMS s 0", "XREAD BLOCK 0 STREAMS s $", "CLIENT LIST", "CLIENT GETNAME",
+        "CLIENT INFO", "PUBLISH c m", "OBJECT FREQ k", "GET MULTI",
+      ]) {
+        assert.strictEqual(findBlockedCommand(argsOf(command)), undefined, command)
+      }
+    })
+
     it("blocks FLUSHALL", () => {
       assert.ok(findBlockedCommand(argsOf("FLUSHALL")))
     })

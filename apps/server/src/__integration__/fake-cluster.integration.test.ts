@@ -61,8 +61,7 @@ describe("integration / fake cluster node", async () => {
     fake = await startFakeClusterNode(slots)
     // Give the fake its own slot range so it appears in its own topology.
     slots.push([16383, 16383, [FAKE_NODE_HOST, fake.port, "f".repeat(40)]])
-    // Collectors register a moment after connect.
-    await new Promise((r) => setTimeout(r, 8000))
+    // The configured collector checks the victim's access on the first data request.
   })
 
   after(async () => {
@@ -115,6 +114,6 @@ describe("integration / fake cluster node", async () => {
       payload: { connectionId: victimId, clusterId, commandLogType: COMMANDLOG_TYPE.SLOW },
     })
     const logs = await victim.waitFor(VALKEY.COMMANDLOGS.commandLogsFulfilled, 15000)
-    assert.deepEqual(logs.payload.nodeErrors ?? [], [], "the victim's collectors are all still registered")
+    assert.deepEqual(logs.payload.nodeErrors ?? [], [], "the victim still reads the configured collector of the real cluster")
   })
 })

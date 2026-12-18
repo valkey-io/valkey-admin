@@ -38,7 +38,7 @@ To ensure a maintainable and scalable codebase, please adhere to the following a
 ### Repository Architecture
 * **Frontend (`apps/frontend`):** React/Electron UI. It talks to the local app backend primarily through websocket actions and consumes RTK state through selectors.
 * **Server (`apps/server`):** Local Node backend. It serves the frontend with Express REST/static routes and handles websocket actions for Valkey connection, command, dashboard, config, and monitoring workflows.
-* **Metrics (`apps/metrics`):** Metrics sidecar/service. It exposes REST endpoints for collected time-series data and writes/streams metric snapshots.
+* **Metrics (`apps/metrics`):** The collector. The server starts one child process for each entry of the collector file. It collects one cluster or one standalone node with the collector account, writes NDJSON snapshots, serves them on loopback, and runs the access check of each user (`apps/metrics/src/access/`).
 * **MCP (`apps/mcp`):** Read-only MCP server for AI assistants. It reaches Valkey only through the server's websocket actions, like another frontend, and sends only an allowlist of read actions.
 * **Common (`common/`):** Shared constants, types, formatting, parsing, and pure utilities used across apps.
 

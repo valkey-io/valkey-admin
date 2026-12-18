@@ -125,6 +125,11 @@ describe("parseResponse", () => {
     ])
   })
 
+  it("keeps a CONFIG GET reply, which has the same key and value shape as a fanout", () => {
+    const response = [{ key: "port", value: "7002" }, { key: "maxmemory-policy", value: "noeviction" }]
+    assert.deepStrictEqual(parseResponse(response as any), response)
+  })
+
   it("should return non-fanout arrays unchanged", () => {
     const response = ["key1", "key2"]
     const result = parseResponse(response as any)

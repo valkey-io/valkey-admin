@@ -9,20 +9,27 @@ import { ChartModal } from "../ui/chart-modal"
 import { Input } from "../ui/input"
 import { TimeRangePicker } from "../ui/time-range-picker"
 import { Typography } from "../ui/typography"
+import { CollectorAccessNotice } from "../ui/collector-access-notice"
 import { cpuUsageRequested, selectCpuUsage, selectCpuUsageLoading } from "@/state/valkey-features/cpu/cpuSlice.ts"
 import { useAppDispatch } from "@/hooks/hooks"
 import { memoryUsageRequested, selectMemoryUsage, selectMemoryUsageLoading } from "@/state/valkey-features/memory/memorySlice"
 import { timeRangeToMs, type TimeRange } from "@/utils/timeRange"
+import { nodeDataKey } from "@/state/valkey-features/node-data-key"
+import { selectFeatureAccess } from "@/state/valkey-features/collectorAccess/collectorAccessSlice"
 
 type ChartType = "cpu" | { type: "memory"; key: string }
 
 export default function CpuMemoryUsage() {
-  const { id, clusterId } = useParams()
+  const { id, clusterId, nodeId } = useParams()
   const dispatch = useAppDispatch()
-  const cpuUsageData = useSelector(selectCpuUsage(id ?? ""))
-  const memoryUsageData = useSelector(selectMemoryUsage(id ?? ""))
-  const cpuUsageLoading = useSelector(selectCpuUsageLoading(id ?? ""))
-  const memoryUsageLoading = useSelector(selectMemoryUsageLoading(id ?? ""))
+  // A node dashboard shows the history of its own node only.
+  const dataKey = nodeDataKey({ connectionId: id ?? "", clusterId, nodeId })
+  const cpuUsageData = useSelector(selectCpuUsage(dataKey))
+  const memoryUsageData = useSelector(selectMemoryUsage(dataKey))
+  const cpuUsageLoading = useSelector(selectCpuUsageLoading(dataKey))
+  const memoryUsageLoading = useSelector(selectMemoryUsageLoading(dataKey))
+  // The history has its own feature on the dashboard page (the Dashboard opens the session).
+  const historyAccess = useSelector(selectFeatureAccess({ connectionId: id, page: "nodeDashboard", nodeId, feature: "dashboard" }))
   const [cpuTimeRange, setCpuTimeRange] = useState<TimeRange>({ amount: 1, unit: "h" })
   const [memoryTimeRange, setMemoryTimeRange] = useState<TimeRange>({ amount: 1, unit: "h" })
   const [openChart, setOpenChart] = useState<ChartType | null>(null)
@@ -31,16 +38,18 @@ export default function CpuMemoryUsage() {
   // for cpu
   useEffect(() => {
     if (id) {
-      dispatch(cpuUsageRequested({ connectionId: id, clusterId, timeRange: timeRangeToMs(cpuTimeRange) }))
+      const node = clusterId && nodeId ? { clusterId, nodeId } : {}
+      dispatch(cpuUsageRequested({ connectionId: id, ...node, timeRange: timeRangeToMs(cpuTimeRange) }))
     }
-  }, [id, clusterId, dispatch, cpuTimeRange])
+  }, [id, clusterId, nodeId, dispatch, cpuTimeRange])
 
   // for memory
   useEffect(() => {
     if (id) {
-      dispatch(memoryUsageRequested({ connectionId: id, clusterId, timeRange: timeRangeToMs(memoryTimeRange) }))
+      const node = clusterId && nodeId ? { clusterId, nodeId } : {}
+      dispatch(memoryUsageRequested({ connectionId: id, ...node, timeRange: timeRangeToMs(memoryTimeRange) }))
     }
-  }, [id, clusterId, dispatch, memoryTimeRange])
+  }, [id, clusterId, nodeId, dispatch, memoryTimeRange])
 
   const memoryMetrics = memoryUsageData ? Object.entries(memoryUsageData) : []
 
@@ -107,6 +116,15 @@ export default function CpuMemoryUsage() {
     : []
 
   const hasNoData = (!cpuUsageData || cpuUsageData.length === 0) && memoryMetrics.length === 0
+
+  if (historyAccess && historyAccess.state !== "allowed" && historyAccess.state !== "not-ready") {
+    return (
+      <section className="flex-1 border border-input rounded-md shadow-xs p-4 mt-4">
+        <Typography variant="subheading">Metrics and Anomaly Detection</Typography>
+        <CollectorAccessNotice access={historyAccess} className="mt-2 w-auto" />
+      </section>
+    )
+  }
 
   return (
     <div className="flex-1 border border-input rounded-md shadow-xs p-4 mt-4">

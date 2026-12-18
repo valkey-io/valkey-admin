@@ -9,10 +9,16 @@ import { dayStr, fileCreatedAt, parseSeq } from "../utils/helpers.js"
 // Read per call rather than at import time so a config reload is picked up.
 const dataDir = () => getConfig().server.data_dir
 
-const filePathsFor = async (prefix, dates) => {
-  const dir = dataDir()
+// A node directory exists only after the first write for the node, so a
+// missing directory means no rows yet.
+const readdirOrEmpty = (dir) => fs.promises.readdir(dir).catch((err) => {
+  if (err?.code === "ENOENT") return []
+  throw err
+})
+
+const filePathsFor = async (dir, prefix, dates) => {
   const dayStrs = new Set(dates.map(dayStr))
-  const allFiles = (await fs.promises.readdir(dir))
+  const allFiles = (await readdirOrEmpty(dir))
     .filter((file) => file.startsWith(`${prefix}_`) && file.endsWith(".ndjson"))
 
   const withStatsSeq = await Promise.all(
@@ -43,12 +49,16 @@ const daysInRange = (from, to) => {
 // instead of chaining calls like (await streamNdjson).filter.map.reduce
 // If you don't supply filter, map, reduce — the default behavior is to return an array of objects (see default args).
 //
+// `dir` is the directory to read. The default is the data dir of the config. A
+// collector of many nodes passes the directory of one node.
+//
 // If you pass { reducer, seed }, it will fold matching objects into an accumulator.
 // The `finalize` function runs after reduction to flush the last timestamp bucket.
 // Without it, the final delta cannot be computed as it requires comparing the last bucket against the one before last.
 export async function streamNdjson(
   prefix,
   {
+    dir,
     filterFn = () => true,
     finalize = (acc) => acc,
     limit = Infinity,
@@ -62,7 +72,7 @@ export async function streamNdjson(
   const to = until ?? Date.now()
   const from = since ?? to - MILLISECONDS_IN_A_DAY
 
-  const files = await filePathsFor(prefix, daysInRange(from, to))
+  const files = await filePathsFor(dir ?? dataDir(), prefix, daysInRange(from, to))
 
   let acc = seed
   let count = 0
@@ -113,4 +123,6 @@ export const {
   commandlog_large_reply,
   commandlog_large_request,
   monitor,
+  bigkeys,
+  hotslots,
 } = Object.fromEntries(EPIC_KINDS.map((kind) => [kind, streamerFor(kind)]))

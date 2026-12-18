@@ -6,7 +6,7 @@ description: Deploy Valkey Admin using Docker or Docker Compose
 Run Valkey Admin using Docker or Docker Compose for a zero-install web deployment.
 
 :::note[Run the web server in a container]
-Running the web server directly on a host (bare metal or a VM, with `node apps/server/dist/index.js` and no container) is not supported. The server spawns one metrics collector per node for each connected Valkey identity. If the server crashes outside a container, those collectors keep running and cannot register with a new server. When a container stops, the runtime stops all its processes. The desktop app is not affected.
+Running the web server directly on a host (bare metal or a VM, with `node apps/server/dist/index.js` and no container) is not supported. The server starts one collector process for each entry of the collector file. If the server crashes outside a container, those collectors keep running and cannot register with a new server. When a container stops, the runtime stops all its processes. The desktop app is not affected.
 :::
 
 ## Docker Images
@@ -63,28 +63,41 @@ port can use it to access your Valkey instances. `-p 8080:8080` (and the compose
   [`VALKEY_ADMIN_ALLOWED_WS_ORIGINS`](/configuration/server/#valkey_admin_allowed_ws_origins).
 :::
 
-## With Pre-configured Connection
+## With Metrics Collection
 
-To auto-start metrics collection on startup, provide connection details as environment variables. This works for both **cluster** and **standalone** Valkey instances — Valkey Admin detects the topology automatically:
+The dashboard history, hot keys, big keys, command logs, MONITOR and OTel export come from collectors. Define them in a [collector file](/configuration/collectors/), mount it, and keep each collector password in a secret or an environment variable:
 
 ```yaml
 services:
   valkey-admin:
     image: valkey/valkey-admin:latest
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       DEPLOYMENT_MODE: Web
-      VALKEY_HOST: my-valkey-host.example.com
-      VALKEY_PORT: 6379
-      VALKEY_TLS: "true"
-      VALKEY_AUTH_TYPE: password
-      VALKEY_USERNAME: myuser
-      VALKEY_PASSWORD: mypassword
+      VALKEY_ADMIN_COLLECTORS_FILE: /etc/valkey-admin/collectors.yml
+      PROD_COLLECTOR_PASSWORD: ${PROD_COLLECTOR_PASSWORD}
+      DATA_DIR: /data
+    volumes:
+      - ./collectors.yml:/etc/valkey-admin/collectors.yml:ro
+      - valkey-admin-data:/data
     restart: unless-stopped
+volumes:
+  valkey-admin-data:
 ```
 
-For cluster connections, Valkey Admin discovers all primary nodes and spawns metrics servers for each. For standalone connections, a single metrics server is started for that node.
+```yaml
+# collectors.yml
+collectors:
+  - name: prod
+    seed: { host: my-valkey-host.example.com, port: 6379 }
+    tls: { enabled: true }
+    auth: { type: password, username: va_collector, passwordEnv: PROD_COLLECTOR_PASSWORD }
+```
+
+Create the collector account `va_collector` on every node first (see [Collector account](/configuration/collectors/#collector-account)). Each collector covers a whole cluster: it finds the primaries itself and follows failover. Users still add their own connections in the UI, and each user sees collector data only after an access check with that user's own Valkey account.
+
+Earlier versions started collectors from `VALKEY_HOST`, `VALKEY_PORT` and the other `VALKEY_*` variables. The server no longer reads them, and logs a warning when they are set. See [Migration](/configuration/collectors/#migration-from-per-user-collectors).
 
 ## Environment Variable Reference
 
@@ -96,7 +109,7 @@ See the [Server Configuration](/configuration/server/) page for all available en
 
 ## Custom Metrics Configuration
 
-To override the default metrics collection and retention settings, mount a custom `config.yml`:
+The `settings` block of each collector entry sets its collection and retention settings. To change the defaults for all collectors, mount a custom `config.yml`:
 
 ```yaml
 services:
@@ -124,7 +137,8 @@ To send metrics to Prometheus or another backend through an OpenTelemetry Collec
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
 ```
 
-The server passes them to every metrics collector it starts. See [OpenTelemetry Export](/features/otel-export/) for the Collector config and the exported metrics.
+The server passes them to every collector it starts. See [OpenTelemetry Export](/features/otel-export/) for the Collector config and the exported metrics.
+
 ## AI Assistants (MCP)
 
 To let AI assistants read your Valkey deployments, enable the read-only MCP server. It is served under `/mcp/<target>` on port `8080`:
@@ -149,7 +163,7 @@ Target hosts are resolved inside the container: use `host.docker.internal` for V
 
 ## Resource Sizing
 
-In Docker (Web) mode, Valkey Admin spawns a metrics server process per primary node for each Valkey identity connected to it. See [Resource Sizing](/deployment/resource-sizing/) for formulas, recommendations, and retention guidance.
+Valkey Admin runs one collector process for each entry of the collector file, whatever number of users connect. See [Resource Sizing](/deployment/resource-sizing/) for formulas, recommendations, and retention guidance.
 
 See the [Configuration](/configuration/server/) section for all available environment variables.
 

@@ -1,6 +1,3 @@
-backend:
-  ping_interval: 10000
-
 server:
   port: 0
   data_dir: "/app/data"
@@ -12,7 +9,7 @@ collector:
 # Each epic is one collection stream. Its `name` is the only identifier: it
 # selects the collector implementation and prefixes the .ndjson files it writes.
 # Valid names: memory, cpu, slowlog_len, commandlog_slow,
-# commandlog_large_reply, commandlog_large_request, monitor.
+# commandlog_large_reply, commandlog_large_request, monitor, bigkeys, hotslots.
 #
 # Each epic controls its own storage retention:
 #   data_retention_mb   – max disk space (MB) for this epic's .ndjson files.
@@ -51,10 +48,28 @@ epics:
     data_retention_mb: 3
     data_retention_days: 5
 
+  # The key scans. Each poll scans the databases of the collector file
+  # (`settings.databases`, default [0]) on each primary, and stores the
+  # `topN` largest keys (bigkeys) or the `topN` hottest keys of the hottest
+  # slots (hotslots). A big keys scan reads every key, so keep poll_ms long.
+  - name: "bigkeys"
+    poll_ms: 600000
+    topN: 50
+    data_retention_mb: 5
+    data_retention_days: 5
+
+  - name: "hotslots"
+    poll_ms: 60000
+    topN: 50
+    data_retention_mb: 5
+    data_retention_days: 5
+
   - name: "monitor"
     monitoringDuration: 10000
     monitoringInterval: 10000
     maxCommandsPerRun: 1000000
     cutoffFrequency: 100
+    # The collector stops the shared run this long after its start, also with no user.
+    maxRunMs: 900000
     data_retention_mb: 12
     data_retention_days: 5

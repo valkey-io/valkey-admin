@@ -13,7 +13,6 @@ export const mockConnectionState = (
     password: "",
     alias: "Test Connection",
     keyEvictionPolicy: "allkeys-lru",
-    clusterSlotStatsEnabled: false,
     jsonModuleAvailable: false,
   },
   connectionHistory: [

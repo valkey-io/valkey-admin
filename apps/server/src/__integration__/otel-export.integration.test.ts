@@ -8,15 +8,16 @@ import { defaultConnectionDetails, defaultStandaloneConnectionDetails, WS_URL } 
 
 /**
  * The test stack runs an OpenTelemetry Collector (`examples/otel/otel-collector-config.yaml`)
- * and starts the server with `METRICS_OTEL_ENABLED=true`, so every collector the server
- * spawns pushes OTLP to it. This suite reads the Collector's Prometheus endpoint.
+ * and starts the server with `METRICS_OTEL_ENABLED=true`, so each configured collector
+ * pushes OTLP to it. This suite reads the Collector's Prometheus endpoint.
  *
- * Other suites can run at the same time and spawn their own collectors (the standalone
- * node, the fake cluster node). The checks below only look at the instances this suite
- * expects.
+ * The compose env sets `OTEL_RESOURCE_ATTRIBUTES: service.namespace=from-env`. The
+ * collector replaces `service.namespace` with its own name, so the series of the
+ * cluster have the namespace `integration` and those of the standalone node `standalone`.
  */
 const PROMETHEUS_URL = "http://localhost:8889/metrics"
 const NAMESPACE = "integration"
+const STANDALONE_NAMESPACE = "standalone"
 
 // Every metric family a Linux Valkey 9.x node exports when maxmemory is 0.
 // `valkey_memory_max_bytes` is left out because the test stack runs with maxmemory 0.
@@ -116,7 +117,7 @@ describe("integration / otel export", async () => {
   let primaries: string[] = []
   let replicas: string[] = []
 
-  it("exports each primary of the preconfigured cluster, and no replica", async () => {
+  it("exports each primary of the configured cluster, and no replica", async () => {
     const connectionDetails = defaultConnectionDetails()
     const discoveryId = `discovery-otel-${buildConnectionId(connectionDetails.host, connectionDetails.port, 0)}`
     ws.send({ type: VALKEY.TOPOLOGY.discoveryEndpointPending, payload: { discoveryId, connectionDetails } })
@@ -134,9 +135,15 @@ describe("integration / otel export", async () => {
 
     assert.deepEqual(exported, primaries, "the exported cluster instances must be exactly the primaries")
     replicas.forEach((id) => assert.ok(!exported.includes(id), `replica ${id} must not export`))
+    for (const id of primaries) {
+      const jobs = new Set(result.samples
+        .filter((x) => x.name === "valkey_memory_used_bytes" && x.labels.instance === id)
+        .map((x) => x.labels.job))
+      assert.deepEqual([...jobs], [`${NAMESPACE}/valkey`], `one series of ${id}, under the collector name`)
+    }
   })
 
-  it("sets the node identity and passes OTEL_RESOURCE_ATTRIBUTES through", async () => {
+  it("sets the node identity, with the collector name as service.namespace", async () => {
     const id = nodeIdOf("valkey-7001", 7001)
     const result = await pollUntil((s) => s.samples.some((x) => x.name === "target_info" && x.labels.instance === id), 60_000)
     const info = result.samples.find((x) => x.name === "target_info" && x.labels.instance === id)
@@ -145,6 +152,7 @@ describe("integration / otel export", async () => {
     assert.equal(info.labels.db_system_name, "valkey")
     assert.equal(info.labels.server_address, "valkey-7001")
     assert.equal(info.labels.server_port, "7001")
+    assert.ok(!result.body.includes("from-env/"), "the env namespace is replaced")
   })
 
   it("exports the design metric families with the expected types", async () => {
@@ -178,6 +186,8 @@ describe("integration / otel export", async () => {
     const atLeastOne = (s: Scrape, metric: string) => s.samples.some((x) =>
       x.name === metric && x.labels.instance === id && x.labels.valkey_db_index === "1" && x.value >= 1)
     const result = await pollUntil((s) => atLeastOne(s, "valkey_db_keys") && atLeastOne(s, "valkey_db_expires"), 90_000)
+    const job = result.samples.find((x) => x.name === "valkey_db_keys" && x.labels.instance === id)?.labels.job
+    assert.equal(job, `${STANDALONE_NAMESPACE}/valkey`, "the standalone collector's name")
     assert.ok(atLeastOne(result, "valkey_db_keys"), `valkey_db_keys{valkey_db_index="1"} >= 1 for ${id}`)
     assert.ok(atLeastOne(result, "valkey_db_expires"), `valkey_db_expires{valkey_db_index="1"} >= 1 for ${id}`)
 

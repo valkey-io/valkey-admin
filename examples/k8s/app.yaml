@@ -1,15 +1,31 @@
-# NOTE: the metrics control plane (/orchestrator/register, /orchestrator/ping)
-# authenticates sidecars with a shared key read from the ORCHESTRATOR_KEY env
-# var below, sourced from the `valkey-admin-orchestrator-key` Secret. Create that
-# Secret with your OWN random value before applying this manifest — it is
-# intentionally NOT defined here so `kubectl apply` can never overwrite a real
-# key with a committed placeholder:
+# Valkey Admin in Kubernetes: one pod that runs the server, the UI and one
+# metrics collector for each entry of the collector file.
 #
-#   kubectl create secret generic valkey-admin-orchestrator-key -n valkey \
-#     --from-literal=ORCHESTRATOR_KEY="$(openssl rand -hex 32)"
+# Before you apply this file:
+#   1. Create the collector account on every Valkey node. See
+#      https://valkey-admin.valkey.io/configuration/collectors/#collector-account
+#   2. Create the Secret with the collector passwords. Do not commit a password:
+#        kubectl create secret generic valkey-admin-collectors -n valkey \
+#          --from-literal=prod="<password of va_collector>"
+#   3. Apply collectors-configmap.yaml, with one entry for each cluster.
 #
-# The same Secret is referenced by every metrics sidecar
-# (see valkey-statefulset-sidecar-patch.yaml).
+# The collectors run in the app pod and keep their metrics history on the
+# PersistentVolumeClaim below. Run one replica only: each replica would start
+# its own collectors, and the volume is ReadWriteOnce.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: valkey-admin-data
+  namespace: valkey
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      # 50 MB for each primary is the default retention. See
+      # https://valkey-admin.valkey.io/deployment/resource-sizing/
+      storage: 1Gi
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -17,6 +33,9 @@ metadata:
   namespace: valkey
 spec:
   replicas: 1
+  # A new pod must not start while the old one holds the volume.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: valkey-admin-app
@@ -25,57 +44,52 @@ spec:
       labels:
         app: valkey-admin-app
     spec:
-      # Boot cluster discovery runs once and exits on failure, so wait for the
-      # cluster to report ready instead of crash-looping. See issue #527.
-      initContainers:
-        - name: wait-for-valkey-cluster
-          image: valkey/valkey:latest
-          command:
-            - sh
-            - -c
-            - |
-              until [ "$(valkey-cli -h "$VALKEY_HOST" -p "$VALKEY_PORT" cluster info 2>/dev/null \
-                | tr -d '\r' | awk -F: '/^cluster_state:/{print $2}')" = "ok" ]; do
-                echo "waiting for $VALKEY_HOST:$VALKEY_PORT to report cluster_state:ok"
-                sleep 3
-              done
-              echo "cluster is ready"
-          env:
-            - name: VALKEY_HOST
-              value: valkey-headless.valkey.svc.cluster.local
-            - name: VALKEY_PORT
-              value: "6379"
+      securityContext:
+        # The image runs as `node` (uid 1000). The volume is writable by its group.
+        fsGroup: 1000
       containers:
         - name: app
           image: valkey-admin-app:test
           imagePullPolicy: Never
           env:
-            - name: NODE_ENV
-              value: production
+            - name: DEPLOYMENT_MODE
+              value: Web
             - name: PORT
               value: "8080"
-            - name: DEPLOYMENT_MODE
-              value: "K8"
-            # Bind all interfaces so the Service/pod network can reach the server.
+            # Bind all interfaces so the Service reaches the server. The
+            # collectors stay on loopback inside the pod.
             - name: SERVER_BIND_HOST
               value: "0.0.0.0"
+            - name: VALKEY_ADMIN_COLLECTORS_FILE
+              value: /etc/valkey-admin/collectors.yml
+            - name: DATA_DIR
+              value: /data
             # When users open the UI through a Service or Ingress DNS name, list that
             # origin here. Without it the server accepts only a local Host header
             # (localhost or an IP), which `kubectl port-forward` provides.
             # - name: VALKEY_ADMIN_ALLOWED_WS_ORIGINS
             #   value: "https://valkey-admin.example.com"
-            - name: VALKEY_HOST
-              value: valkey-headless.valkey.svc.cluster.local
-            - name: VALKEY_PORT
-              value: "6379"
-            - name: ORCHESTRATOR_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: valkey-admin-orchestrator-key
-                  key: ORCHESTRATOR_KEY
+            # Optional: push metrics to an OpenTelemetry Collector over OTLP.
+            # See https://valkey-admin.valkey.io/features/otel-export/
+            # - name: METRICS_OTEL_ENABLED
+            #   value: "true"
+            # - name: OTEL_EXPORTER_OTLP_ENDPOINT
+            #   value: http://otel-collector.observability.svc.cluster.local:4318
           ports:
             - containerPort: 8080
               name: http
+          # Measured with examples/k8s/e2e.sh on a cluster of 3 primaries, over 7
+          # runs: 120 MiB to 195 MiB idle, and 340 MiB to 600 MiB during a
+          # MONITOR run with about 66,000 commands per second. A MONITOR run keeps up to
+          # maxCommandsPerRun lines (1,000,000 by default), so busy clusters
+          # need the most. For more collectors or primaries, see
+          # https://valkey-admin.valkey.io/deployment/resource-sizing/
+          resources:
+            requests:
+              memory: 512Mi
+              cpu: 250m
+            limits:
+              memory: 1Gi
           readinessProbe:
             httpGet:
               path: /
@@ -88,6 +102,26 @@ spec:
               port: http
             initialDelaySeconds: 15
             periodSeconds: 20
+          volumeMounts:
+            - name: collectors
+              mountPath: /etc/valkey-admin
+              readOnly: true
+            - name: collector-passwords
+              mountPath: /run/secrets/valkey-admin
+              readOnly: true
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: collectors
+          configMap:
+            name: valkey-admin-collectors
+        - name: collector-passwords
+          secret:
+            secretName: valkey-admin-collectors
+            defaultMode: 0400
+        - name: data
+          persistentVolumeClaim:
+            claimName: valkey-admin-data
 ---
 apiVersion: v1
 kind: Service

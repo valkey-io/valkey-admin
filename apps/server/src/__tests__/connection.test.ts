@@ -6,7 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import { GlideClient, GlideClusterClient, InfoOptions } from "@valkey/valkey-glide"
 import {
-  buildConnectionId, KEY_EVICTION_POLICY, VALKEY, toNodeId,
+  buildConnectionId, buildNormalizedConnectionId, KEY_EVICTION_POLICY, VALKEY,
   gcpTokenRefreshInternals as refreshInternals, registerGcpTokenRefresh, unregisterGcpTokenRefresh
 } from "valkey-common"
 import { GoogleAuth } from "google-auth-library"
@@ -18,10 +18,12 @@ import {
 } from "../connection"
 import { checkJsonModuleAvailability } from "../check-json-module"
 import { ConnectionDetails } from "../actions/connection"
-import { type MetricsServerMap } from "../metrics-orchestrator"
 import { createOwnerState, type OwnerState } from "../owner"
+import { _resetClusterRecords as resetClusterRecords, allClusterRecords, clusterRecordOf, seedNodeIdOf } from "../cluster-records"
 import { _reset as resetNodeWatchers } from "../node-watchers"
+import { setCollectorDeps, type CollectorDeps } from "../cluster-id"
 import { mockAuthProbe, wrongPassReply } from "./auth-probe-mock"
+import type { CollectorHandle } from "../collector-supervisor"
 
 const DEFAULT_PAYLOAD = {
   connectionDetails: {
@@ -200,8 +202,6 @@ describe("connectToValkey", () => {
   let mockWs: any
   let messages: string[]
   let clients: Map<string, any>
-  let connectedNodesByCluster: Map<string, string[]>
-  let metricsServerMap: MetricsServerMap
   let owner: OwnerState
   let restoreAwsEnv: () => void
   beforeEach(() => {
@@ -213,17 +213,8 @@ describe("connectToValkey", () => {
     // One owner per test. Its in-flight maps are shared by every ctx() call in
     // the test, so concurrent connects dedupe as they do in production.
     owner = createOwnerState("password~user0")
+    resetClusterRecords()
     clients = owner.clients
-    connectedNodesByCluster = new Map()
-    metricsServerMap = owner.metricsServerMap
-    // metricsServerMap is keyed by metrics-node-id; the empty Connection_Identifier
-    // strips to the empty string, which matches the empty connectionId used by
-    // the default payload in these tests.
-    metricsServerMap.set(toNodeId(DEFAULT_PAYLOAD.connectionId), {
-      metricsURI: "http://localhost:1234",
-      pid: 12345,
-      lastSeen: Date.now(),
-    })
   })
 
   afterEach(async () => {
@@ -234,11 +225,10 @@ describe("connectToValkey", () => {
     }
     mock.restoreAll()
     clients.clear()
-    connectedNodesByCluster.clear()
     resetNodeWatchers()
   })
 
-  const ctx = () => ({ ...owner, connectedNodesByCluster })
+  const ctx = () => owner
 
   it("should connect to standalone Valkey instance", async () => {
     const standalone = buildStandaloneMock()
@@ -277,39 +267,121 @@ describe("connectToValkey", () => {
     })
   })
 
-  it("dedupes cluster client creation across concurrent connectors to the same cluster", async () => {
-    const sharedCluster = buildClusterMock()
-
+  it("gives two connectionIds of one cluster two clients, also when they connect at the same time", async () => {
+    const created: unknown[] = []
     await withMockedClients(
-      // Each connector gets a fresh standalone mock so the discovery client
-      // call counts reflect per-connector state, not a shared singleton.
-      () => buildStandaloneMock({ clusterEnabled: "1" }),
-      sharedCluster,
+      () => buildStandaloneMock({ clusterEnabled: "1", clusterDatabases: "4", serverInfo: "redis_version:9.0.0\r\n" }),
+      null,
       async () => {
-        const payloadA = { ...DEFAULT_PAYLOAD, connectionId: "conn-A" }
-        const payloadB = { ...DEFAULT_PAYLOAD, connectionId: "conn-B" }
+        GlideClusterClient.createClient = mock.fn(async () => {
+          await new Promise((r) => setTimeout(r, 25))
+          const client = buildClusterMock({ clusterDatabases: "4" })
+          created.push(client)
+          return client as any
+        }) as any
+        const db0 = { ...DEFAULT_PAYLOAD, connectionId: "conn-db0" }
+        const db1 = {
+          ...DEFAULT_PAYLOAD,
+          connectionId: "conn-db1",
+          connectionDetails: { ...DEFAULT_PAYLOAD.connectionDetails, db: 1 },
+        }
+        await Promise.all([connectToValkey(ctx(), mockWs, db0), connectToValkey(ctx(), mockWs, db1)])
 
-        await Promise.all([
-          connectToValkey(ctx(), mockWs, payloadA),
-          connectToValkey(ctx(), mockWs, payloadB),
-        ])
-
-        assert.strictEqual(
-          (GlideClusterClient.createClient as any).mock.calls.length,
-          1,
-          "expected exactly one cluster client creation",
-        )
-
-        const a = clients.get("conn-A")
-        const b = clients.get("conn-B")
-        assert.ok(a && b)
-        assert.strictEqual(a.client, sharedCluster)
-        assert.strictEqual(b.client, sharedCluster)
+        assert.strictEqual(created.length, 2, "one cluster client for each connectionId")
+        const a = clients.get("conn-db0")
+        const b = clients.get("conn-db1")
+        assert.notStrictEqual(a.client, b.client)
+        const calls = (GlideClusterClient.createClient as any).mock.calls.map((c: any) => c.arguments[0])
+        assert.deepStrictEqual(calls.map((c: any) => c.databaseId).sort(), [1, undefined].sort())
+        // The entry keeps the database, for the key gate of the access check.
+        assert.deepStrictEqual([a.db, b.db], [0, 1])
+        // Both reach the same cluster through the same seed: one record (rule 2).
         assert.strictEqual(a.clusterId, b.clusterId)
       },
-      // Delay both factories so both connectors race within the in-flight window.
-      { delayMs: 25 },
+      { delayMs: 5 },
     )
+  })
+
+  it("gives each user client its own nonce name, and the discovery client none", async () => {
+    const cluster = buildClusterMock()
+    await withMockedClients(buildStandaloneMock({ clusterEnabled: "1" }), cluster, async () => {
+      await connectToValkey(ctx(), mockWs, { ...DEFAULT_PAYLOAD, connectionId: "conn-n" })
+      const entry = clients.get("conn-n")
+      assert.match(entry.clientName, /^valkey_admin_[0-9a-f]{24}$/)
+      const clusterConfig = (GlideClusterClient.createClient as any).mock.calls[0].arguments[0]
+      assert.strictEqual(clusterConfig.clientName, entry.clientName)
+      const discoveryConfig = (GlideClient.createClient as any).mock.calls[0].arguments[0]
+      assert.strictEqual(discoveryConfig.clientName, "valkey_admin_standalone_client")
+      // The nonce never goes to the browser.
+      assert.ok(!messages.some((m) => m.includes(entry.clientName)))
+    })
+  })
+
+  it("gives the cluster a server id, and a second connection through another real primary the same id", async () => {
+    await withMockedClients(() => buildStandaloneMock({ clusterEnabled: "1" }), null, async () => {
+      GlideClusterClient.createClient = mock.fn(async () => buildClusterMock() as any) as any
+      // The seed is a primary that CLUSTER SLOTS lists, so rule 3 can pass for the second seed.
+      await connectToValkey(ctx(), mockWs, {
+        connectionId: "conn-1", connectionDetails: { ...DEFAULT_PAYLOAD.connectionDetails, host: "192.168.1.1" },
+      }, { endpoint: { host: "192.168.1.1", port: 6379 } })
+      const other = createOwnerState("password~user0@192.168.1.3:6379")
+      const viaOther = {
+        connectionId: "conn-3",
+        connectionDetails: { ...DEFAULT_PAYLOAD.connectionDetails, host: "192.168.1.3" },
+      }
+      await connectToValkey(other, mockWs, viaOther,
+        { endpoint: { host: "192.168.1.3", port: 6379 } })
+      const first = clients.get("conn-1").clusterId
+      assert.match(first, /^~[a-z0-9]{8}$/)
+      assert.strictEqual(other.clients.get("conn-3")?.clusterId, first)
+      const fulfilled = messages.map((m) => JSON.parse(m)).filter((m) => m.type === VALKEY.CONNECTION.clusterConnectFulfilled)
+      assert.deepStrictEqual(fulfilled.map((m) => m.payload.connectionDetails.clusterId), [first, first])
+      for (const id of ["conn-3"]) other.clients.get(id)?.client.close?.()
+      other.clients.clear()
+    })
+  })
+
+  it("stores no password anywhere in the owner state after a cluster connect", async () => {
+    await withMockedClients(() => buildStandaloneMock({ clusterEnabled: "1" }), null, async () => {
+      GlideClusterClient.createClient = mock.fn(async () => buildClusterMock() as any) as any
+      await connectToValkey(ctx(), mockWs, { ...DEFAULT_PAYLOAD, connectionId: "conn-pw" })
+      const seen = new WeakSet<object>()
+      const found: string[] = []
+      const scan = (value: unknown, at: string) => {
+        if (typeof value === "string") {
+          if (value.includes(DEFAULT_PAYLOAD.connectionDetails.password!)) found.push(at)
+          return
+        }
+        if (value === null || typeof value !== "object" || seen.has(value)) return
+        seen.add(value)
+        // Skip the client objects: they are the Glide mocks, not owner state.
+        if ("customCommand" in (value as object)) return
+        const entries = value instanceof Map ? [...value.entries()] : Object.entries(value)
+        for (const [k, v] of entries) {
+          scan(k, `${at}.key`)
+          scan(v, `${at}.${String(k)}`)
+        }
+      }
+      scan(owner, "owner")
+      assert.deepStrictEqual(found, [])
+    })
+  })
+
+  it("keeps the record until its last member closes", async () => {
+    await withMockedClients(() => buildStandaloneMock({
+      clusterEnabled: "1", clusterDatabases: "4", serverInfo: "redis_version:9.0.0\r\n",
+    }), null, async () => {
+      GlideClusterClient.createClient = mock.fn(async () => buildClusterMock({ clusterDatabases: "4" }) as any) as any
+      await connectToValkey(ctx(), mockWs, { ...DEFAULT_PAYLOAD, connectionId: "conn-a" })
+      await connectToValkey(ctx(), mockWs, {
+        ...DEFAULT_PAYLOAD, connectionId: "conn-b", connectionDetails: { ...DEFAULT_PAYLOAD.connectionDetails, db: 1 },
+      })
+      const clusterId = clients.get("conn-a").clusterId
+      teardownConnection(owner, "conn-a")
+      assert.ok(clusterRecordOf(owner.identity, clusterId), "the other member keeps the topology")
+      teardownConnection(owner, "conn-b")
+      assert.strictEqual(clusterRecordOf(owner.identity, clusterId), undefined)
+    })
   })
 
   it("dedupes standalone client creation across concurrent connectors with the same connectionId", async () => {
@@ -620,6 +692,20 @@ describe("connectToValkey", () => {
     assert.deepStrictEqual([...nodeIds].sort(), [NODE_1, NODE_2, NODE_3, REPLICA_1].sort())
   })
 
+  it("keys each primary like the connection id and the collector: lower case, so a mixed-case host finds its seed", async () => {
+    const reply = [
+      [0, 8191, ["Valkey-0.Example", 6379, NODE_1]],
+      [8192, 16383, ["Valkey-1.Example", 6379, NODE_2]],
+    ]
+    const client = { customCommand: async () => reply } as any
+    const { discoveredClusterNodes } = await discoverCluster(client, { connectionDetails: DEFAULT_PAYLOAD.connectionDetails })
+    assert.deepStrictEqual(Object.keys(discoveredClusterNodes), ["valkey-0-example-6379", "valkey-1-example-6379"])
+    // The host keeps the case that the node announces.
+    assert.strictEqual(discoveredClusterNodes["valkey-1-example-6379"].host, "Valkey-1.Example")
+    const connectionId = buildNormalizedConnectionId("Valkey-1.Example", 6379)
+    assert.strictEqual(seedNodeIdOf(discoveredClusterNodes as never, connectionId), "valkey-1-example-6379")
+  })
+
   for (const [name, badId, position] of [
     ["a primary node id of __proto__", "__proto__", "primary"],
     ["a primary node id with 39 hex characters", "1".repeat(39), "primary"],
@@ -735,7 +821,8 @@ describe("connectToValkey", () => {
         port: Number(altPayload.connectionDetails.port),
       }])
       assert.strictEqual(config.requestTimeout, 5000)
-      assert.strictEqual(config.clientName, "valkey_admin_standalone_client")
+      // A standalone client in database 0 is the final client, so it carries the nonce.
+      assert.match(config.clientName, /^valkey_admin_[0-9a-f]{24}$/)
     })
   })
 
@@ -982,8 +1069,8 @@ describe("connectToValkey", () => {
       const aliceClient = buildStandaloneMock()
       const bobClient = buildStandaloneMock()
       const clientsFor = [aliceClient, bobClient]
-      const alice = { ...createOwnerState("password~user0"), connectedNodesByCluster: new Map() }
-      const bob = { ...createOwnerState("password~bob"), connectedNodesByCluster: new Map() }
+      const alice = createOwnerState("password~user0")
+      const bob = createOwnerState("password~bob")
       // The probe takes a fresh mock; only working clients consume the queue.
       const factory = (config: any) => config?.probe ? buildStandaloneMock() : clientsFor.shift()
       await withMockedClients(factory, null, async () => {
@@ -1245,6 +1332,129 @@ describe("connectToValkey", () => {
   }
 
 })
+describe("binding again on a reconnect", () => {
+  const RUN_ID = "f".repeat(40)
+  let mockWs: any
+  let messages: string[]
+  let owner: OwnerState
+  let restoreAwsEnv: () => void
+  let handles: CollectorHandle[]
+  let bind: ReturnType<typeof mock.fn<CollectorDeps["bind"]>>
+
+  const clusterHandle = (): CollectorHandle => ({
+    name: "prod", state: "ready", metricsURI: "http://127.0.0.1:1", pid: 1, lastSeen: 0, key: "k", config: {} as never,
+    everReady: true, firstStartAt: 0,
+    topology: {
+      name: "prod", mode: "cluster",
+      nodes: [NODE_1, NODE_2, NODE_3].map((id, i) => ({ nodeId: `n${i}`, valkeyNodeId: id, collected: true })),
+    },
+  } as CollectorHandle)
+  const standaloneHandle = (): CollectorHandle => ({
+    name: "solo", state: "ready", metricsURI: "http://127.0.0.1:2", pid: 2, lastSeen: 0, key: "k", config: {} as never,
+    everReady: true, firstStartAt: 0,
+    topology: { name: "solo", mode: "standalone", nodes: [{ nodeId: "s", runId: RUN_ID, collected: true }] },
+  } as CollectorHandle)
+  // A collector in `error` has no topology, so no connection can bind to it.
+  const inError = (h: CollectorHandle): CollectorHandle => ({ ...h, state: "error", topology: undefined })
+
+  beforeEach(() => {
+    restoreAwsEnv = useFakeAwsCredentials()
+    messages = []
+    mockWs = { send: mock.fn((msg: string) => messages.push(msg)) }
+    owner = createOwnerState("password~user0")
+    resetClusterRecords()
+    handles = []
+    bind = mock.fn<CollectorDeps["bind"]>(async () => ({ found: true, users: ["user0"] }))
+    setCollectorDeps({ supervisor: { all: () => handles }, bind })
+  })
+
+  afterEach(() => {
+    restoreAwsEnv()
+    setCollectorDeps({ supervisor: undefined, bind: async () => ({ found: false, users: [] }) })
+    mock.restoreAll()
+    owner.clients.clear()
+    resetNodeWatchers()
+  })
+
+  const replies = (type: string) => messages.map((m) => JSON.parse(m)).filter((m) => m.type === type)
+
+  it("binds a cluster connection that had no collector, and names it after the collector", async () => {
+    const standalone = buildStandaloneMock({ clusterEnabled: "1" })
+    const cluster = buildClusterMock()
+    await withMockedClients(standalone, cluster, async () => {
+      const payload = { ...DEFAULT_PAYLOAD, connectionId: "conn-rebind" }
+      handles = [inError(clusterHandle())]
+      await connectToValkey(owner, mockWs, payload)
+      const first = owner.clients.get("conn-rebind")!
+      assert.strictEqual(first.collectorName, undefined)
+      assert.match(first.clusterId!, /^~/)
+      assert.strictEqual(bind.mock.calls.length, 0)
+
+      handles = [clusterHandle()]
+      await connectToValkey(owner, mockWs, payload)
+      const second = owner.clients.get("conn-rebind")!
+      assert.strictEqual((GlideClusterClient.createClient as any).mock.calls.length, 1, "the reconnect reuses the client")
+      assert.strictEqual(second.client, first.client)
+      assert.strictEqual(second.clientName, first.clientName, "the same nonce")
+      assert.strictEqual(bind.mock.calls.length, 1)
+      assert.strictEqual(bind.mock.calls[0].arguments[1], first.clientName)
+      assert.strictEqual(second.collectorName, "prod")
+      assert.strictEqual(second.clusterId, "prod")
+      assert.strictEqual(replies(VALKEY.CONNECTION.clusterConnectFulfilled).at(-1).payload.connectionDetails.clusterId, "prod")
+      assert.strictEqual(replies(VALKEY.CLUSTER.addCluster).at(-1).payload.clusterId, "prod")
+      assert.strictEqual(clusterRecordOf(owner.identity, first.clusterId!), undefined, "the old server-id record goes")
+      assert.ok(clusterRecordOf(owner.identity, "prod")?.members.size, "the connection joins the collector's record")
+    })
+  })
+
+  it("keeps the server id when the bind fails again, and does not bind a connection that has a collector", async () => {
+    const standalone = buildStandaloneMock({ clusterEnabled: "1" })
+    const cluster = buildClusterMock()
+    await withMockedClients(standalone, cluster, async () => {
+      const payload = { ...DEFAULT_PAYLOAD, connectionId: "conn-keep" }
+      handles = [inError(clusterHandle())]
+      await connectToValkey(owner, mockWs, payload)
+      const serverId = owner.clients.get("conn-keep")!.clusterId
+
+      handles = [clusterHandle()]
+      bind.mock.mockImplementation(async () => ({ found: true, users: ["mallory"] }))
+      await connectToValkey(owner, mockWs, payload)
+      assert.strictEqual(owner.clients.get("conn-keep")!.clusterId, serverId)
+      assert.strictEqual(owner.clients.get("conn-keep")!.collectorName, undefined)
+      assert.strictEqual(bind.mock.calls.length, 1)
+      assert.deepStrictEqual(allClusterRecords().map((r) => r.clusterId), [serverId], "a failed bind leaves no new record")
+
+      bind.mock.mockImplementation(async () => ({ found: true, users: ["user0"] }))
+      await connectToValkey(owner, mockWs, payload)
+      assert.strictEqual(owner.clients.get("conn-keep")!.collectorName, "prod")
+      const calls = bind.mock.calls.length
+      await connectToValkey(owner, mockWs, payload)
+      assert.strictEqual(bind.mock.calls.length, calls, "a bound connection does not bind again")
+      assert.strictEqual(owner.clients.get("conn-keep")!.clusterId, "prod")
+    })
+  })
+
+  it("binds a standalone connection that had no collector, by run_id", async () => {
+    const standalone = buildStandaloneMock({ serverInfo: `redis_version:8.0.0\r\nrun_id:${RUN_ID}\r\n` })
+    await withMockedClients(standalone, null, async () => {
+      const payload = { ...DEFAULT_PAYLOAD, connectionId: "solo-rebind" }
+      handles = [inError(standaloneHandle())]
+      await connectToValkey(owner, mockWs, payload)
+      const first = owner.clients.get("solo-rebind")!
+      assert.strictEqual(first.collectorName, undefined)
+      assert.ok(first.clientName, "the connection has a nonce")
+
+      handles = [standaloneHandle()]
+      await connectToValkey(owner, mockWs, payload)
+      const second = owner.clients.get("solo-rebind")!
+      assert.strictEqual(second.client, first.client, "the reconnect reuses the client")
+      assert.strictEqual(bind.mock.calls.length, 1)
+      assert.strictEqual(bind.mock.calls[0].arguments[1], first.clientName)
+      assert.strictEqual(second.collectorName, "solo")
+    })
+  })
+})
+
 describe("getExistingConnection", () => {
   it("returns the entry stored at connectionId when present", () => {
     const directClient = {} as any
@@ -1299,9 +1509,8 @@ describe("teardownConnection", () => {
     const mockClient = { close: mock.fn() }
     const clients: Map<string, any> = new Map()
     clients.set("conn-1", { client: mockClient })
-    const metricsServerMap: MetricsServerMap = new Map()
 
-    teardownConnection({ ...createOwnerState("password~t"), clients, metricsServerMap }, "conn-1")
+    teardownConnection({ ...createOwnerState("password~t"), clients }, "conn-1")
 
     assert.strictEqual(clients.has("conn-1"), false)
     assert.strictEqual(mockClient.close.mock.calls.length, 1)
@@ -1312,9 +1521,8 @@ describe("teardownConnection", () => {
     const clients: Map<string, any> = new Map()
     clients.set("node-1", { client: sharedClient, clusterId: "c1" })
     clients.set("node-2", { client: sharedClient, clusterId: "c1" })
-    const metricsServerMap: MetricsServerMap = new Map()
 
-    teardownConnection({ ...createOwnerState("password~t"), clients, metricsServerMap }, "node-1")
+    teardownConnection({ ...createOwnerState("password~t"), clients }, "node-1")
 
     assert.strictEqual(clients.has("node-1"), false)
     assert.strictEqual(clients.has("node-2"), true)
@@ -1326,9 +1534,8 @@ describe("teardownConnection", () => {
     const clients: Map<string, any> = new Map()
     clients.set("node-1", { client: sharedClient, clusterId: "c1" })
     clients.set("node-2", { client: sharedClient, clusterId: "c1" })
-    const metricsServerMap: MetricsServerMap = new Map()
 
-    const ctx = { ...createOwnerState("password~t"), clients, metricsServerMap }
+    const ctx = { ...createOwnerState("password~t"), clients }
     teardownConnection(ctx, "node-1")
     teardownConnection(ctx, "node-2")
 
@@ -1338,69 +1545,10 @@ describe("teardownConnection", () => {
 
   it("should be a no-op when connectionId is not in clients", () => {
     const clients: Map<string, any> = new Map()
-    const metricsServerMap: MetricsServerMap = new Map()
 
     assert.doesNotThrow(() => {
-      teardownConnection({ ...createOwnerState("password~t"), clients, metricsServerMap }, "unknown")
+      teardownConnection({ ...createOwnerState("password~t"), clients }, "unknown")
     })
   })
 })
 
-describe("closeMetricsServer", () => {
-  let originalFetch: typeof globalThis.fetch
-
-  beforeEach(() => {
-    originalFetch = globalThis.fetch
-  })
-
-  afterEach(() => {
-    globalThis.fetch = originalFetch
-  })
-
-  it("should send the db-stripped nodeId in the close request body, not the full connectionId", async () => {
-    const { closeMetricsServer } = await import("../connection")
-    let capturedBody: string | undefined
-
-    globalThis.fetch = mock.fn(async (_url: string, opts?: any) => {
-      capturedBody = opts?.body
-      return { ok: true } as Response
-    }) as any
-
-    const connectionId = "127-0-0-1-7000-db2"
-    const expectedNodeId = "127-0-0-1-7000"
-    const metricsServerMap: MetricsServerMap = new Map()
-    metricsServerMap.set(expectedNodeId, { metricsURI: "http://localhost:9999", pid: 123, lastSeen: Date.now() })
-    const clients: Map<string, any> = new Map()
-
-    await closeMetricsServer(connectionId, {
-      metricsServerMap, clients, collectorKeys: new Map([[expectedNodeId, "f".repeat(64)]]),
-    })
-
-    const parsed = JSON.parse(capturedBody!)
-    assert.strictEqual(parsed.connectionId, expectedNodeId,
-      "close request should send the db-stripped nodeId, not the full connectionId")
-    assert.strictEqual(metricsServerMap.has(expectedNodeId), false,
-      "metrics server entry should be deleted after successful close")
-  })
-
-  it("should not close if other connections still reference the same node", async () => {
-    const { closeMetricsServer } = await import("../connection")
-
-    globalThis.fetch = mock.fn(async () => ({ ok: true }) as Response) as any
-
-    const connectionId = "127-0-0-1-7000-db0"
-    const nodeId = "127-0-0-1-7000"
-    const metricsServerMap: MetricsServerMap = new Map()
-    metricsServerMap.set(nodeId, { metricsURI: "http://localhost:9999", pid: 123, lastSeen: Date.now() })
-    // Another connection on db1 still references the same node
-    const clients: Map<string, any> = new Map()
-    clients.set("127-0-0-1-7000-db1", { client: {} })
-
-    await closeMetricsServer(connectionId, { metricsServerMap, clients, collectorKeys: new Map() })
-
-    assert.strictEqual((globalThis.fetch as any).mock.calls.length, 0,
-      "should not call close when other connections still reference the node")
-    assert.strictEqual(metricsServerMap.has(nodeId), true,
-      "metrics server entry should remain")
-  })
-})
