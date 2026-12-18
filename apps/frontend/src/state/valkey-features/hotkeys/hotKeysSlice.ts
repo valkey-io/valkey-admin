@@ -35,6 +35,10 @@ export const selectHotKeysLastCollectedAt = (targetId: string) => (state: RootSt
 export const selectHotKeysSource = (targetId: string) => (state: RootState): HotKeysSource | undefined =>
   R.path([VALKEY.HOTKEYS.name, targetId, "source"], state)
 
+/** MONITOR only: why the hot keys have no size and no TTL, or undefined. */
+export const selectHotKeysSizeUnavailable = (targetId: string) => (state: RootState): string | undefined =>
+  R.path([VALKEY.HOTKEYS.name, targetId, "sizeUnavailable"], state)
+
 /** Hot slots only: the keys that the collector stores for each node, and the scan interval. */
 export const selectHotKeysSettings = (targetId: string) => (state: RootState): { maxTopN?: number; intervalMs?: number } => {
   const entry = state[VALKEY.HOTKEYS.name]?.[targetId]
@@ -55,6 +59,7 @@ interface HotKeysState {
     source?: HotKeysSource,
     maxTopN?: number,
     intervalMs?: number,
+    sizeUnavailable?: string,
   }
 }
 
@@ -83,7 +88,9 @@ const hotKeysSlice = createSlice({
       }
     },
     hotKeysFulfilled: (state, action: PayloadAction<HotKeysFulfilledPayload>) => {
-      const { hotKeys, monitorRunning, checkAt, nodeId, lastCollectedAt, source, maxTopN, intervalMs } = action.payload.parsedResponse
+      const {
+        hotKeys, monitorRunning, checkAt, nodeId, lastCollectedAt, source, maxTopN, intervalMs, sizeUnavailable,
+      } = action.payload.parsedResponse
       const targetId = "clusterId" in action.payload ? action.payload.clusterId : action.payload.nodeId
       const nodeErrors = action.payload.nodeErrors ?? []
       state[targetId] = {
@@ -97,6 +104,7 @@ const hotKeysSlice = createSlice({
         source,
         maxTopN,
         intervalMs,
+        sizeUnavailable,
       }
     },
     hotKeysError: (state, action: PayloadAction<HotKeysErrorPayload>) => {

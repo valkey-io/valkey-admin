@@ -135,7 +135,9 @@ export const makeNodeData = ({ client, clientOf = async () => client, isCluster,
   /**
    * The MONITOR hot keys of one node and database. The size and the TTL come
    * from the client of that database, so a key of database N is not read in
-   * database 0.
+   * database 0. Only a database of `settings.databases` has a client. For any
+   * other database, the counts come with no size and no TTL (`null`), and the
+   * collector opens no client. With no counted key, no client is used.
    */
   const hotKeys = async ({ target, query }) => {
     if (query.source === "hotSlots") return hotSlotKeys({ target, query })
@@ -153,8 +155,11 @@ export const makeNodeData = ({ client, clientOf = async () => client, isCluster,
     const rows = await Streamer.monitor({ dir: nodeDir(target.nodeId) })
     const lastCollectedAt = rows.at(-1)?.ts ? rows.at(-1).ts * 1000 : null
     const counted = calculateHotKeysFromMonitor({ limit: count, cutoff, db })(rows)
-    const hotKeys = (await enrichHotKeys(await clientOf(db), { route })(counted))
-      .map(([key, ...rest]) => [toDisplayKey(key), ...rest])
+    const collected = cfg.databases.includes(db)
+    const enriched = !collected || counted.length === 0
+      ? counted.map(([key, n, ...rest]) => [key, n, null, null, ...rest])
+      : await enrichHotKeys(await clientOf(db), { route })(counted)
+    const hotKeys = enriched.map(([key, ...rest]) => [toDisplayKey(key), ...rest])
     return {
       source: "monitor",
       hotKeys,
@@ -164,6 +169,8 @@ export const makeNodeData = ({ client, clientOf = async () => client, isCluster,
       checkAt: run.running ? run.willCompleteAt : null,
       startedAt: run.running ? run.startedAt : null,
       startedBy: run.running ? run.startedBy : null,
+      // The size and the TTL are null because the collector does not scan this database.
+      ...(!collected && { sizeUnavailable: `The collector does not scan database ${db}.` }),
     }
   }
 

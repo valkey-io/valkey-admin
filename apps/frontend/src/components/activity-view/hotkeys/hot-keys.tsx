@@ -6,7 +6,7 @@ import { LoadingState } from "../../ui/loading-state"
 import { Typography } from "../../ui/typography"
 import { type SortOrder } from "../../ui/sortable-table-header"
 import { HotKeysHeatmapModal } from "./hot-keys-heatmap"
-import { MonitorNotRunningBanner, NodeErrorsBanner } from "./hot-keys-banners"
+import { MonitorNotRunningBanner, NodeErrorsBanner, SizeUnavailableBanner } from "./hot-keys-banners"
 import { HotKeysToolbar } from "./hot-keys-toolbar"
 import { HotKeysTable } from "./hot-keys-table"
 import type { HotKeyEntry } from "@common/src/hotkeys"
@@ -23,11 +23,13 @@ interface HotKeysProps {
   onStartMonitoring?: () => void
   selectedKey?: string | null
   isHotSlots?: boolean
+  /** Why the keys have no size and no TTL (MONITOR in a database that the collector does not scan). */
+  sizeUnavailable?: string
 }
 
 export function HotKeys({
   data, errorMessage, status, monitorRunning, monitorError, nodeErrors,
-  isCluster, onKeyClick, onStartMonitoring, selectedKey, isHotSlots,
+  isCluster, onKeyClick, onStartMonitoring, selectedKey, isHotSlots, sizeUnavailable,
 }: HotKeysProps) {
   const [sortOrder, setSortOrder] = useState<SortOrder>("desc")
   const [searchQuery, setSearchQuery] = useState("")
@@ -67,6 +69,7 @@ export function HotKeys({
       {nodeErrors && nodeErrors.length > 0 && (
         <NodeErrorsBanner nodeErrors={nodeErrors} />
       )}
+      {sizeUnavailable && <SizeUnavailableBanner reason={sizeUnavailable} />}
     </>
   )
 

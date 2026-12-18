@@ -27,6 +27,8 @@ type MetricsHotKeysResponse = {
   unavailable?: string
   maxTopN?: number
   intervalMs?: number
+  /** MONITOR: why the keys have no size and no TTL. */
+  sizeUnavailable?: string
 }
 
 /**
@@ -173,7 +175,7 @@ export const hotKeysRequested = withDeps<Deps, void>(
       return
     }
 
-    type HotKeyTuple = [string, number, number | null, number, string, number?]
+    type HotKeyTuple = [string, number, number | null, number | null, string, number?]
     const aggregatedHotKeys = R.pipe(
       R.chain(({ hotKeys = [], nodeId: nId }: MetricsHotKeysResponse) =>
         hotKeys.map(
@@ -193,8 +195,11 @@ export const hotKeysRequested = withDeps<Deps, void>(
     const { checkAt, nodeId } = results[0]
     const monitorRunning = results.every((r) => r.monitorRunning)
     const lastCollectedAt = results.reduce((max, r) => Math.max(max, r.lastCollectedAt ?? 0), 0) || null
+    // Every node gives the same reason, because the collector settings are the same for every node.
+    const sizeUnavailable = results.find((r) => r.sizeUnavailable)?.sizeUnavailable
     const aggregatedResponse = {
       hotKeys: aggregatedHotKeys, monitorRunning, checkAt, nodeId, lastCollectedAt, source, ...settings,
+      ...(sizeUnavailable && { sizeUnavailable }),
     } as unknown as HotKeysResponse
     sendHotKeysFulfilled(ws, { clusterId: clusterId as string }, aggregatedResponse, nodeErrors)
   })

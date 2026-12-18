@@ -165,4 +165,30 @@ describe("hot keys from MONITOR", () => {
       expect(r.hotKeys).toHaveLength(50)
     }
   })
+
+  it("reads the size and the TTL with the client of a database that the collector scans", async () => {
+    writeRows("monitor", monitorRows(["a"], { db: 2 }))
+    const { clientOf } = dbClients()
+    const reply = await monitorData(clientOf)["hot-keys"]({ target: TARGET, query: { db: "2" } })
+    expect(clientOf.mock.calls).toEqual([[2]])
+    expect(reply.hotKeys).toEqual([["a", 2, 64, -1]])
+    expect(reply.sizeUnavailable).toBeUndefined()
+  })
+
+  it("opens no client for a database that the collector does not scan, and gives no size and no TTL", async () => {
+    writeRows("monitor", monitorRows(["a", "b"], { db: 3 }))
+    const { clientOf } = dbClients()
+    const reply = await monitorData(clientOf)["hot-keys"]({ target: TARGET, query: { db: "3" } })
+    expect(clientOf).not.toHaveBeenCalled()
+    expect(reply.hotKeys).toEqual([["a", 2, null, null], ["b", 2, null, null]])
+    expect(reply.sizeUnavailable).toBe("The collector does not scan database 3.")
+  })
+
+  it("uses no client when no key is counted, also in a database that the collector scans", async () => {
+    writeRows("monitor", monitorRows(["a"], { db: 0 }))
+    const { clientOf } = dbClients()
+    const reply = await monitorData(clientOf)["hot-keys"]({ target: TARGET, query: { db: "2" } })
+    expect(reply.hotKeys).toEqual([])
+    expect(clientOf).not.toHaveBeenCalled()
+  })
 })

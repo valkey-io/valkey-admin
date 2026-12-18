@@ -40,7 +40,8 @@ export type HotKeyEntry = [
   key: string,
   accessFrequency: number,
   sizeBytes: number | null,
-  ttl: number,
+  /** `null` when the collector does not read the TTL (`sizeUnavailable`). */
+  ttl: number | null,
   nodeId?: string,
   slotId?: number,
 ]
@@ -56,6 +57,12 @@ export interface HotKeysResponse {
   maxTopN?: number
   /** Hot slots only: the `poll_ms` of the hot slots scan. */
   intervalMs?: number
+  /**
+   * MONITOR only: why the keys have no size and no TTL. The collector does
+   * not scan the database of the connection (`settings.databases`), so it has
+   * no client of that database.
+   */
+  sizeUnavailable?: string
 }
 
 export type HotKeysFulfilledPayload = AggregateReplyId & {

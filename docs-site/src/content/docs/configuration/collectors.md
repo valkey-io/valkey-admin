@@ -51,7 +51,7 @@ collectors:
 | `auth.passwordEnv` | `password`: one of the two | The name of an environment variable that holds the password |
 | `auth.region`, `auth.replicationGroupId` | `iam`: yes | The AWS region and the ElastiCache replication group |
 | `settings.epics.<epic>` | No | Collection settings for one epic. The epics and the bounds are the same as in [Metrics: Per-Epic Settings](/configuration/metrics/#per-epic-settings). |
-| `settings.databases` | No | The databases that the `bigkeys` and `hotslots` epics scan: 1 to 16 different database numbers. Default `[0]`. Each database other than 0 opens one more collector client, which is 2 more connections on each node. A connection to a database that is not in the list shows the `not-collected` state for big keys and hot keys from hot slots. |
+| `settings.databases` | No | The databases that the `bigkeys` and `hotslots` epics scan: 1 to 16 different database numbers. Default `[0]`. Each database other than 0 opens one more collector client, which is 2 more connections on each node. A connection to a database that is not in the list shows the `not-collected` state for big keys and hot keys from hot slots. Hot keys from MONITOR still show for that database, with no size and no TTL. No other database gets a collector client. |
 
 ## Collector account
 

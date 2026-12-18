@@ -26,7 +26,7 @@ import { commandLogsRequested, selectCommandLogs, selectCommandLogsNodeErrors } 
 import { useAppDispatch } from "@/hooks/hooks"
 import {
   hotKeysRequested, selectHotKeys, selectHotKeysStatus, selectHotKeysError,
-  selectHotKeysNodeErrors, selectHotKeysLastCollectedAt, selectHotKeysSource, selectHotKeysSettings
+  selectHotKeysNodeErrors, selectHotKeysLastCollectedAt, selectHotKeysSource, selectHotKeysSettings, selectHotKeysSizeUnavailable
 } from "@/state/valkey-features/hotkeys/hotKeysSlice"
 import {
   bigKeysRequested, selectBigKeys, selectBigKeysStatus, selectBigKeysError,
@@ -102,6 +102,7 @@ export const ActivityView = () => {
   const bigKeysLastScannedAt = useSelector((state: RootState) => selectBigKeysLastScannedAt(targetId)(state))
   const bigKeysSettings = useSelector(selectBigKeysSettings(targetId), shallowEqual)
   const hotKeysSettings = useSelector(selectHotKeysSettings(targetId), shallowEqual)
+  const hotKeysSizeUnavailable = useSelector(selectHotKeysSizeUnavailable(targetId))
   // The server picks the source from the collector. Before the first reply, the page shows the hot slots view.
   const hotKeysSource = useSelector(selectHotKeysSource(targetId))
   const monitorRunning = useSelector((state: RootState) =>
@@ -385,6 +386,7 @@ export const ActivityView = () => {
                   onKeyClick={handleKeyClick}
                   onStartMonitoring={useHotSlots ? undefined : () => setConfigOpen(true)}
                   selectedKey={selectedKey}
+                  sizeUnavailable={hotKeysSizeUnavailable}
                   status={hotKeysStatus}
                 />
               ) : (

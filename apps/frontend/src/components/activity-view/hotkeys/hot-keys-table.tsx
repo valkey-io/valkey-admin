@@ -67,10 +67,10 @@ function HotKeyRow({ entry, isSelected, onKeyClick }: HotKeyRowProps) {
         <Typography variant="bodySm">{count.toLocaleString()}</Typography>
       </td>
       <td className="px-4 py-3 w-1/6 text-center">
-        <Typography variant="bodySm">{isDeleted ? "—" : formatBytes(size!)}</Typography>
+        <Typography variant="bodySm">{isDeleted || size === null ? "—" : formatBytes(size)}</Typography>
       </td>
       <td className="px-4 py-3 w-1/6 text-center">
-        <Typography variant="bodySm">{isDeleted ? "—" : convertTTL(ttl)}</Typography>
+        <Typography variant="bodySm">{isDeleted || ttl === null ? "—" : convertTTL(ttl)}</Typography>
       </td>
       <td className="px-4 py-3 w-1/6 text-center">
         <CustomTooltip content={nodeId ?? "-"}>

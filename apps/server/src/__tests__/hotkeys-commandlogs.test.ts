@@ -267,6 +267,29 @@ describe("aggregate replies keep the frontend ids", () => {
     assert.deepStrictEqual(counts, [String(MAX_HOT_KEYS_COUNT), "50", "50", "120"])
   })
 
+  it("keeps the null size and TTL of MONITOR keys, and the reason, in the cluster reply", async () => {
+    cluster.topology.nodes = COLLECTOR_NODES.map((n) => ({ ...n, hotSlotsUnavailable: "no LFU policy" }))
+    const reason = "The collector does not scan database 3."
+    routes["/cluster/hot-keys"] = { body: { nodeResults: [
+      { nodeId: "10-0-0-1-7001", success: true, message: "", data: {
+        source: "monitor", hotKeys: [["a", 5, null, null]], monitorRunning: false, checkAt: null, sizeUnavailable: reason,
+      } },
+      { nodeId: "10-0-0-2-7002", success: true, message: "", data: {
+        source: "monitor", hotKeys: [["a", 2, null, null], ["b", 1, null, null]], monitorRunning: false, checkAt: null, sizeUnavailable: reason,
+      } },
+    ] } }
+    try {
+      await hotKeysRequested(deps(clusterOwner(), "valkey-7001-7001-db0"))({
+        type: VALKEY.HOTKEYS.hotKeysRequested, payload: { connectionId: "valkey-7001-7001-db0", clusterId: "prod" },
+      } as any)
+    } finally {
+      cluster.topology.nodes = COLLECTOR_NODES
+    }
+    const [reply] = messages.filter((m) => m.type === VALKEY.HOTKEYS.hotKeysFulfilled)
+    assert.strictEqual(reply.payload.parsedResponse.sizeUnavailable, reason)
+    assert.deepStrictEqual(reply.payload.parsedResponse.hotKeys.map((k: any) => k.slice(0, 4)), [["a", 7, null, null], ["b", 1, null, null]])
+  })
+
   it("cluster bigKeysFulfilled tags each key with the record node id", async () => {
     routes["/cluster/big-keys"] = { body: { nodeResults: [
       { nodeId: "10-0-0-2-7002", success: true, message: "", data: {
