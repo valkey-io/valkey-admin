@@ -195,7 +195,7 @@ The server logs one line each time a collector changes state:
 | `error` | The collector account failed AUTH on the seed, or the password source cannot be read. The server tries again every 60 s, and reads the password source again each time. |
 | `stopped` | The server stopped. |
 
-A collector process that exits for another reason, for example a seed that does not answer, starts again after 1 s, then 2 s, 4 s and so on up to 60 s. The wait goes back to 1 s after the collector registers.
+A collector process that exits for another reason, for example a seed that does not answer, starts again after 1 s, then 2 s, 4 s and so on up to 60 s. The wait goes back to 1 s only after a collector that answered the server for 30 s after it registered. So a collector that registers and then crashes again and again waits up to 60 s between starts.
 
 A failed AUTH of a collector does not count against the failed-AUTH limit of user connections.
 

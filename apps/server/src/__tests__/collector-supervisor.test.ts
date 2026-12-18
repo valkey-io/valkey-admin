@@ -245,8 +245,9 @@ describe("collector supervisor", () => {
     assert.notStrictEqual(supervisor.get("prod")?.key, [...keys][0])
   })
 
-  it("resets the backoff after a child has been ready", () => {
+  it("resets the backoff after a child answered for LIVENESS_TIMEOUT_MS after its register", async () => {
     const { supervisor, timers, last } = setup()
+    supervisor.setTopologyFetch(async () => ({ name: "prod", mode: "cluster", nodes: [] }))
     supervisor.start()
     last("prod").child.exit(1)
     timers.advance(1000)
@@ -254,8 +255,40 @@ describe("collector supervisor", () => {
     assert.strictEqual(timers.pendingDelays()[0], 2000)
     timers.advance(2000)
     supervisor.onRegister("prod", "http://127.0.0.1:41000")
+    // The topology reads answer, so lastSeen moves with the clock.
+    for (let t = 0; t < LIVENESS_TIMEOUT_MS; t += 5000) {
+      timers.advance(5000)
+      await new Promise((resolve) => setImmediate(resolve))
+    }
     last("prod").child.exit(1)
     assert.strictEqual(timers.pendingDelays()[0], 1000)
+  })
+
+  it("keeps the backoff growing for a child that registers and then crashes", () => {
+    const { supervisor, timers, last } = setup()
+    supervisor.start()
+    const delays: number[] = []
+    for (let i = 0; i < 8; i++) {
+      supervisor.onRegister("prod", "http://127.0.0.1:41000")
+      timers.advance(500)
+      last("prod").child.exit(1)
+      delays.push(timers.pendingDelays()[0])
+      timers.advance(delays.at(-1)!)
+    }
+    assert.deepStrictEqual(delays, [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000])
+  })
+
+  it("keeps the backoff for a child that registers, hangs and is killed by the liveness check", () => {
+    const { supervisor, timers, last } = setup()
+    supervisor.start()
+    last("prod").child.exit(1)
+    timers.advance(1000)
+    supervisor.onRegister("prod", "http://127.0.0.1:41000")
+    // No topology read answers: the liveness check sends SIGTERM after 30 s.
+    timers.advance(LIVENESS_TIMEOUT_MS)
+    assert.deepStrictEqual(last("prod").child.signals, ["SIGTERM"])
+    last("prod").child.exit(null, "SIGTERM")
+    assert.strictEqual(timers.pendingDelays()[0], 2000)
   })
 
   it("never goes through the user failed-AUTH limit: it imports no limiter and no Valkey client", () => {

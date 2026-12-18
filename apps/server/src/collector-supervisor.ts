@@ -13,8 +13,11 @@
  * exits with `AUTH_FAILED_EXIT_CODE`. The supervisor then tries again every
  * 60 s and reads the password source again, so a rotated password works with
  * no restart. A child that exits for another reason restarts with a backoff
- * from 1 s to 60 s. The collector's AUTH never goes through the user
- * failed-AUTH limit. There is one log line for each state change.
+ * from 1 s to 60 s. The backoff goes back to 1 s only after a child that
+ * answered for `LIVENESS_TIMEOUT_MS` after its register, so a child that
+ * registers and then crashes or hangs does not restart once a second. The
+ * collector's AUTH never goes through the user failed-AUTH limit. There is
+ * one log line for each state change.
  */
 import { type ChildProcess, spawn as nodeSpawn, type SpawnOptions } from "node:child_process"
 import path from "node:path"
@@ -85,6 +88,8 @@ export type CollectorHandle = {
   everReady: boolean
   /** When the supervisor started this collector the first time (`timers.now()`). */
   firstStartAt: number
+  /** When the current child registered (`timers.now()`). Absent before its register. */
+  readyAt?: number
 }
 
 /**
@@ -276,6 +281,11 @@ export const createCollectorSupervisor = ({
       stopTopology(handle.name)
       stopLiveness(handle.name)
       if (stopped) return
+      // A child that answered for long enough after its register ran well: the next
+      // restart is fast again. `lastSeen` is its last answer, so a child that hangs
+      // and is killed by the liveness check does not count its 30 s of silence.
+      if (handle.readyAt !== undefined && handle.lastSeen - handle.readyAt >= LIVENESS_TIMEOUT_MS) backoff.delete(handle.name)
+      handle.readyAt = undefined
       if (code === AUTH_FAILED_EXIT_CODE) {
         setState(handle, "error", "the collector account failed AUTH on the seed.")
         schedule(handle, AUTH_RETRY_MS)
@@ -390,7 +400,7 @@ export const createCollectorSupervisor = ({
       handle.metricsURI = metricsURI
       handle.lastSeen = timers.now()
       handle.everReady = true
-      backoff.delete(name)
+      handle.readyAt = timers.now()
       setState(handle, "ready")
       stopTopology(name)
       pollTopology(handle)
