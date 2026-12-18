@@ -11,10 +11,11 @@ import * as R from "ramda"
 import { withDeps, Deps } from "./utils"
 import { denialText, featureGate, readAllNodes, type AccessDenied } from "../user-collectors"
 
-// Scan-policy defaults, always forwarded to the metrics nodes.
-// batchSize is left to the metrics layer's own default.
+/** The keys of a reply when the request names no `topN`. */
 const DEFAULT_TOP_N = 50
-const DEFAULT_SCAN_LIMIT = 10000
+
+/** One node's stored scan, from the collector. `scannedAt` is null before the first scan. */
+type NodeBigKeys = BigKeysResponse
 
 const sendBigKeysFulfilled = (
   ws: WebSocket,
@@ -55,15 +56,16 @@ const sendBigKeysError = (
   )
 }
 
+/**
+ * The stored big keys of the connection's database, from every collected
+ * node. The collector scans on its own schedule, so a request sends no
+ * command to Valkey. `topN` is at most the `topN` that the collector stores.
+ */
 export const bigKeysRequested = withDeps<Deps, void>(
   async ({ ws, action, ownerState }) => {
-    const { connectionId, clusterId, scanLimit, topN } = action.payload
+    const { connectionId, clusterId, topN } = action.payload
     const isCluster = typeof clusterId === "string" && clusterId !== ""
     const standaloneNodeId = toNodeId(connectionId)
-
-    // Resolve once so every node and the merge cap use the same value.
-    const effectiveTopN = Number(topN) || DEFAULT_TOP_N
-    const effectiveScanLimit = Number(scanLimit) || DEFAULT_SCAN_LIMIT
 
     const gate = await featureGate(ws, ownerState, connectionId, "bigKeys")
     if ("denied" in gate) {
@@ -71,45 +73,44 @@ export const bigKeysRequested = withDeps<Deps, void>(
       return
     }
 
+    const db = ownerState!.clients.get(connectionId)?.db ?? 0
     let reads
     try {
-      reads = await readAllNodes<BigKeysResponse>(gate.handle, ownerState!, connectionId, "big-keys", {
-        scanLimit: effectiveScanLimit, topN: effectiveTopN,
-      })
+      reads = await readAllNodes<NodeBigKeys>(gate.handle, ownerState!, connectionId, "big-keys", { db })
     } catch (error) {
       sendBigKeysError(ws, standaloneNodeId, error, clusterId)
       return
     }
     const results = reads.flatMap((r) => ("data" in r ? [{ ...r.data, nodeId: r.nodeId }] : []))
     const nodeErrors: NodeError[] = reads.flatMap((r) => ("error" in r ? [{ nodeId: r.nodeId, error: r.error }] : []))
-
-    if (!isCluster) {
-      const single = results[0]
-      if (!single) {
-        sendBigKeysError(ws, standaloneNodeId, nodeErrors[0]?.error ?? "No big keys data")
-        return
-      }
-      // Tag each key with the node it came from, as the frontend keys it.
-      const keys = single.keys.map((k) => ({ ...k, nodeId: standaloneNodeId }))
-      sendBigKeysFulfilled(ws, { nodeId: standaloneNodeId }, { ...single, nodeId: standaloneNodeId, keys })
-      return
-    }
-
     if (results.length === 0) {
-      const emptyResponse: BigKeysResponse = { keys: [], scanned: 0, totalKeys: 0, nodeId: "", scannedAt: Date.now() }
-      sendBigKeysFulfilled(ws, { clusterId: clusterId as string }, emptyResponse, nodeErrors)
+      sendBigKeysError(ws, standaloneNodeId, nodeErrors[0]?.error ?? "No big keys data", clusterId)
       return
     }
 
-    // Merge every node's keys, keep the globally largest top N, each key carries its nodeId.
-    const mergedKeys = R.pipe(
-      R.chain((res: BigKeysResponse) => res.keys.map((k): BigKey => ({ ...k, nodeId: res.nodeId }))),
+    // Every node has the same settings. Resolve the cap once so every node and the merge use the same value.
+    const { maxTopN, intervalMs } = results[0]
+    const limit = Math.min(Number(topN) || DEFAULT_TOP_N, maxTopN ?? Infinity)
+    const replyId: AggregateReplyId = isCluster ? { clusterId: clusterId as string } : { nodeId: standaloneNodeId }
+    const targetNodeId = isCluster ? clusterId as string : standaloneNodeId
+
+    // Merge every node's keys, keep the largest `limit`, and tag each key with its node.
+    const keys = R.pipe(
+      R.chain((res: NodeBigKeys) => res.keys.map((k): BigKey => ({ ...k, nodeId: isCluster ? res.nodeId : standaloneNodeId }))),
       R.sort<BigKey>(R.descend((k) => k.sizeBytes)),
-      R.take(effectiveTopN),
+      R.take(limit),
     )(results) as BigKey[]
-    const scanned = R.sum(results.map((r) => r.scanned))
-    const totalKeys = R.sum(results.map((r) => r.totalKeys))
-    const scannedAt = Math.max(...results.map((r) => r.scannedAt))
-    const aggregatedResponse: BigKeysResponse = { keys: mergedKeys, scanned, totalKeys, nodeId: clusterId as string, scannedAt }
-    sendBigKeysFulfilled(ws, { clusterId: clusterId as string }, aggregatedResponse, nodeErrors)
+    // The oldest scan of the nodes that have one, so the time is true for every key. Null before the first scan.
+    const scanTimes = results.flatMap((r) => (typeof r.scannedAt === "number" ? [r.scannedAt] : []))
+    const scannedAt = scanTimes.length > 0 ? Math.min(...scanTimes) : null
+    sendBigKeysFulfilled(ws, replyId, {
+      keys,
+      scanned: R.sum(results.map((r) => r.scanned)),
+      totalKeys: R.sum(results.map((r) => r.totalKeys)),
+      nodeId: targetNodeId,
+      scannedAt,
+      db,
+      maxTopN,
+      intervalMs,
+    }, nodeErrors)
   })

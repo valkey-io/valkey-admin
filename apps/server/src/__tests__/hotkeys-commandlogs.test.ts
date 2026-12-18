@@ -156,6 +156,91 @@ describe("aggregate replies keep the frontend ids", () => {
     assert.deepStrictEqual(reply.payload.nodeErrors, [{ nodeId: "valkey-7002-7002", error: "boom" }])
   })
 
+  it("reads big keys of the connection's database, sends no scan setting, and caps topN at the stored topN", async () => {
+    const node = (nodeId: string, keys: number[], scannedAt: number | null) => ({
+      nodeId, success: true, message: "", data: {
+        nodeId, keys: keys.map((sizeBytes) => ({ key: `${nodeId}:${sizeBytes}`, sizeBytes })), scanned: keys.length, totalKeys: keys.length,
+        scannedAt, db: 2, maxTopN: 3, intervalMs: 600000,
+      },
+    })
+    routes["/cluster/big-keys"] = { body: { nodeResults: [node("10-0-0-1-7001", [5, 4, 1], 200), node("10-0-0-2-7002", [9, 3], 100)] } }
+    const owner = clusterOwner()
+    owner.clients.get("valkey-7001-7001-db0")!.db = 2
+    let query = ""
+    const fetchWithQuery = globalThis.fetch
+    globalThis.fetch = (async (url: any, init: any) => {
+      if (new URL(String(url)).pathname === "/cluster/big-keys") query = new URL(String(url)).search
+      return fetchWithQuery(url, init)
+    }) as any
+    await bigKeysRequested(deps(owner, "valkey-7001-7001-db0"))({
+      type: VALKEY.BIGKEYS.bigKeysRequested,
+      payload: { connectionId: "valkey-7001-7001-db0", clusterId: "prod", topN: 100, scanLimit: 1_000_000 },
+    } as any)
+    assert.strictEqual(query, "?db=2")
+    const [reply] = messages.filter((m) => m.type === VALKEY.BIGKEYS.bigKeysFulfilled)
+    const response = reply.payload.parsedResponse
+    assert.deepStrictEqual(response.keys.map((k: any) => k.sizeBytes), [9, 5, 4])
+    assert.deepStrictEqual(
+      { db: response.db, maxTopN: response.maxTopN, intervalMs: response.intervalMs }, { db: 2, maxTopN: 3, intervalMs: 600000 },
+    )
+    // The oldest scan, so the time is true for every key.
+    assert.strictEqual(response.scannedAt, 100)
+  })
+
+  it("reads stored hot slot keys when a node has hot slots, and makes a node with none a node error", async () => {
+    cluster.topology.nodes = COLLECTOR_NODES.map((n, i) => (i === 1 ? { ...n, hotSlotsUnavailable: "no slot stats" } : n))
+    let query = ""
+    const fetchWithQuery = globalThis.fetch
+    globalThis.fetch = (async (url: any, init: any) => {
+      if (new URL(String(url)).pathname === "/cluster/hot-keys") query = new URL(String(url)).search
+      return fetchWithQuery(url, init)
+    }) as any
+    routes["/cluster/hot-keys"] = { body: { nodeResults: [
+      { nodeId: "10-0-0-1-7001", success: true, message: "", data: {
+        source: "hotSlots", hotKeys: [["a", 9, 1, -1, 5], ["b", 8, 1, -1, 5], ["c", 7, 1, -1, 5]],
+        lastCollectedAt: 10, maxTopN: 2, intervalMs: 60000,
+      } },
+      { nodeId: "10-0-0-2-7002", success: true, message: "", data: { source: "hotSlots", unavailable: "no slot stats" } },
+    ] } }
+    try {
+      await hotKeysRequested(deps(clusterOwner(), "valkey-7001-7001-db0"))({
+        type: VALKEY.HOTKEYS.hotKeysRequested, payload: { connectionId: "valkey-7001-7001-db0", clusterId: "prod", count: 50 },
+      } as any)
+    } finally {
+      cluster.topology.nodes = COLLECTOR_NODES
+    }
+    assert.match(query, /source=hotSlots/)
+    assert.match(query, /db=0/)
+    const [reply] = messages.filter((m) => m.type === VALKEY.HOTKEYS.hotKeysFulfilled)
+    assert.strictEqual(reply.payload.parsedResponse.source, "hotSlots")
+    assert.deepStrictEqual(reply.payload.parsedResponse.hotKeys.map((k: any) => k[0]), ["a", "b"])
+    assert.strictEqual(reply.payload.parsedResponse.maxTopN, 2)
+    assert.deepStrictEqual(reply.payload.nodeErrors, [{ nodeId: "valkey-7002-7002", error: "no slot stats" }])
+  })
+
+  it("reads MONITOR hot keys when no collected node has hot slots", async () => {
+    cluster.topology.nodes = COLLECTOR_NODES.map((n) => ({ ...n, hotSlotsUnavailable: "no LFU policy" }))
+    routes["/cluster/hot-keys"] = { body: { nodeResults: [
+      { nodeId: "10-0-0-1-7001", success: true, message: "", data: { source: "monitor", hotKeys: [], monitorRunning: false, checkAt: null } },
+    ] } }
+    let query = ""
+    const fetchWithQuery = globalThis.fetch
+    globalThis.fetch = (async (url: any, init: any) => {
+      if (new URL(String(url)).pathname === "/cluster/hot-keys") query = new URL(String(url)).search
+      return fetchWithQuery(url, init)
+    }) as any
+    try {
+      await hotKeysRequested(deps(clusterOwner(), "valkey-7001-7001-db0"))({
+        type: VALKEY.HOTKEYS.hotKeysRequested, payload: { connectionId: "valkey-7001-7001-db0", clusterId: "prod" },
+      } as any)
+    } finally {
+      cluster.topology.nodes = COLLECTOR_NODES
+    }
+    assert.doesNotMatch(query, /source/)
+    const [reply] = messages.filter((m) => m.type === VALKEY.HOTKEYS.hotKeysFulfilled)
+    assert.strictEqual(reply.payload.parsedResponse.source, "monitor")
+  })
+
   it("cluster bigKeysFulfilled tags each key with the record node id", async () => {
     routes["/cluster/big-keys"] = { body: { nodeResults: [
       { nodeId: "10-0-0-2-7002", success: true, message: "", data: {

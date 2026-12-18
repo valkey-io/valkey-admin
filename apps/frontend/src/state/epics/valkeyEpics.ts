@@ -7,7 +7,6 @@ import { DISCONNECTED, LOCAL_STORAGE, NOT_CONNECTED, RETRY_CONFIG, retryDelay,
   CLUSTER_DATA_POLL_INTERVAL_MS, MILLISECONDS_IN_AN_HOUR, VALKEY } from "@common/src/constants.ts"
 import { toast } from "sonner"
 import { buildNormalizedConnectionId } from "@common/src/connection-id"
-import { isLfuPolicy, type HotKeysRequestPayload } from "@common/src/hotkeys.ts"
 import { getSocket } from "./wsEpics"
 import {
   standaloneConnectFulfilled,
@@ -49,6 +48,7 @@ import { monitorRequested } from "../valkey-features/monitor/monitorSlice.ts"
 import { secureStorage } from "../../utils/secureStorage.ts"
 import { selectIsAtConnectionLimit } from "../valkey-features/connection/connectionSelectors.ts"
 import { persistConnections } from "../persistConnections"
+import type { HotKeysRequestPayload } from "@common/src/hotkeys.ts"
 import type { PayloadAction, Store } from "@reduxjs/toolkit"
 
 const getCurrentConnections = () => R.pipe(
@@ -523,18 +523,14 @@ export const setDataEpic = (store: Store) =>
     }),
   )
 
-export const getHotKeysEpic = (store: Store) =>
+export const getHotKeysEpic = () =>
   action$.pipe(
     select(hotKeysRequested),
     tap((action) => {
       const { connectionId, clusterId, count } = action.payload
       const socket = getSocket()
-      const state = store.getState()
-      const connection = state.valkeyConnection.connections[connectionId]
-      const lfuEnabled = isLfuPolicy(connection.connectionDetails.keyEvictionPolicy)
-      const clusterSlotStatsEnabled = connection.connectionDetails.clusterSlotStatsEnabled ?? false
-
-      const payload: HotKeysRequestPayload = { connectionId, clusterId, lfuEnabled, clusterSlotStatsEnabled, count }
+      // The server picks hot slots or MONITOR from the collector.
+      const payload: HotKeysRequestPayload = { connectionId, clusterId, count }
       socket.next({
         type: action.type,
         payload,
@@ -566,11 +562,11 @@ export const getBigKeysEpic = () =>
     select(bigKeysRequested),
     tap((action) => {
       try {
-        const { connectionId, clusterId, scanLimit, topN } = action.payload
+        const { connectionId, clusterId, topN } = action.payload
         const socket = getSocket()
         socket.next({
           type: action.type,
-          payload: { connectionId, clusterId, scanLimit, topN },
+          payload: { connectionId, clusterId, topN },
         })
       } catch (error) {
         console.error("[getBigKeysEpic] Error sending action:", error)

@@ -44,7 +44,9 @@ Uses the `CLUSTER SLOT-STATS` command to identify hot slots by CPU usage, networ
 - LFU eviction policy (`allkeys-lfu` or `volatile-lfu`) configured on the cluster
 - Cluster mode (not available for standalone instances)
 
-When all conditions are met, Valkey Admin queries each shard's slot statistics, identifies the hottest slots by `cpu-usec`, and resolves the keys within those slots. The number of hot keys returned can be adjusted using the configure button in the Activity view.
+The collector scans each primary on the `hotslots` schedule (every 1 min by default): it reads the slot statistics, finds the 50 hottest slots by `cpu-usec`, and stores the hottest keys in those slots for the database of each connection that it scans (`settings.databases`). The page shows the latest stored scan and sends no command to Valkey. The configure button sets how many of the stored keys the page shows, up to the `topN` of the collector (50 by default).
+
+The page uses hot slots when at least one collected primary meets the conditions. A primary that does not meet them is listed in the partial-data warning with the reason, for example "cluster-slot-stats-enabled is not yes on this node". The collector checks the conditions on each scan, so a change of `cluster-slot-stats-enabled` or `maxmemory-policy` shows within one scan, with no reconnect.
 
 :::note
 The access count shown for hot slots keys is the LFU logarithmic frequency (0–255), not a raw access count. A key accessed millions of times may show a frequency of ~70.
@@ -73,29 +75,30 @@ If some nodes are unreachable during a run, the other nodes still run; monitorin
 `MONITOR` has a performance impact on the server — it streams every command to the monitoring client. Best suited for short diagnostic sessions, not continuous monitoring.
 :::
 
-When hot slots requirements are not met, Valkey Admin prompts you to start monitoring to calculate hot keys.
+When no collected primary meets the hot slots requirements, or the connection is not a cluster, Valkey Admin prompts you to start monitoring to calculate hot keys.
 
 
 ## Big Keys
 
-Identify the largest keys in your keyspace by memory usage. Big Keys scans a sample of keys using `SCAN` and ranks them by `MEMORY USAGE`.
+Identify the largest keys in your keyspace by memory usage. The collector scans every key with `SCAN` and ranks them by `MEMORY USAGE`.
 
 ![Big Keys](../../../assets/monitoring_big_keys.png)
 
 ### How It Works
 
-The scan iterates through the keyspace up to a configurable limit and returns the top N largest keys. It does **not** walk the entire keyspace by default.
+The collector scans every key of each database in `settings.databases` (default `[0]`) on each primary, on the `bigkeys` schedule (every 10 min by default). It stores the `topN` largest keys of each node and database (50 by default). The tab shows the latest stored scan of the connection's database, with the time of the scan. Opening the tab or pressing Refresh sends no command to Valkey.
 
-For cluster connections, each primary node is scanned independently and results are merged into a single ranked list showing which node owns each key.
+For cluster connections, the keys of every primary are merged into one ranked list, which shows the node of each key. The scan time is the time of the oldest scan of the primaries.
+
+The operator sets the schedule and `topN` in the [collector file](/configuration/collectors/#format). See [Key scan fields](/configuration/metrics/#key-scan-fields) for the cost of a scan.
 
 ### Configuration
 
-Configure these settings using the configure button in the Activity view before starting a scan:
+The configure button in the Activity view shows the scan interval and the database, read only, and sets how many keys the tab shows:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| **Scan Limit** | `10,000` | Maximum keys to sample. Higher values are more thorough but slower. |
-| **Top N** | `50` | Number of largest keys to return. |
+| **Top N** | `50` | Number of largest keys to show. At most the `topN` of the collector. |
 
 ### Results
 

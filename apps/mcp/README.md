@@ -94,13 +94,13 @@ The `VALKEY_*` connection variables apply only in header mode, to requests that 
 | Tool | Returns | Parameters | Standalone | Cluster |
 |---|---|---|---|---|
 | `get_server_info` | INFO and memory data | None | Yes | Connected node only |
-| `get_big_keys` | Largest keys by memory | `topN` (default 20), `scanLimit` per node (default 10000) | Yes | All nodes |
+| `get_big_keys` | Largest keys by memory, from the latest stored scan | `topN` (default 20, at most the collector's `topN`) | Yes | All nodes |
 | `get_hot_keys` | Most frequently accessed keys | `count` (default 20) | No | All nodes |
 | `get_command_logs` | Recent slow commands, large requests or large replies, largest first | `type` (`slow`, `large-request` or `large-reply`, default `slow`), `count` (default 20, max 100) | Yes | All nodes |
 | `get_cluster_topology` | Every node's address, role and primary, with memory, CPU and warnings per primary | None | No | All nodes |
 | `get_key_metadata` | Type, TTL, memory use and element count of named keys, never their values | `keys` (1 to 100 key names) | Yes | All nodes |
 
-`get_hot_keys` requires cluster mode, `cluster-slot-stats-enabled yes` and an LFU `maxmemory-policy` such as `allkeys-lfu`.
+`get_hot_keys` requires cluster mode, `cluster-slot-stats-enabled yes` and an LFU `maxmemory-policy` such as `allkeys-lfu` on at least one primary. A primary without them is listed in `nodeErrors` with the reason.
 
 `get_command_logs` reads `COMMANDLOG`, which needs Valkey 8.1 or later. Each node keeps its latest entries per log, so results show recent activity, not a time range. Results include the command name and argument count only, never the arguments, so key names and values stay out.
 
@@ -108,7 +108,7 @@ The `VALKEY_*` connection variables apply only in header mode, to requests that 
 
 `get_key_metadata` runs `TYPE`, `TTL`, `MEMORY USAGE` and, for hash, list, set, sorted set and stream keys, the matching length command (`HLEN`, `LLEN`, `SCARD`, `ZCARD` or `XLEN`). It never reads values. `MEMORY USAGE` samples large collections, so memory use is approximate. Keys that do not exist are returned with `exists: false`. In cluster mode each key is read from the node that owns it.
 
-`get_big_keys` adds load to each node it scans. `scanLimit` applies per node, so a three-node cluster with the default limit can scan up to about 30,000 keys.
+`get_big_keys` and `get_hot_keys` add no load to the nodes. They read the latest scan that the collector stored for the database of the connection: every key for big keys (every 10 min by default), and the keys of the hottest slots for hot keys (every 1 min by default). `scannedAt` and `collectedAt` give the time of that scan. A reply has at most the `topN` that the collector stores for each node (50 by default).
 
 ## Add it to your AI assistant
 
@@ -239,7 +239,7 @@ If a cluster result is correct, `nodeId` shows keys from more than one node and 
 | `400 X-Valkey-* headers are not accepted ...` | Remove the `X-Valkey-*` headers from the client. With targets, the URL chooses the deployment |
 | `503` from `/mcp` | The MCP server is not running. Check the Valkey Admin server log: a missing token or targets, a short token or an invalid target entry stops it |
 | `Cannot reach Valkey Admin at ...` | Start the Valkey Admin server and check `VALKEY_ADMIN_URL`. If it is running, add the MCP origin to its `VALKEY_ADMIN_ALLOWED_WS_ORIGINS`, because a rejected origin shows this same error |
-| `No reply from Valkey Admin for ...` | The request passed its time limit: 20 seconds for the connect and the access check, 10 seconds for the data. Lower `scanLimit` and try again |
+| `No reply from Valkey Admin for ...` | The request passed its time limit: 20 seconds for the connect and the access check, 10 seconds for the data. Try again |
 | `Hot keys use cluster slot stats, which need ...` | Apply the settings listed in the error |
 | `Command logs need Valkey 8.1 or later ...` | `get_command_logs` needs Valkey 8.1 or later. Upgrade the nodes, or use the other tools |
 | `Metrics collection is starting ...` | The collector is still starting. Tools retry for a few seconds, so try again shortly |

@@ -1,12 +1,11 @@
 import { useEffect, useState } from "react"
-import { useSelector } from "react-redux"
-import { Activity, Play, RefreshCcw, ScanSearch, Settings } from "lucide-react"
+import { shallowEqual, useSelector } from "react-redux"
+import { Activity, Play, RefreshCcw, Settings } from "lucide-react"
 import { useParams } from "react-router"
 import { COMMANDLOG_TYPE, PENDING } from "@common/src/constants"
 import { truncateText } from "@common/src/truncate-text"
 import { MONITOR_ACTION } from "@common/src/constants"
 import { toNodeId } from "@common/src/connection-id.ts"
-import { isLfuPolicy } from "@common/src/hotkeys.ts"
 import { AppHeader } from "../ui/app-header"
 import { TabGroup } from "../ui/tab-group"
 import { ButtonGroup } from "../ui/button-group"
@@ -27,11 +26,11 @@ import { commandLogsRequested, selectCommandLogs, selectCommandLogsNodeErrors } 
 import { useAppDispatch } from "@/hooks/hooks"
 import {
   hotKeysRequested, selectHotKeys, selectHotKeysStatus, selectHotKeysError,
-  selectHotKeysNodeErrors, selectHotKeysLastCollectedAt
+  selectHotKeysNodeErrors, selectHotKeysLastCollectedAt, selectHotKeysSource, selectHotKeysSettings
 } from "@/state/valkey-features/hotkeys/hotKeysSlice"
 import {
   bigKeysRequested, selectBigKeys, selectBigKeysStatus, selectBigKeysError,
-  selectBigKeysNodeErrors, selectBigKeysScanned, selectBigKeysTotalKeys, selectBigKeysLastScannedAt
+  selectBigKeysNodeErrors, selectBigKeysScanned, selectBigKeysTotalKeys, selectBigKeysLastScannedAt, selectBigKeysSettings
 } from "@/state/valkey-features/bigkeys/bigKeysSlice"
 import {
   monitorRequested,
@@ -39,7 +38,7 @@ import {
   selectClusterMonitorRunning,
   selectMonitorError
 } from "@/state/valkey-features/monitor/monitorSlice"
-import { selectConnectionDetails, selectClusterAlias } from "@/state/valkey-features/connection/connectionSelectors"
+import { selectClusterAlias } from "@/state/valkey-features/connection/connectionSelectors"
 import { getKeyTypeRequested } from "@/state/valkey-features/keys/keyBrowserSlice"
 import { selectFeatureAccess } from "@/state/valkey-features/collectorAccess/collectorAccessSlice"
 import { useCollectorAccess } from "@/hooks/useCollectorAccess"
@@ -68,8 +67,7 @@ export const ActivityView = () => {
   const [hotSlotsConfigOpen, setHotSlotsConfigOpen] = useState(false)
   const [hotKeysTopN, setHotKeysTopN] = useState(50)
   const [bigKeysConfigOpen, setBigKeysConfigOpen] = useState(false)
-  // config values for big keys scan settings, which can be adjusted in the modal
-  const [bigKeysScanLimit, setBigKeysScanLimit] = useState(10000)
+  // How many stored big keys to show. The dialog caps it at the collector's topN.
   const [bigKeysTopN, setBigKeysTopN] = useState(50)
   const [commandLogsConfigOpen, setCommandLogsConfigOpen] = useState(false)
   const [commandLogsTopN, setCommandLogsTopN] = useState(100)
@@ -102,13 +100,16 @@ export const ActivityView = () => {
   const bigKeysScanned = useSelector((state: RootState) => selectBigKeysScanned(targetId)(state))
   const bigKeysTotalKeys = useSelector((state: RootState) => selectBigKeysTotalKeys(targetId)(state))
   const bigKeysLastScannedAt = useSelector((state: RootState) => selectBigKeysLastScannedAt(targetId)(state))
+  const bigKeysSettings = useSelector(selectBigKeysSettings(targetId), shallowEqual)
+  const hotKeysSettings = useSelector(selectHotKeysSettings(targetId), shallowEqual)
+  // The server picks the source from the collector. Before the first reply, the page shows the hot slots view.
+  const hotKeysSource = useSelector(selectHotKeysSource(targetId))
   const monitorRunning = useSelector((state: RootState) =>
     clusterId ? selectClusterMonitorRunning(clusterId)(state) : selectMonitorRunning(nodeId)(state),
   )
   const monitorError = useSelector(selectMonitorError(targetId))
-  const connectionDetails = useSelector((state: RootState) => selectConnectionDetails(id!)(state))
   const clusterAlias = useSelector(selectClusterAlias(id!))
-  const useHotSlots = isLfuPolicy(connectionDetails?.keyEvictionPolicy) && connectionDetails?.clusterSlotStatsEnabled
+  const useHotSlots = hotKeysSource !== "monitor"
   const keys: KeyInfo[] = useSelector(selectKeys(id!))
   const hotKeysAccess = useHotSlots ? hotKeysSlotsAccess : hotKeysMonitorAccess
   // A notice for a feature that is not allowed. `not-ready` keeps the normal loading view.
@@ -149,24 +150,16 @@ export const ActivityView = () => {
     }
   }
 
-  // Big keys are scanned on demand - they get fetched when the tab is opened
+  // Big keys are read when the tab opens and when Top N changes. The read returns the stored scan.
   useEffect(() => {
-    if (id && activeTab === "big-keys" && bigKeysStatus === undefined) {
-      dispatch(bigKeysRequested({ connectionId: id, clusterId, scanLimit: bigKeysScanLimit, topN: bigKeysTopN }))
+    if (id && activeTab === "big-keys") {
+      dispatch(bigKeysRequested({ connectionId: id, clusterId, topN: bigKeysTopN }))
     }
-  }, [activeTab, bigKeysStatus, id, clusterId, bigKeysScanLimit, bigKeysTopN, dispatch])
+  }, [activeTab, id, clusterId, bigKeysTopN, dispatch])
 
   const refreshBigKeys = () => {
     if (id) {
-      dispatch(bigKeysRequested({ connectionId: id, clusterId, scanLimit: bigKeysScanLimit, topN: bigKeysTopN }))
-    }
-  }
-
-  const scanBigKeys = ({ scanLimit, topN }: { scanLimit: number; topN: number }) => {
-    setBigKeysScanLimit(scanLimit)
-    setBigKeysTopN(topN)
-    if (id) {
-      dispatch(bigKeysRequested({ connectionId: id, clusterId, scanLimit, topN }))
+      dispatch(bigKeysRequested({ connectionId: id, clusterId, topN: bigKeysTopN }))
     }
   }
 
@@ -215,16 +208,19 @@ export const ActivityView = () => {
     <RouteContainer title="Activity">
       <HotKeysParamsModal clusterId={clusterId} connectionId={id!} onClose={() => setConfigOpen(false)} open={configOpen} />
       <HotSlotsParamsModal
+        maxTopN={hotKeysSettings.maxTopN}
         onApply={({ topN }) => setHotKeysTopN(topN)}
         onClose={() => setHotSlotsConfigOpen(false)}
         open={hotSlotsConfigOpen}
         topN={hotKeysTopN}
       />
       <BigKeysParamsModal
+        db={bigKeysSettings.db}
+        intervalMs={bigKeysSettings.intervalMs}
+        maxTopN={bigKeysSettings.maxTopN}
+        onApply={({ topN }) => setBigKeysTopN(topN)}
         onClose={() => setBigKeysConfigOpen(false)}
-        onScan={scanBigKeys}
         open={bigKeysConfigOpen}
-        scanLimit={bigKeysScanLimit}
         topN={bigKeysTopN}
       />
       <CommandLogsParamsModal
@@ -296,25 +292,17 @@ export const ActivityView = () => {
         {/* Big Keys Refresh */}
         {activeTab === "big-keys" && (
           <div className="flex items-center gap-3">
-            {bigKeysStatus === PENDING ? (
+            {bigKeysStatus !== PENDING && bigKeysScanned !== null && bigKeysTotalKeys !== null && (
               <Typography variant="bodyXs">
-                Scanning keys…
+                {bigKeysLastScannedAt
+                  ? `Scanned ${bigKeysScanned.toLocaleString()} of ${bigKeysTotalKeys.toLocaleString()} keys`
+                    + ` | showing ${bigKeysData.length.toLocaleString()}`
+                    + ` | Last scanned at: ${new Date(bigKeysLastScannedAt).toLocaleString()}`
+                  : "The collector has not scanned yet"}
               </Typography>
-            ) : (
-              bigKeysScanned !== null && bigKeysTotalKeys !== null && (
-                <Typography variant="bodyXs">
-                  Scanned {bigKeysScanned.toLocaleString()} of {bigKeysTotalKeys.toLocaleString()} keys
-                  {bigKeysData.length >= bigKeysTopN
-                    ? ` | showing top ${bigKeysTopN}`
-                    : ` | showing all ${bigKeysData.length}`}
-                  {bigKeysLastScannedAt && bigKeysData.length > 0 &&
-                    ` | Last scanned at: ${new Date(bigKeysLastScannedAt).toLocaleString()}`}
-                </Typography>
-              )
             )}
             <Button
-              aria-label="Scan settings"
-              disabled={bigKeysStatus === PENDING}
+              aria-label="Big keys settings"
               onClick={() => setBigKeysConfigOpen(true)}
               size={"sm"}
               variant={"outline"}
@@ -322,16 +310,13 @@ export const ActivityView = () => {
               <Settings className="hover:text-primary" size={15} />
             </Button>
             <Button
+              aria-label="Refresh big keys"
               disabled={bigKeysStatus === PENDING}
               onClick={refreshBigKeys}
               size={"sm"}
-              variant={"default"}
+              variant={"outline"}
             >
-              <ScanSearch
-                className={bigKeysStatus === PENDING ? "animate-pulse" : ""}
-                size={15}
-              />
-              {bigKeysStatus === PENDING ? "Scanning…" : "Scan"}
+              <RefreshCcw className="hover:text-primary" size={15} />
             </Button>
           </div>
         )}

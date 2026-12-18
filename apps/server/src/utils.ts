@@ -128,17 +128,6 @@ export async function getKeyEvictionPolicy(client: GlideClient | GlideClusterCli
   return keyEvictionPolicy
 }
 
-export async function getClusterSlotStatsEnabled(clusterClient: GlideClusterClient) {
-  try {
-    const result = await clusterClient.customCommand(["CLUSTER", "SLOT-STATS", "ORDERBY", "KEY-COUNT", "LIMIT", "1"])
-    // cpu-usec is only present when cluster-slot-stats-enabled is yes
-    return JSON.stringify(result).includes("cpu-usec")
-  } catch {
-    console.warn("Cluster slot-stats is not enabled.")
-    return false
-  }
-}
-
 /**
  * Parsed Server_Version from `INFO server` (`redis_version` / `valkey_version`).
  *

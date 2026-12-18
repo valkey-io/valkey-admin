@@ -78,14 +78,17 @@ export const makeNodeData = ({ client, isCluster, nodeDir, nodeMeta, monitorStat
    * The latest row of a key scan epic for one node and database, with the
    * settings that the UI shows. `row` is null before the first scan. A node
    * whose scans all failed answers 503.
+   *
+   * A node where the epic cannot collect answers `unavailable` before the
+   * database is checked, because the reason is the same for every database.
    */
   const latestScan = async (epicName, stream, target, query) => {
-    const db = databaseOf(query)
     const epic = epicOf(epicName)
-    if (!epic) throw new NodeUnavailable(`The ${epicName} epic is not configured`)
-    const settings = { nodeId: target.nodeId, db, maxTopN: epic.topN ?? DEFAULT_TOP_N, intervalMs: epic.poll_ms }
+    if (!epic) return { nodeId: target.nodeId, unavailable: `The ${epicName} epic is not configured` }
     const meta = nodeMeta(target.nodeId, epicName)
-    if (meta?.unavailable) return { ...settings, unavailable: meta.error }
+    if (meta?.unavailable) return { nodeId: target.nodeId, unavailable: meta.error }
+    const db = databaseOf(query)
+    const settings = { nodeId: target.nodeId, db, maxTopN: epic.topN ?? DEFAULT_TOP_N, intervalMs: epic.poll_ms }
     if (meta?.error && !meta.lastUpdatedAt) throw new NodeUnavailable(meta.error)
     if (!meta?.lastUpdatedAt) return { ...settings, row: null }
     const [row] = await stream({ ...latestByTsFold(), filterFn: (r) => r.db === db, dir: nodeDir(target.nodeId) })

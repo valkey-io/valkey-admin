@@ -88,7 +88,6 @@ describe("connectionSlice", () => {
           tls: false,
           verifyTlsCertificate: false,
           alias: "Test",
-          clusterSlotStatsEnabled: false,
           jsonModuleAvailable: false,
         },
         searchableText: "conn-1 localhost 6379 admin test",
@@ -234,7 +233,6 @@ describe("connectionSlice", () => {
               password: "",
               tls:false,
               verifyTlsCertificate: false,
-              clusterSlotStatsEnabled: false,
               jsonModuleAvailable: false,
             },
           },
@@ -405,7 +403,6 @@ describe("connectionSlice", () => {
           connectionDetails: {
             clusterId: "cluster-1",
             keyEvictionPolicy: "allkeys-lru",
-            clusterSlotStatsEnabled: true,
             jsonModuleAvailable: true,
           },
         }),
@@ -415,7 +412,6 @@ describe("connectionSlice", () => {
       expect(state.connections["conn-1"].errorMessage).toBeNull()
       expect(state.connections["conn-1"].connectionDetails.clusterId).toBe("cluster-1")
       expect(state.connections["conn-1"].connectionDetails.keyEvictionPolicy).toBe("allkeys-lru")
-      expect(state.connections["conn-1"].connectionDetails.clusterSlotStatsEnabled).toBe(true)
       expect(state.connections["conn-1"].connectionDetails.jsonModuleAvailable).toBe(true)
     })
 
@@ -437,7 +433,6 @@ describe("connectionSlice", () => {
           connectionDetails: {
             clusterId: "cluster-1",
             keyEvictionPolicy: "allkeys-lru",
-            clusterSlotStatsEnabled: false,
             jsonModuleAvailable: false,
             databasesCount: 4,
           },
@@ -466,7 +461,6 @@ describe("connectionSlice", () => {
           connectionDetails: {
             clusterId: "cluster-1",
             keyEvictionPolicy: "allkeys-lru",
-            clusterSlotStatsEnabled: false,
             jsonModuleAvailable: false,
           },
         }),
@@ -494,7 +488,6 @@ describe("connectionSlice", () => {
           connectionDetails: {
             clusterId: "cluster-1",
             keyEvictionPolicy: "allkeys-lru",
-            clusterSlotStatsEnabled: false,
             jsonModuleAvailable: false,
           },
         }),

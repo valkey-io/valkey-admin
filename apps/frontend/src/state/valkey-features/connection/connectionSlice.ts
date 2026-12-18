@@ -34,9 +34,7 @@ export interface ConnectionDetails {
   alias?: string;
   role?: NodeRole;
   clusterId?: string;
-  // Eviction policy required for getting hot keys using hot slots
   keyEvictionPolicy?: KeyEvictionPolicy;
-  clusterSlotStatsEnabled?: boolean
   // JSON module availability check
   jsonModuleAvailable?: boolean;
   endpointType: EndpointType
@@ -242,7 +240,6 @@ const connectionSlice = createSlice({
           password: (R.isNotNil(connectionDetails.password) && secureStorage.isElectron()) || R.isEmpty(connectionDetails.password)
             ? connectionDetails.password
             : undefined,
-          clusterSlotStatsEnabled: false,
           jsonModuleAvailable: false,
         },
         searchableText: buildSearchableText(connectionId, connectionDetails),
@@ -290,14 +287,13 @@ const connectionSlice = createSlice({
     },
     clusterConnectFulfilled: (state, action) => {
       const { connectionId, connectionDetails } = action.payload
-      const { clusterId, keyEvictionPolicy, clusterSlotStatsEnabled, jsonModuleAvailable, databasesCount } = connectionDetails
+      const { clusterId, keyEvictionPolicy, jsonModuleAvailable, databasesCount } = connectionDetails
 
       const connectionState = state.connections[connectionId]
       connectionState.status = CONNECTED
       connectionState.errorMessage = null
       connectionState.connectionDetails.clusterId = clusterId
       connectionState.connectionDetails.keyEvictionPolicy = keyEvictionPolicy
-      connectionState.connectionDetails.clusterSlotStatsEnabled = clusterSlotStatsEnabled
       connectionState.connectionDetails.jsonModuleAvailable = jsonModuleAvailable
       connectionState.connectionDetails.databasesCount = databasesCount ??
       connectionState.connectionDetails.databasesCount

@@ -1,5 +1,6 @@
 // The get_big_keys tool: the largest keys by memory, as on the Valkey Admin big
-// keys page. On a cluster it scans every node and merges the results.
+// keys page. It reads the latest scans that the collector stored, and on a
+// cluster it merges the results of every node.
 import {
   VALKEY,
   type BigKey,
@@ -17,9 +18,7 @@ import type { McpServer } from "@modelcontextprotocol/server"
 
 const inputSchema = z.object({
   topN: z.number().int().min(1).max(100).default(20)
-    .describe("How many of the largest keys to return"),
-  scanLimit: z.number().int().min(1).max(100000).default(10000)
-    .describe("Maximum number of keys to scan per node"),
+    .describe("How many of the largest keys to return. The collector stores 50 for each node by default, and the reply has at most that"),
 })
 
 const bigKeySchema = z.object({
@@ -43,7 +42,10 @@ const responseSchema = z.object({
   keys: z.array(bigKeySchema),
   scanned: z.number(),
   totalKeys: z.number(),
-  scannedAt: z.number(),
+  scannedAt: z.number().nullable(),
+  db: z.number().optional(),
+  maxTopN: z.number().optional(),
+  intervalMs: z.number().optional(),
 }) satisfies z.ZodType<BigKeysResponse>
 
 const fulfilledPayloadSchema = z.object({
@@ -55,19 +57,19 @@ const errorPayloadSchema = z.object({
   error: z.string(),
 }) satisfies z.ZodType<Pick<BigKeysErrorPayload, "error">>
 
-const outputSchema = responseSchema.omit({ nodeId: true }).extend({
+const outputSchema = responseSchema.omit({ nodeId: true, maxTopN: true, intervalMs: true }).extend({
   nodeErrors: z.array(nodeErrorSchema),
 })
 
 // Requests big keys, passing the cluster ID so the server queries every node.
 // Throws NotReadyError while collectors are starting, either as the whole
 // reply's error or when every node fails with that error.
-const fetchBigKeys = async (admin: AdminClient, { topN, scanLimit }: z.infer<typeof inputSchema>) => {
+const fetchBigKeys = async (admin: AdminClient, { topN }: z.infer<typeof inputSchema>) => {
   const reply = await admin.requestWithAccess(
     { page: "activity", feature: "bigKeys" },
     VALKEY.BIGKEYS.bigKeysRequested,
     ({ clusterId }) => {
-      const payload: BigKeysRequestPayload = { connectionId: admin.connectionId, clusterId, topN, scanLimit }
+      const payload: BigKeysRequestPayload = { connectionId: admin.connectionId, clusterId, topN }
       return { ...payload }
     },
     [VALKEY.BIGKEYS.bigKeysFulfilled, VALKEY.BIGKEYS.bigKeysError],
@@ -77,8 +79,8 @@ const fetchBigKeys = async (admin: AdminClient, { topN, scanLimit }: z.infer<typ
     throw message === METRICS_NOT_STARTED ? new NotReadyError(message) : new Error(message)
   }
   const { parsedResponse, nodeErrors = [] } = fulfilledPayloadSchema.parse(reply.payload)
-  const { keys, scanned, totalKeys, scannedAt } = parsedResponse
-  const result: z.infer<typeof outputSchema> = { keys, scanned, totalKeys, scannedAt, nodeErrors }
+  const { keys, scanned, totalKeys, scannedAt, db } = parsedResponse
+  const result: z.infer<typeof outputSchema> = { keys, scanned, totalKeys, scannedAt, db, nodeErrors }
   if (result.keys.length === 0 && result.nodeErrors.length > 0 && result.nodeErrors.every(({ error }) => error === METRICS_NOT_STARTED)) {
     throw new NotReadyError(METRICS_NOT_STARTED)
   }
@@ -93,8 +95,8 @@ export const registerBigKeys = (server: McpServer, admin: AdminClient) =>
       title: "Big keys (via Valkey Admin)",
       description:
         "Returns the largest keys by memory, as shown on the Valkey Admin big keys page. " +
-        "In cluster mode it covers every node. Scans up to scanLimit keys per node, which adds load to the instance, " +
-        "and returns the largest of the keys it scanned.",
+        "In cluster mode it covers every node. The collector scans every key of the connection's database on a schedule " +
+        "(10 min by default), and the tool returns the latest scan, so it adds no load to the instance. scannedAt is the time of that scan.",
       inputSchema,
       outputSchema,
       annotations: {

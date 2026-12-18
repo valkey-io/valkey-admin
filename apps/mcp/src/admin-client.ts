@@ -12,8 +12,6 @@ export type AdminAction = {
 
 export type ConnectionReplyDetails = {
   clusterId?: string
-  keyEvictionPolicy?: string
-  clusterSlotStatsEnabled?: boolean
 }
 
 /** The page of the access check, and the feature of that page that the tool reads. */

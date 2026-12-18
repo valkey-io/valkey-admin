@@ -39,7 +39,7 @@ export function BigKeys({
     }
   }
 
-  if (status === "Pending") return <LoadingState message="Scanning for big keys..." />
+  if (status === "Pending") return <LoadingState message="Loading big keys..." />
 
   const allKeys = R.defaultTo([], data)
   const showFrequency = allKeys.some((bigKey) => bigKey.freq !== null)

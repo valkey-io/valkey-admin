@@ -26,7 +26,7 @@ import { MonitorNotConfigured, makeMonitorController } from "./monitor/controlle
 import { makeNodeCollectors } from "./node-collectors.js"
 import { maybeStartNodeOtel } from "./otel/exporter.js"
 import { makeTopologyTracker } from "./topology/tracker.js"
-import { KEY_SCAN_EPICS, MONITOR } from "./utils/constants.js"
+import { HOTSLOTS, KEY_SCAN_EPICS, MONITOR } from "./utils/constants.js"
 import { createLogger } from "./utils/logger.js"
 import { readOrchestratorKey } from "./utils/orchestrator-auth.js"
 import { register } from "./utils/register.js"
@@ -228,8 +228,22 @@ export const runCollector = async (collector) => {
 
   app.get("/health", (req, res) => res.json({ ok: true }))
 
+  /**
+   * The topology nodes, each with the reason that it has no hot slots, when
+   * the hotslots epic knows one. The server picks the hot keys source from
+   * it before the access check, with no read of user data.
+   */
+  const hotSlotsConfigured = cfg.epics.some((e) => e.name === HOTSLOTS)
+  const withHotSlots = (nodes) => nodes.map((node) => {
+    const meta = collectors.nodeMeta(node.nodeId, HOTSLOTS)
+    const reason = !hotSlotsConfigured ? "The hotslots epic is not configured" : meta?.unavailable ? meta.error : undefined
+    return reason ? { ...node, hotSlotsUnavailable: reason } : node
+  })
+
   // `intervalMs` is how often the collector reads the topology. The server reads `/topology` on it.
-  app.get("/topology", (req, res) => res.json({ name: collector.name, mode, intervalMs: topologyMs, nodes: tracker.topology() }))
+  app.get("/topology", (req, res) => res.json({
+    name: collector.name, mode, intervalMs: topologyMs, nodes: withHotSlots(tracker.topology()),
+  }))
 
   app.get("/settings", (req, res) => res.json(effectiveSettings(cfg)))
 

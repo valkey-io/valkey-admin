@@ -9,7 +9,6 @@ import {
 } from "valkey-common"
 import { KeyEvictionPolicy } from "common/dist"
 import { 
-  getClusterSlotStatsEnabled, 
   getKeyEvictionPolicy, 
   getServerVersion,
   parseInfo, 
@@ -55,7 +54,6 @@ type StandaloneConnectionDetails = {
 
 type ClusterConnectionDetails = StandaloneConnectionDetails & {
   clusterId: string
-  clusterSlotStatsEnabled: boolean
 }
 
 type StandaloneConnectFulfilledPayload = {
@@ -651,8 +649,7 @@ async function commitClusterConnection(
   const { clients } = ctx
   const { clusterClient, clusterId, connectionId, seedAddress, discoveredClusterNodes, clientName, collectorName, valkeyUser, db } = commit
 
-  const [clusterSlotStatsEnabled, keyEvictionPolicy, jsonModuleAvailable, databasesCount] = await Promise.all([
-    getClusterSlotStatsEnabled(clusterClient),
+  const [keyEvictionPolicy, jsonModuleAvailable, databasesCount] = await Promise.all([
     getKeyEvictionPolicy(clusterClient),
     checkJsonModuleAvailability(clusterClient, connectionId),
     getDatabasesCount(clusterClient, ["cluster-databases", "databases"]),
@@ -669,7 +666,6 @@ async function commitClusterConnection(
     connectionDetails: {
       clusterId,
       keyEvictionPolicy,
-      clusterSlotStatsEnabled,
       jsonModuleAvailable,
       ...(databasesCount !== null && { databasesCount }),
     },

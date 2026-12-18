@@ -38,7 +38,7 @@ export const registerEpics = (store: Store) => {
     sendRequestEpic(),
     persistCommandsEpic(store),
     setDataEpic(store),
-    getHotKeysEpic(store),
+    getHotKeysEpic(),
     getBigKeysEpic(),
     getCommandLogsEpic(),
     collectorAccessEpic(),

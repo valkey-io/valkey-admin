@@ -34,6 +34,12 @@ export const selectBigKeysTotalKeys = (targetId: string) => (state: RootState) =
 export const selectBigKeysLastScannedAt = (targetId: string) => (state: RootState) =>
   R.path([VALKEY.BIGKEYS.name, targetId, "lastScannedAt"], state) ?? null
 
+/** The collector settings of the last reply: the stored keys for each node, the scan interval, and the database. */
+export const selectBigKeysSettings = (targetId: string) => (state: RootState): { maxTopN?: number; intervalMs?: number; db?: number } => {
+  const entry = state[VALKEY.BIGKEYS.name]?.[targetId]
+  return { maxTopN: entry?.maxTopN, intervalMs: entry?.intervalMs, db: entry?.db }
+}
+
 interface BigKeysState {
   // Keyed by `targetId`: `clusterId` (cluster) or db-less `nodeId` (standalone).
   [targetId: string]: {
@@ -45,6 +51,9 @@ interface BigKeysState {
     error?: string | null
     nodeErrors?: NodeError[]
     status: BigKeysStatus
+    maxTopN?: number
+    intervalMs?: number
+    db?: number
   }
 }
 
@@ -75,7 +84,7 @@ const bigKeysSlice = createSlice({
       }
     },
     bigKeysFulfilled: (state, action: PayloadAction<BigKeysFulfilledPayload>) => {
-      const { keys, scanned, totalKeys, nodeId, scannedAt } = action.payload.parsedResponse
+      const { keys, scanned, totalKeys, nodeId, scannedAt, maxTopN, intervalMs, db } = action.payload.parsedResponse
       const targetId = "clusterId" in action.payload ? action.payload.clusterId : action.payload.nodeId
       const nodeErrors = action.payload.nodeErrors ?? []
       state[targetId] = {
@@ -86,6 +95,9 @@ const bigKeysSlice = createSlice({
         nodeErrors,
         lastScannedAt: scannedAt ?? null,
         status: FULFILLED,
+        maxTopN,
+        intervalMs,
+        db,
       }
     },
     bigKeysError: (state, action: PayloadAction<BigKeysErrorPayload>) => {

@@ -3,22 +3,41 @@ import {
   VALKEY,
   type AggregateReplyId,
   type HotKeysResponse,
+  type HotKeysSource,
   type NodeError,
   toNodeId
 } from "valkey-common"
 import * as R from "ramda"
 import { withDeps, Deps } from "./utils"
-import { denialText, featureGate, readAllNodes, type AccessDenied, type NodeRead } from "../user-collectors"
+import { collectedNodes } from "../collector-nodes"
+import { collectorOf, denialText, featureGate, readAllNodes, type AccessDenied, type NodeRead } from "../user-collectors"
 import type { CollectorHandle } from "../collector-supervisor"
 import type { OwnerState } from "../owner"
 
 // One node's reply from the metrics server. Its tuples have no nodeId; the merge below adds it for HotKeysResponse.
 type MetricsHotKeysResponse = {
   nodeId: string
-  hotKeys: [string, number, number | null, number, number?][]
-  checkAt: number | null
-  monitorRunning: boolean
+  source: HotKeysSource
+  hotKeys?: [string, number, number | null, number, number?][]
+  checkAt?: number | null
+  monitorRunning?: boolean
   lastCollectedAt: number | null
+  /** Hot slots: why this node has none. */
+  unavailable?: string
+  maxTopN?: number
+  intervalMs?: number
+}
+
+/**
+ * The hot keys source of a collector: hot slots when one collected node can
+ * have them, else MONITOR. A standalone collector has no slots. The
+ * collector reports each node with no hot slots in its topology, with the
+ * reason.
+ */
+const sourceOf = (handle: CollectorHandle): HotKeysSource => {
+  if (handle.topology?.mode !== "cluster") return "monitor"
+  const nodes = collectedNodes(handle)
+  return nodes.length > 0 && nodes.every((n) => n.hotSlotsUnavailable) ? "monitor" : "hotSlots"
 }
 
 const sendHotKeysFulfilled = (
@@ -45,6 +64,7 @@ const sendHotKeysError = (
   error: unknown,
   clusterId?: unknown,
   denied?: AccessDenied,
+  source?: HotKeysSource,
 ) => {
   if (!denied) console.error(error)
   ws.send(
@@ -54,6 +74,7 @@ const sendHotKeysError = (
         ...(typeof clusterId === "string" && clusterId && { clusterId }),
         nodeId,
         error: error instanceof Error ? error.message : String(error),
+        ...(source && { source }),
         ...(denied && { errorKind: "collector-access", accessState: denied.state }),
       },
     }),
@@ -86,50 +107,73 @@ const readHotKeys = async (
   return result
 }
 
+/**
+ * The hot keys of the connection. The server picks the source from the
+ * collector (`sourceOf`), so the request names none:
+ *
+ * - Hot slots: the stored scans of the connection's database, no command to
+ *   Valkey. A node with no hot slots is a node error with the reason.
+ *   `count` is at most the `topN` that the collector stores.
+ * - MONITOR: the rows of the shared MONITOR run.
+ */
 export const hotKeysRequested = withDeps<Deps, void>(
   async ({ ws, action, ownerState }) => {
-    const { connectionId, clusterId, lfuEnabled, clusterSlotStatsEnabled } = action.payload
-    const count = Number(action.payload.count) || Number(process.env.HOT_KEYS_COUNT) || 50
+    const { connectionId, clusterId } = action.payload
+    const requested = Number(action.payload.count) || Number(process.env.HOT_KEYS_COUNT) || 50
     const isCluster = typeof clusterId === "string" && clusterId !== ""
     const standaloneNodeId = toNodeId(connectionId)
-    const useHotSlots = Boolean(clusterSlotStatsEnabled && lfuEnabled)
 
-    const gate = await featureGate(ws, ownerState, connectionId, useHotSlots ? "hotKeysSlots" : "hotKeysMonitor")
+    // Before the access check, the source comes from the topology only: it holds no user data.
+    const handle = collectorOf(ownerState, connectionId)
+    const source: HotKeysSource = handle ? sourceOf(handle) : "monitor"
+    const gate = await featureGate(ws, ownerState, connectionId, source === "hotSlots" ? "hotKeysSlots" : "hotKeysMonitor")
     if ("denied" in gate) {
-      sendHotKeysError(ws, standaloneNodeId, new Error(denialText(gate.denied)), clusterId, gate.denied)
+      sendHotKeysError(ws, standaloneNodeId, new Error(denialText(gate.denied)), clusterId, gate.denied, source)
       return
     }
 
+    const db = ownerState!.clients.get(connectionId)?.db ?? 0
     let reads
     try {
-      reads = await readHotKeys(gate.handle, ownerState!, connectionId, { ...(useHotSlots ? { source: "hotSlots" } : {}), count })
+      reads = source === "hotSlots"
+        ? await readAllNodes<MetricsHotKeysResponse>(gate.handle, ownerState!, connectionId, "hot-keys", { source, db })
+        : await readHotKeys(gate.handle, ownerState!, connectionId, { count: requested })
     } catch (error) {
-      sendHotKeysError(ws, standaloneNodeId, error, clusterId)
+      sendHotKeysError(ws, standaloneNodeId, error, clusterId, undefined, source)
       return
     }
     const results = reads.flatMap((r) => ("data" in r && r.data.hotKeys ? [{ ...r.data, nodeId: r.nodeId }] : []))
-    const nodeErrors: NodeError[] = reads.flatMap((r) => ("error" in r ? [{ nodeId: r.nodeId, error: r.error }] : []))
+    const nodeErrors: NodeError[] = reads.flatMap((r) => {
+      if ("error" in r) return [{ nodeId: r.nodeId, error: r.error }]
+      return r.data.unavailable ? [{ nodeId: r.nodeId, error: r.data.unavailable }] : []
+    })
+    const count = Math.min(requested, results[0]?.maxTopN ?? requested)
+    const settings = source === "hotSlots" && results[0] ? { maxTopN: results[0].maxTopN, intervalMs: results[0].intervalMs } : {}
 
     if (!isCluster) {
       if (results[0]) {
-        sendHotKeysFulfilled(ws, { nodeId: standaloneNodeId }, { ...results[0], nodeId: standaloneNodeId } as unknown as HotKeysResponse)
+        const { hotKeys = [], ...rest } = results[0]
+        sendHotKeysFulfilled(ws, { nodeId: standaloneNodeId }, {
+          ...rest, hotKeys: hotKeys.slice(0, count), nodeId: standaloneNodeId, source,
+        } as unknown as HotKeysResponse)
       } else if (nodeErrors[0]) {
-        sendHotKeysError(ws, standaloneNodeId, nodeErrors[0].error)
+        sendHotKeysError(ws, standaloneNodeId, nodeErrors[0].error, undefined, undefined, source)
       } else {
-        sendHotKeysFulfilled(ws, { nodeId: standaloneNodeId }, { hotKeys: [], monitorRunning: false, checkAt: 0, nodeId: standaloneNodeId })
+        const empty: HotKeysResponse = { hotKeys: [], monitorRunning: false, checkAt: 0, nodeId: standaloneNodeId, source }
+        sendHotKeysFulfilled(ws, { nodeId: standaloneNodeId }, empty)
       }
       return
     }
 
     if (results.length === 0) {
-      const emptyResponse: HotKeysResponse = { hotKeys: [], monitorRunning: false, checkAt: 0, nodeId: "" }
+      const emptyResponse: HotKeysResponse = { hotKeys: [], monitorRunning: false, checkAt: 0, nodeId: "", source }
       sendHotKeysFulfilled(ws, { clusterId: clusterId as string }, emptyResponse, nodeErrors)
       return
     }
 
     type HotKeyTuple = [string, number, number | null, number, string, number?]
     const aggregatedHotKeys = R.pipe(
-      R.chain(({ hotKeys, nodeId: nId }: MetricsHotKeysResponse) =>
+      R.chain(({ hotKeys = [], nodeId: nId }: MetricsHotKeysResponse) =>
         hotKeys.map(
           ([key, count, size, ttl, slotId]) => [key, count, size, ttl, nId, slotId] as HotKeyTuple,
         ),
@@ -148,7 +192,7 @@ export const hotKeysRequested = withDeps<Deps, void>(
     const monitorRunning = results.every((r) => r.monitorRunning)
     const lastCollectedAt = results.reduce((max, r) => Math.max(max, r.lastCollectedAt ?? 0), 0) || null
     const aggregatedResponse = {
-      hotKeys: aggregatedHotKeys, monitorRunning, checkAt, nodeId, lastCollectedAt,
+      hotKeys: aggregatedHotKeys, monitorRunning, checkAt, nodeId, lastCollectedAt, source, ...settings,
     } as unknown as HotKeysResponse
     sendHotKeysFulfilled(ws, { clusterId: clusterId as string }, aggregatedResponse, nodeErrors)
   })

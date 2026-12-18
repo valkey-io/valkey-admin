@@ -57,6 +57,8 @@ export type CollectorNode = {
   port?: number
   valkeyNodeId?: string | null
   runId?: string | null
+  /** Why the node has no hot slots (no slot stats, no LFU policy, or standalone), once the collector knows. */
+  hotSlotsUnavailable?: string
   [field: string]: unknown
 }
 

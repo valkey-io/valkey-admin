@@ -2,7 +2,6 @@
 // from the hottest slots by CPU time and ranked by LFU frequency.
 import {
   VALKEY,
-  isLfuPolicy,
   type HotKeyEntry,
   type HotKeysErrorPayload,
   type HotKeysFulfilledPayload,
@@ -13,7 +12,7 @@ import {
 import { z } from "zod"
 import { METRICS_NOT_STARTED, NotReadyError, retryWhileNotReady } from "./not-ready"
 import { toolResult } from "./tool-result"
-import type { AdminClient, ConnectionReplyDetails } from "../admin-client"
+import type { AdminClient } from "../admin-client"
 import type { McpServer } from "@modelcontextprotocol/server"
 
 const inputSchema = z.object({
@@ -38,14 +37,15 @@ const nodeErrorSchema = z.object({
 const responseSchema = z.object({
   hotKeys: z.array(hotKeyTupleSchema),
   lastCollectedAt: z.number().nullable().optional(),
-}) satisfies z.ZodType<Pick<HotKeysResponse, "hotKeys" | "lastCollectedAt">>
+  source: z.enum(["hotSlots", "monitor"]).optional(),
+}) satisfies z.ZodType<Pick<HotKeysResponse, "hotKeys" | "lastCollectedAt" | "source">>
 
 const fulfilledPayloadSchema = z.object({
   parsedResponse: responseSchema,
   nodeErrors: z.array(nodeErrorSchema).optional(),
 }) satisfies z.ZodType<
   Pick<HotKeysFulfilledPayload, "nodeErrors"> & {
-    parsedResponse: Pick<HotKeysFulfilledPayload["parsedResponse"], "hotKeys" | "lastCollectedAt">
+    parsedResponse: Pick<HotKeysFulfilledPayload["parsedResponse"], "hotKeys" | "lastCollectedAt" | "source">
   }
 >
 
@@ -67,35 +67,24 @@ const outputSchema = z.object({
   nodeErrors: z.array(nodeErrorSchema),
 })
 
-// Lists the settings the connection lacks for hot keys: cluster mode, slot stats and an LFU eviction policy.
-const missingRequirements = ({ clusterId, keyEvictionPolicy, clusterSlotStatsEnabled }: ConnectionReplyDetails) => [
-  ...(clusterId ? [] : ["cluster mode"]),
-  ...(clusterSlotStatsEnabled ? [] : ["cluster-slot-stats-enabled yes"]),
-  ...(isLfuPolicy(keyEvictionPolicy) ? [] : ["an LFU maxmemory-policy such as allkeys-lfu"]),
-]
+/**
+ * The hot keys of a source that the tool cannot read. The server picks the
+ * source from the collector: hot slots when a collected node has them, else
+ * MONITOR, which needs a MONITOR run that a person starts in the UI.
+ */
+const NO_HOT_SLOTS = "Hot keys use cluster slot stats, which need cluster mode, cluster-slot-stats-enabled yes "
+  + "and an LFU maxmemory-policy such as allkeys-lfu on at least one primary. "
+  + "Changing maxmemory-policy also changes which keys Valkey evicts when memory is full"
 
-// Checks the requirements, requests hot keys for the whole cluster and turns
-// the server's tuples into named fields. Throws NotReadyError while every
-// node's collector is still starting.
+// Requests the stored hot keys of the whole cluster and turns the server's
+// tuples into named fields. Throws NotReadyError while every node's collector
+// is still starting.
 const fetchHotKeys = async (admin: AdminClient, { count }: z.infer<typeof inputSchema>) => {
   const reply = await admin.requestWithAccess(
     { page: "activity", feature: "hotKeysSlots" },
     VALKEY.HOTKEYS.hotKeysRequested,
     (details) => {
-      const missing = missingRequirements(details)
-      if (missing.length > 0) {
-        const evictionNote = isLfuPolicy(details.keyEvictionPolicy)
-          ? ""
-          : ". Changing maxmemory-policy also changes which keys Valkey evicts when memory is full"
-        throw new Error(`Hot keys use cluster slot stats, which need ${missing.join(", ")}${evictionNote}`)
-      }
-      const payload: HotKeysRequestPayload = {
-        connectionId: admin.connectionId,
-        clusterId: details.clusterId,
-        lfuEnabled: true,
-        clusterSlotStatsEnabled: true,
-        count,
-      }
+      const payload: HotKeysRequestPayload = { connectionId: admin.connectionId, clusterId: details.clusterId, count }
       return { ...payload }
     },
     [VALKEY.HOTKEYS.hotKeysFulfilled, VALKEY.HOTKEYS.hotKeysError],
@@ -104,6 +93,7 @@ const fetchHotKeys = async (admin: AdminClient, { count }: z.infer<typeof inputS
     throw new Error(errorPayloadSchema.safeParse(reply.payload).data?.error ?? "Valkey Admin could not load hot keys")
   }
   const { parsedResponse, nodeErrors = [] } = fulfilledPayloadSchema.parse(reply.payload)
+  if (parsedResponse.source === "monitor") throw new Error(NO_HOT_SLOTS)
   if (parsedResponse.hotKeys.length === 0 && nodeErrors.length > 0 && nodeErrors.every(({ error }) => error === METRICS_NOT_STARTED)) {
     throw new NotReadyError(METRICS_NOT_STARTED)
   }
@@ -123,7 +113,8 @@ export const registerHotKeys = (server: McpServer, admin: AdminClient) =>
       title: "Hot keys (via Valkey Admin)",
       description:
         "Returns the most frequently accessed keys across the cluster, found from the hottest slots by CPU time (CLUSTER SLOT-STATS) " +
-        "and ranked by LFU access frequency. Requires cluster mode, cluster-slot-stats-enabled and an LFU maxmemory-policy.",
+        "and ranked by LFU access frequency. The collector scans on a schedule, and the tool returns the latest scan of the connection's "
+        + "database. Requires cluster mode, cluster-slot-stats-enabled and an LFU maxmemory-policy.",
       inputSchema,
       outputSchema,
       annotations: {

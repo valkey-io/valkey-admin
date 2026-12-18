@@ -41,7 +41,7 @@ const DATA_REPLIES: Record<string, (payload: Record<string, unknown>) => Frame> 
   }),
   [VALKEY.HOTKEYS.hotKeysRequested]: (p) => ({
     type: VALKEY.HOTKEYS.hotKeysFulfilled,
-    payload: { ...p, parsedResponse: { hotKeys: [], lastCollectedAt: 1 } },
+    payload: { ...p, parsedResponse: { hotKeys: [], lastCollectedAt: 1, source: "hotSlots" } },
   }),
   [VALKEY.COMMANDLOGS.commandLogsRequested]: (p) => ({
     type: VALKEY.COMMANDLOGS.commandLogsFulfilled,
@@ -51,7 +51,7 @@ const DATA_REPLIES: Record<string, (payload: Record<string, unknown>) => Frame> 
 
 const TOOLS = [
   { tool: "get_server_info", input: {}, page: "nodeDashboard", feature: "nodeDashboard", data: VALKEY.STATS.setData },
-  { tool: "get_big_keys", input: { topN: 20, scanLimit: 100 }, page: "activity", feature: "bigKeys", data: VALKEY.BIGKEYS.bigKeysRequested },
+  { tool: "get_big_keys", input: { topN: 20 }, page: "activity", feature: "bigKeys", data: VALKEY.BIGKEYS.bigKeysRequested },
   { tool: "get_hot_keys", input: { count: 20 }, page: "activity", feature: "hotKeysSlots", data: VALKEY.HOTKEYS.hotKeysRequested },
   {
     tool: "get_command_logs", input: { type: "slow", count: 20 }, page: "activity", feature: "commandLogs",
@@ -86,7 +86,7 @@ describe("collector tools and the access check", () => {
             type: VALKEY.CONNECTION.clusterConnectFulfilled,
             payload: {
               connectionId: CONNECTION_ID,
-              connectionDetails: { clusterId: CLUSTER_ID, keyEvictionPolicy: "allkeys-lfu", clusterSlotStatsEnabled: true },
+              connectionDetails: { clusterId: CLUSTER_ID, keyEvictionPolicy: "allkeys-lfu" },
             },
           })
           return
@@ -155,6 +155,28 @@ describe("collector tools and the access check", () => {
     await tools.get_server_info({})
     assert.strictEqual(received[1].payload?.nodeId, "10-0-0-2-7002")
     assert.strictEqual(received[2].payload?.nodeId, "10-0-0-2-7002")
+  })
+
+  it("get_big_keys sends no scan limit, and get_hot_keys sends no connect flags", async () => {
+    await tools.get_big_keys({ topN: 20 })
+    const big = received.find((f) => f.type === VALKEY.BIGKEYS.bigKeysRequested)!
+    assert.deepStrictEqual(Object.keys(big.payload ?? {}).sort(), ["clusterId", "connectionId", "topN"])
+    await tools.get_hot_keys({ count: 20 })
+    const hot = received.find((f) => f.type === VALKEY.HOTKEYS.hotKeysRequested)!
+    assert.deepStrictEqual(Object.keys(hot.payload ?? {}).sort(), ["clusterId", "connectionId", "count"])
+  })
+
+  it("get_hot_keys names the hot slot settings when the server picks MONITOR", async () => {
+    const saved = DATA_REPLIES[VALKEY.HOTKEYS.hotKeysRequested]
+    DATA_REPLIES[VALKEY.HOTKEYS.hotKeysRequested] = (p) => ({
+      type: VALKEY.HOTKEYS.hotKeysFulfilled,
+      payload: { ...p, parsedResponse: { hotKeys: [], lastCollectedAt: null, source: "monitor" } },
+    })
+    try {
+      await assert.rejects(tools.get_hot_keys({ count: 20 }), /cluster-slot-stats-enabled yes and an LFU maxmemory-policy/)
+    } finally {
+      DATA_REPLIES[VALKEY.HOTKEYS.hotKeysRequested] = saved
+    }
   })
 
   it("the activity tools name no node", async () => {

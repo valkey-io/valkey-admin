@@ -103,10 +103,23 @@ describe("hot keys from stored hot slot scans", () => {
     expect(client.exec).not.toHaveBeenCalled()
   })
 
-  it("answers unavailable, with the reason, for a node with no slot stats", async () => {
+  it("answers unavailable, with the reason, for a node with no slot stats, for any database", async () => {
     meta.hotslots = { error: "cluster-slot-stats-enabled is not yes on this node", unavailable: true }
-    const reply = await data()["hot-keys"]({ target: TARGET, query: { source: "hotSlots" } })
-    expect(reply).toMatchObject({ source: "hotSlots", unavailable: "cluster-slot-stats-enabled is not yes on this node" })
-    expect(reply.hotKeys).toBeUndefined()
+    for (const db of ["0", "7"]) {
+      const reply = await data()["hot-keys"]({ target: TARGET, query: { source: "hotSlots", db } })
+      expect(reply).toMatchObject({ source: "hotSlots", unavailable: "cluster-slot-stats-enabled is not yes on this node" })
+      expect(reply.hotKeys).toBeUndefined()
+    }
+  })
+
+  it("answers unavailable when the epic is not configured", async () => {
+    const saved = cfg.epics
+    cfg.epics = saved.filter((e) => e.name !== "hotslots")
+    try {
+      const reply = await data()["hot-keys"]({ target: TARGET, query: { source: "hotSlots" } })
+      expect(reply.unavailable).toBe("The hotslots epic is not configured")
+    } finally {
+      cfg.epics = saved
+    }
   })
 })
