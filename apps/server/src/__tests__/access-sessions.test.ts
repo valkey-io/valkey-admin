@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, beforeEach, afterEach, mock } from "node:test"
 import assert from "node:assert"
-import { createAccessSessions, type AccessSessionDeps } from "../access-sessions"
+import { FRESH_VERDICT_MS, createAccessSessions, type AccessSessionDeps } from "../access-sessions"
 import { createOwnerState, type OwnerState } from "../owner"
 import { _resetClusterRecords, joinRecord, recordFor } from "../cluster-records"
 import type { ClusterNodeMap } from "../cluster-records"
@@ -250,6 +250,57 @@ describe("access sessions", () => {
 
     it("uses the minimum of 5000 ms for the recheck", () => {
       assert.strictEqual(createAccessSessions(deps({ recheckMs: 100 })).recheckMs, 5000)
+    })
+
+    it("gives a request the verdict of a check that ended less than 5 s ago, with no new check", async () => {
+      let clock = 1_000_000
+      sessions = createAccessSessions(deps({ now: () => clock }))
+      await sessions.request(ws, alice, { connectionId: CONN, clusterId, page: "activity" })
+      assert.strictEqual(postAccess.mock.callCount(), 1)
+      messages.length = 0
+      for (let i = 0; i < 20; i++) await sessions.request(ws, alice, { connectionId: CONN, clusterId, page: "activity" })
+      assert.strictEqual(postAccess.mock.callCount(), 1, "no check inside the window")
+      assert.strictEqual(fulfilled().length, 20, "one reply for each request")
+      assert.strictEqual(fulfilled()[0].payload.features.commandLogs.state, "allowed")
+      clock += FRESH_VERDICT_MS
+      await sessions.request(ws, alice, { connectionId: CONN, clusterId, page: "activity" })
+      assert.strictEqual(postAccess.mock.callCount(), 2, "a new check after the window")
+    })
+
+    it("keeps the window for each session, so another page or node checks at once", async () => {
+      const clock = 1_000_000
+      sessions = createAccessSessions(deps({ now: () => clock }))
+      await sessions.request(ws, alice, { connectionId: CONN, clusterId, page: "activity" })
+      await sessions.request(ws, alice, { connectionId: CONN, clusterId, page: "nodeDashboard", nodeId: "valkey-7001-7001" })
+      await sessions.request(ws, alice, { connectionId: CONN, clusterId, page: "nodeDashboard", nodeId: "valkey-7002-7002" })
+      assert.strictEqual(postAccess.mock.callCount(), 3)
+    })
+
+    it("checks again at once when the verdict waits for the collector", async () => {
+      const clock = 1_000_000
+      handle.state = "starting"
+      sessions = createAccessSessions(deps({ now: () => clock }))
+      await sessions.request(ws, alice, { connectionId: CONN, clusterId, page: "activity" })
+      assert.strictEqual(fulfilled().at(-1).payload.features.commandLogs.state, "not-ready")
+      handle.state = "ready"
+      await sessions.request(ws, alice, { connectionId: CONN, clusterId, page: "activity" })
+      assert.strictEqual(postAccess.mock.callCount(), 1)
+      assert.strictEqual(fulfilled().at(-1).payload.features.commandLogs.state, "allowed")
+    })
+
+    it("sends one reply for each of two requests that share one check", async () => {
+      let release!: () => void
+      postAccess = mock.fn(() => new Promise((resolve) => {
+        release = () => resolve(verdict({ commandLogs: [["10.0.0.1-7001", "allowed"], ["10.0.0.2-7002", "allowed"]] }))
+      }))
+      sessions = createAccessSessions(deps())
+      const first = sessions.request(ws, alice, { connectionId: CONN, clusterId, page: "activity" })
+      const second = sessions.request(ws, alice, { connectionId: CONN, clusterId, page: "activity" })
+      await new Promise((r) => setImmediate(r))
+      release()
+      await Promise.all([first, second])
+      assert.strictEqual(postAccess.mock.callCount(), 1)
+      assert.strictEqual(fulfilled().length, 2)
     })
   })
 

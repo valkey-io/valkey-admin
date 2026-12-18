@@ -11,6 +11,10 @@
  * - A timer runs the check again every `recheckMs` (at least 5000 ms).
  * - One check runs at a time for each session. A data request during a
  *   check waits for its result.
+ * - A request for a session whose last check ended less than
+ *   `FRESH_VERDICT_MS` ago gets that verdict, with no new check. So a client
+ *   that sends requests in a loop cannot make the collector send
+ *   `CLIENT LIST` and `ACL DRYRUN` to every node at the same rate.
  * - A failed check never keeps an old `allowed`: every feature becomes
  *   `not-verified`.
  * - A new collected node makes a cluster-wide feature `not-verified` at once,
@@ -33,6 +37,8 @@ export { isAccessPage, PAGE_FEATURES, type AccessPage, type AccessState, type Fe
 export const ACCESS_RECHECK_ENV = "VALKEY_ADMIN_ACCESS_RECHECK_MS"
 export const DEFAULT_RECHECK_MS = 30_000
 export const MIN_RECHECK_MS = 5_000
+/** A request gets the verdict of a check that ended less than this long ago. */
+export const FRESH_VERDICT_MS = 5_000
 
 const pageOfFeature = (feature: Feature): AccessPage =>
   (Object.keys(PAGE_FEATURES) as AccessPage[]).find((page) => (PAGE_FEATURES[page] as readonly Feature[]).includes(feature))!
@@ -61,6 +67,8 @@ export type AccessSessionDeps = {
     setTimeout: (fn: () => void, ms: number) => unknown
     clearTimeout: (timer: unknown) => void
   }
+  /** The clock of `checkedAt`. Tests set it. */
+  now?: () => number
 }
 
 type Session = {
@@ -71,6 +79,8 @@ type Session = {
   /** The record `nodeId` of a node page, or undefined. */
   nodeId: string | undefined
   features: Record<Feature, FeatureAccess> | undefined
+  /** When the last check ended (`now()`), or 0 before the first. */
+  checkedAt: number
   /** The collected node ids of the last check (cluster-wide pages), or the page node. */
   checkedNodes: Set<string>
   running: Promise<void> | undefined
@@ -111,6 +121,7 @@ const PROBES: Partial<Record<Feature, string[][]>> = {
 
 export const createAccessSessions = (deps: AccessSessionDeps) => {
   const timers = deps.timers ?? realTimers
+  const now = deps.now ?? Date.now
   const recheckMs = Math.max(MIN_RECHECK_MS, Number.isFinite(deps.recheckMs) ? deps.recheckMs : DEFAULT_RECHECK_MS)
   const bySocket = new WeakMap<WebSocket, Map<string, Session>>()
   /** Every live session, for the topology changes and the pushes. */
@@ -128,6 +139,13 @@ export const createAccessSessions = (deps: AccessSessionDeps) => {
     collectorNodeOfPage(handle, session.owner, session.connectionId, session.nodeId)
 
   const isNodePage = (session: Session) => session.page === "nodeDashboard"
+
+  const waitsForCollector = (session: Session) =>
+    Object.values(session.features ?? {}).some((f) => f.state === "not-ready")
+
+  /** A verdict that a request may reuse with no new check. */
+  const isFresh = (session: Session) =>
+    session.features !== undefined && !waitsForCollector(session) && now() - session.checkedAt < FRESH_VERDICT_MS
 
   /** The browser view of one feature of a verdict: the worst node first, with its reason and address. */
   const toFeature = (handle: CollectorHandle, raw: CollectorVerdict["features"][string] | undefined): FeatureAccess => {
@@ -261,6 +279,7 @@ export const createAccessSessions = (deps: AccessSessionDeps) => {
           await runCheck(session)
         } while (session.again && !session.ended)
       } finally {
+        session.checkedAt = now()
         session.running = undefined
         schedule(session)
       }
@@ -288,7 +307,7 @@ export const createAccessSessions = (deps: AccessSessionDeps) => {
     }
     if (!session) {
       session = {
-        ws, owner, connectionId, page, nodeId, features: undefined, checkedNodes: new Set(),
+        ws, owner, connectionId, page, nodeId, features: undefined, checkedAt: 0, checkedNodes: new Set(),
         running: undefined, again: false, timer: undefined, ended: false, sent: 0,
       }
       map.set(key, session)
@@ -313,9 +332,20 @@ export const createAccessSessions = (deps: AccessSessionDeps) => {
   return {
     recheckMs,
 
-    /** `collectorAccessRequested`: open or reuse the session, check, and reply once. */
+    /**
+     * `collectorAccessRequested`: open or reuse the session, and send one
+     * reply for each request. A check runs unless one runs already, or the
+     * session has a fresh verdict (younger than `FRESH_VERDICT_MS`, with no
+     * feature `not-ready`).
+     */
     async request(ws: WebSocket, owner: OwnerState, { connectionId, page, nodeId }: AccessRequest): Promise<void> {
       const session = open(ws, owner, connectionId, page, page === "nodeDashboard" ? pageNodeOf(owner, connectionId, nodeId) : undefined)
+      // Another request or the timer started a check: wait for it. Its change push can be the reply of that other request.
+      if (session.running) {
+        await session.running
+        return send(session)
+      }
+      if (isFresh(session)) return send(session)
       const before = session.sent
       await check(session)
       // A changed state was sent by the check. Else the request still gets one reply.
@@ -355,7 +385,7 @@ export const createAccessSessions = (deps: AccessSessionDeps) => {
       const page = pageOfFeature(feature)
       const session = open(ws, owner, connectionId, page, page === "nodeDashboard" ? pageNodeOf(owner, connectionId, nodeId) : undefined)
       // A session with no result, or one that waits for its collector, checks now.
-      if (!session.features || Object.values(session.features).some((f) => f.state === "not-ready")) await check(session)
+      if (!session.features || waitsForCollector(session)) await check(session)
       else if (session.running) await session.running
       const access = session.features?.[feature] ?? { state: "not-verified" as const }
       return { ...access, allowed: access.state === "allowed" }

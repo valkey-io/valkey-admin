@@ -88,7 +88,7 @@ Path of the [collector file](/configuration/collectors/). The desktop app sets i
 
 ### `VALKEY_ADMIN_ACCESS_RECHECK_MS`
 
-How often (in milliseconds) the server repeats the [access check](/configuration/collectors/#access-check) of each open page that shows collector data. The server also checks at once when a collector finds a new primary.
+How often (in milliseconds) the server repeats the [access check](/configuration/collectors/#access-check) of each open page that shows collector data. The server also checks at once when a collector finds a new primary. A request for a page whose last check ended less than 5 s ago gets the result of that check, with no new check.
 
 - **Default:** `30000`
 - **Minimum:** `5000`. A smaller value is read as 5000.

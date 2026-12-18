@@ -87,7 +87,7 @@ Users share the collectors, so Valkey Admin checks each user before it shows col
 1. **Binding.** When a user connects, the server gives the user's own client a random client name. The collector looks for that name in `CLIENT LIST` on the collected nodes, and checks that the connection runs as the user's Valkey user. This proves that the user connected to a node of the collector, with that user.
 2. **Commands.** The collector runs `ACL DRYRUN <user> <command>` for each command of the page, on each collected node. Big keys and hot keys from hot slots also need read access to all keys (`~*` or `%R~*`) and to the database of the connection, which the collector reads with `ACL GETUSER`. ACL selectors are not supported for this check.
 
-A page that covers the whole cluster (Activity) shows a feature only when every collected node passes. A node page (the dashboard of one node) needs only its own node. The server checks again every `VALKEY_ADMIN_ACCESS_RECHECK_MS` (default 30 s) while the page is open, and at once when the collector finds a new primary.
+A page that covers the whole cluster (Activity) shows a feature only when every collected node passes. A node page (the dashboard of one node) needs only its own node. The server checks again every `VALKEY_ADMIN_ACCESS_RECHECK_MS` (default 30 s) while the page is open, and at once when the collector finds a new primary. A page that opens again within 5 s of a check gets the result of that check, with no new check. So a change of the user's ACL can take up to 5 s to show after a page reload.
 
 Each feature shows one of these states:
 
