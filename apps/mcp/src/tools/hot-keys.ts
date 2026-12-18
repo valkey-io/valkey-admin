@@ -20,11 +20,13 @@ const inputSchema = z.object({
     .describe("How many of the hottest keys to return"),
 })
 
+// The size and the TTL are null when the collector did not read them: hot
+// keys from MONITOR in a database that the collector does not scan.
 const hotKeyTupleSchema = z.tuple([
   z.string(),
   z.number(),
   z.number().nullable(),
-  z.number(),
+  z.number().nullable(),
   z.string(),
   z.number().optional(),
 ]) satisfies z.ZodType<HotKeyEntry>
@@ -58,8 +60,10 @@ const outputSchema = z.object({
     key: z.string(),
     accessFrequency: z.number()
       .describe("LFU counter from OBJECT FREQ, on a log scale from 0 to 255 that decays over time. Use it to rank keys, not as a request count"),
-    sizeBytes: z.number().nullable(),
-    ttl: z.number(),
+    sizeBytes: z.number().nullable()
+      .describe("Memory usage in bytes, or null when the collector did not read it"),
+    ttl: z.number().nullable()
+      .describe("Seconds to live, -1 for no expiry, -2 for a key that no longer exists, or null when the collector did not read it"),
     nodeId: z.string(),
     slotId: z.number().optional(),
   })),

@@ -179,6 +179,46 @@ describe("collector tools and the access check", () => {
     }
   })
 
+  it("get_hot_keys gives the normal message for MONITOR keys with no size and no TTL", async () => {
+    // A database that the collector does not scan: the keys come with no size and no TTL.
+    const saved = DATA_REPLIES[VALKEY.HOTKEYS.hotKeysRequested]
+    DATA_REPLIES[VALKEY.HOTKEYS.hotKeysRequested] = (p) => ({
+      type: VALKEY.HOTKEYS.hotKeysFulfilled,
+      payload: {
+        ...p,
+        parsedResponse: {
+          hotKeys: [["a", 7, null, null, "valkey-7001-7001"]], lastCollectedAt: 1, source: "monitor",
+          sizeUnavailable: "The collector does not scan database 3.",
+        },
+      },
+    })
+    try {
+      await assert.rejects(tools.get_hot_keys({ count: 20 }), (err: Error) => {
+        assert.match(err.message, /cluster-slot-stats-enabled yes and an LFU maxmemory-policy/)
+        assert.doesNotMatch(err.message, /expected number|received null|invalid_type/i)
+        return true
+      })
+    } finally {
+      DATA_REPLIES[VALKEY.HOTKEYS.hotKeysRequested] = saved
+    }
+  })
+
+  it("get_hot_keys returns a key with no size and no TTL as null", async () => {
+    const saved = DATA_REPLIES[VALKEY.HOTKEYS.hotKeysRequested]
+    DATA_REPLIES[VALKEY.HOTKEYS.hotKeysRequested] = (p) => ({
+      type: VALKEY.HOTKEYS.hotKeysFulfilled,
+      payload: { ...p, parsedResponse: { hotKeys: [["a", 7, null, null, "valkey-7001-7001", 42]], lastCollectedAt: 1, source: "hotSlots" } },
+    })
+    try {
+      const { structuredContent } = await tools.get_hot_keys({ count: 20 })
+      assert.deepStrictEqual(structuredContent.hotKeys, [
+        { key: "a", accessFrequency: 7, sizeBytes: null, ttl: null, nodeId: "valkey-7001-7001", slotId: 42 },
+      ])
+    } finally {
+      DATA_REPLIES[VALKEY.HOTKEYS.hotKeysRequested] = saved
+    }
+  })
+
   it("the activity tools name no node", async () => {
     await tools.get_command_logs({ type: "slow", count: 20 })
     assert.strictEqual(received[1].payload?.nodeId, undefined)
