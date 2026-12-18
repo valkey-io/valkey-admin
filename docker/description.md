@@ -81,7 +81,7 @@ Here are all the relevant environment variables for configuration
 | `VALKEY_ADMIN_ALLOWED_WS_ORIGINS` | Comma-separated origins allowed to open the WebSocket. Set it when users open the UI through a DNS name. Unset: same-origin only, and the `Host` header must be `localhost` or an IP address | — |
 | `VALKEY_ADMIN_ALLOW_ANY_HOST` | `true` turns off the local-`Host` rule above. Leaves the server open to DNS rebinding; prefer the allowlist | — |
 | `VALKEY_CA_CERT_PATH` | Path to a PEM CA cert used to verify the server's TLS certificate. The only CA source; required for `gcp-iam` | — |
-| `HOT_KEYS_COUNT` | Maximum hot keys returned per query | `50` |
+| `HOT_KEYS_COUNT` | Hot keys returned by a query that names no count. Every count is limited to 500 | `50` |
 | `COMMAND_LOGS_COUNT` | Maximum command log entries returned per query | `100` |
 | `KEY_VALUE_SIZE_LIMIT_BYTES` | Max value size (bytes) shown in the Key Browser before a size warning. Does not apply to hash, list, set and sorted set keys, which are paginated | `2048` |
 | `CONFIG_PATH` | Path to a custom base metrics config.yml | — |

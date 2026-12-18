@@ -294,7 +294,9 @@ History from earlier releases is in other directories (`${DATA_DIR}/<owner>/<nod
 
 ### `HOT_KEYS_COUNT`
 
-Maximum number of hot keys returned per query. Applies to both monitor-based and slot-stats-based hot key detection. The Activity view can ask for another count.
+The number of hot keys that a query returns when the query names no count. Applies to both monitor-based and slot-stats-based hot key detection. The Activity view and the MCP server name their own count.
+
+The server and the collector limit every count to `500`, the largest `topN` that a collector stores. A larger value, here or in a query, is read as `500`. A value that is not a positive integer is read as `50`. For hot slots, a query also gets at most the `topN` of the `hotslots` epic.
 
 - **Default:** `50`
 - **Read in:** `apps/server/src/actions/hotkeys.ts`

@@ -291,6 +291,7 @@ export const EPIC_FIELD_BOUNDS = {
   data_retention_mb: { min: 1, max: 10_240 },
   data_retention_days: { min: 1, max: 365 },
   // The keys that the bigkeys and hotslots epics store for each node and database.
+  // `MAX_HOT_KEYS_COUNT` (hotkeys.ts) reads this maximum.
   topN: { min: 1, max: 500 },
 } as const
 

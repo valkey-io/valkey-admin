@@ -1,3 +1,4 @@
+import { hotKeysCount } from "valkey-common"
 import { calculateHotKeysFromMonitor } from "../analyzers/calculate-hot-keys.js"
 import cpuFold from "../analyzers/calculate-cpu-usage.js"
 import { enrichHotKeys } from "../analyzers/enrich-hot-keys.js"
@@ -138,7 +139,8 @@ export const makeNodeData = ({ client, clientOf = async () => client, isCluster,
    */
   const hotKeys = async ({ target, query }) => {
     if (query.source === "hotSlots") return hotSlotKeys({ target, query })
-    const count = Number(query.count) || 50
+    // The same limit as the server, so no caller can make the collector read more keys.
+    const count = hotKeysCount(query.count)
     const db = query.db === undefined ? 0 : Number(query.db)
     if (!Number.isInteger(db) || db < 0) throw new BadRequest("db must be a database number")
     const route = routeOf(target)

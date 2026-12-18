@@ -1,7 +1,28 @@
+import { EPIC_FIELD_BOUNDS } from "./constants"
 import type { NodeError } from "./node-results"
 import type { AggregateReplyId } from "./reply-id"
 
 export const isLfuPolicy = (policy?: string): boolean => policy?.includes("lfu") ?? false
+
+/** The `count` of a hot keys request when the request and `HOT_KEYS_COUNT` name none. */
+export const DEFAULT_HOT_KEYS_COUNT = 50
+
+/** The largest `count` of a hot keys request: the largest `topN` that a collector stores. */
+export const MAX_HOT_KEYS_COUNT: number = EPIC_FIELD_BOUNDS.topN.max
+
+/**
+ * The number of hot keys to read: an integer from 1 to `MAX_HOT_KEYS_COUNT`.
+ * A value that is missing or not a positive number gives `fallback`. The
+ * server and the collector both use it, so a request that does not come from
+ * the UI cannot make the collector read more keys.
+ */
+export const hotKeysCount = (value: unknown, fallback: number = DEFAULT_HOT_KEYS_COUNT): number => {
+  const pick = (raw: unknown) => {
+    const n = Math.floor(Number(raw))
+    return Number.isFinite(n) && n >= 1 ? n : undefined
+  }
+  return Math.min(pick(value) ?? pick(fallback) ?? DEFAULT_HOT_KEYS_COUNT, MAX_HOT_KEYS_COUNT)
+}
 
 export interface HotKeysRequestPayload {
   connectionId: string

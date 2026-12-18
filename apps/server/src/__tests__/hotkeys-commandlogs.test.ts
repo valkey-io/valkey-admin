@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, beforeEach, afterEach } from "node:test"
 import assert from "node:assert"
-import { VALKEY, COMMANDLOG_TYPE } from "valkey-common"
+import { VALKEY, COMMANDLOG_TYPE, MAX_HOT_KEYS_COUNT } from "valkey-common"
 import { hotKeysRequested } from "../actions/hotkeys"
 import { commandLogsRequested } from "../actions/commandLogs"
 import { bigKeysRequested } from "../actions/bigkeys"
@@ -238,8 +238,33 @@ describe("aggregate replies keep the frontend ids", () => {
     }
     assert.doesNotMatch(query, /source/)
     assert.match(query, /db=0/)
+    assert.match(query, /count=50/, "no count in the request gives the default")
     const [reply] = messages.filter((m) => m.type === VALKEY.HOTKEYS.hotKeysFulfilled)
     assert.strictEqual(reply.payload.parsedResponse.source, "monitor")
+  })
+
+  it("caps the count of a MONITOR read at MAX_HOT_KEYS_COUNT, and uses the default for a count that is not valid", async () => {
+    cluster.topology.nodes = COLLECTOR_NODES.map((n) => ({ ...n, hotSlotsUnavailable: "no LFU policy" }))
+    routes["/cluster/hot-keys"] = { body: { nodeResults: [
+      { nodeId: "10-0-0-1-7001", success: true, message: "", data: { source: "monitor", hotKeys: [], monitorRunning: false, checkAt: null } },
+    ] } }
+    const counts: string[] = []
+    const fetchWithQuery = globalThis.fetch
+    globalThis.fetch = (async (url: any, init: any) => {
+      const u = new URL(String(url))
+      if (u.pathname === "/cluster/hot-keys") counts.push(u.searchParams.get("count")!)
+      return fetchWithQuery(url, init)
+    }) as any
+    try {
+      for (const count of [100_000, -1, "abc", 120]) {
+        await hotKeysRequested(deps(clusterOwner(), "valkey-7001-7001-db0"))({
+          type: VALKEY.HOTKEYS.hotKeysRequested, payload: { connectionId: "valkey-7001-7001-db0", clusterId: "prod", count },
+        } as any)
+      }
+    } finally {
+      cluster.topology.nodes = COLLECTOR_NODES
+    }
+    assert.deepStrictEqual(counts, [String(MAX_HOT_KEYS_COUNT), "50", "50", "120"])
   })
 
   it("cluster bigKeysFulfilled tags each key with the record node id", async () => {

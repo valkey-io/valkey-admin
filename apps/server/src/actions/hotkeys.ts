@@ -5,6 +5,7 @@ import {
   type HotKeysResponse,
   type HotKeysSource,
   type NodeError,
+  hotKeysCount,
   toNodeId
 } from "valkey-common"
 import * as R from "ramda"
@@ -119,7 +120,8 @@ const readHotKeys = async (
 export const hotKeysRequested = withDeps<Deps, void>(
   async ({ ws, action, ownerState }) => {
     const { connectionId, clusterId } = action.payload
-    const requested = Number(action.payload.count) || Number(process.env.HOT_KEYS_COUNT) || 50
+    // 1 to MAX_HOT_KEYS_COUNT. HOT_KEYS_COUNT is the default when the request names no count.
+    const requested = hotKeysCount(action.payload.count, hotKeysCount(process.env.HOT_KEYS_COUNT))
     const isCluster = typeof clusterId === "string" && clusterId !== ""
     const standaloneNodeId = toNodeId(connectionId)
 

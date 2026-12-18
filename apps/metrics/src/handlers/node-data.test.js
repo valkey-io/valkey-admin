@@ -3,14 +3,21 @@ import os from "node:os"
 import path from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+/** A batch that records its commands, for the hot key enrichment. */
+class FakeBatch {
+  commands = []
+  customCommand(args) { this.commands.push(args) }
+}
+
 vi.mock("@valkey/valkey-glide", () => ({
-  Batch: class {},
-  ClusterBatch: class {},
+  Batch: FakeBatch,
+  ClusterBatch: FakeBatch,
   Decoder: { Bytes: 0, String: 1 },
   InfoOptions: { Memory: "memory", Keyspace: "keyspace", Cpu: "cpu" },
 }))
 
 const { BadRequest, NodeUnavailable, makeNodeData } = await import("./node-data.js")
+const { MAX_HOT_KEYS_COUNT } = await import("valkey-common")
 
 const TARGET = { nodeId: "10-0-0-1-7001", host: "10.0.0.1", port: 7001 }
 
@@ -120,6 +127,42 @@ describe("hot keys from stored hot slot scans", () => {
       expect(reply.unavailable).toBe("The hotslots epic is not configured")
     } finally {
       cfg.epics = saved
+    }
+  })
+})
+
+describe("hot keys from MONITOR", () => {
+  /** MONITOR rows: each key is read `reads` times in database `db`. */
+  const monitorRows = (keys, { db = 0, reads = 2 } = {}) => keys.flatMap((key) =>
+    Array.from({ length: reads }, () => ({ ts: 1, db, args: ["GET", key] })))
+
+  /** The client of each database. `exec` answers TTL and MEMORY USAGE for each key of a batch. */
+  const dbClients = () => {
+    const opened = []
+    const clientOf = vi.fn(async (db) => {
+      const c = { db, exec: vi.fn(async (batch) => batch.commands.map(([cmd]) => (cmd === "TTL" ? -1 : 64))) }
+      opened.push(c)
+      return c
+    })
+    return { opened, clientOf }
+  }
+
+  const monitorData = (clientOf) => makeNodeData({
+    client, clientOf, isCluster: true, nodeDir: (nodeId) => path.join(dataDir, nodeId),
+    nodeMeta: (nodeId, epic) => meta[epic], retentionStart: () => 0, cfg,
+    monitorState: () => ({ running: false, willCompleteAt: null, startedAt: null, startedBy: null, nodes: [] }),
+  })
+
+  it("reads at most MAX_HOT_KEYS_COUNT keys, whatever count the request names", async () => {
+    writeRows("monitor", monitorRows(Array.from({ length: MAX_HOT_KEYS_COUNT + 200 }, (_, i) => `k:${i}`)))
+    const { clientOf, opened } = dbClients()
+    const reply = await monitorData(clientOf)["hot-keys"]({ target: TARGET, query: { count: "100000", db: "0" } })
+    expect(reply.hotKeys).toHaveLength(MAX_HOT_KEYS_COUNT)
+    const sent = opened.flatMap((c) => c.exec.mock.calls.flatMap(([batch]) => batch.commands))
+    expect(sent).toHaveLength(2 * MAX_HOT_KEYS_COUNT)
+    for (const count of ["-1", "abc"]) {
+      const r = await monitorData(clientOf)["hot-keys"]({ target: TARGET, query: { count, db: "0" } })
+      expect(r.hotKeys).toHaveLength(50)
     }
   })
 })
