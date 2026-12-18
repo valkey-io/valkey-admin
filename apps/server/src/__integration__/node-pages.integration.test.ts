@@ -101,6 +101,25 @@ describe("integration / node pages", async () => {
     }
   })
 
+  it("refuses MULTI from a node page, so the other views of the connection are not queued (#472)", async () => {
+    // Read the frame with a listener: `send` races two waiters, and a waiter of an earlier
+    // `send` that lost its race stays registered and would take this reply.
+    const frames: InboundMessage[] = []
+    ws.onAnyMessage((raw) => {
+      const frame = JSON.parse(raw) as InboundMessage
+      if (frame.meta?.command === "MULTI") frames.push(frame)
+    })
+    ws.send({ type: VALKEY.COMMAND.sendRequested, payload: { connectionId, clusterId, command: "MULTI", nodeId: nodeIds[PRIMARIES[0]] } })
+    const deadline = Date.now() + 5000
+    while (frames.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50))
+    const [r] = frames
+    assert.equal(r?.type, VALKEY.COMMAND.sendFailed)
+    assert.match(String(r.payload), /Command blocked: MULTI changes the transaction state of the shared connection/)
+    // The shared client still answers a normal command.
+    const after = await send(connectionId, "PING", nodeIds[PRIMARIES[0]])
+    assert.equal(after.type, VALKEY.COMMAND.sendFulfilled, JSON.stringify(after.payload))
+  })
+
   it("rejects a nodeId that is not a primary of the cluster", async () => {
     ws.send({ type: VALKEY.COMMAND.sendRequested, payload: { connectionId, clusterId, command: "PING", nodeId: "valkey-7004-7004" } })
     const rejected = await ws.waitFor(VALKEY.ERROR.actionRejected, 5000)

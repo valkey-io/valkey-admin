@@ -113,12 +113,43 @@ export const parseCommandArgs = (command: string):
 }
 
 // Block server-destructive commands and changes to the shared connection's state.
+//
+// Send Command runs on the client that the other views of the connection
+// use (the Key Browser, the dashboard, MCP). A command that changes the
+// state of that connection changes it for every view (#472).
+//
+// Not blocked yet: XREAD and XREADGROUP with BLOCK. A BLOCK option can come
+// after other options, and a plain XREAD is a normal read, so a block needs a
+// rule on the arguments, not on the leading tokens.
 export const BLOCKED_COMMANDS: CommandRestriction[] = [
   { pattern: ["SELECT"], reason: "SELECT changes the selected database on the shared connection." },
   { pattern: ["AUTH"], reason: "AUTH changes authentication on the shared connection." },
   { pattern: ["HELLO"], reason: "HELLO can change the protocol, authentication, and name of the shared connection." },
   { pattern: ["RESET"], reason: "RESET resets the shared connection's state." },
   { pattern: ["QUIT"], reason: "QUIT closes the shared connection." },
+  // Transactions: after MULTI, the commands of the other views are queued, and EXEC or DISCARD gets them.
+  ...["MULTI", "EXEC", "DISCARD", "WATCH", "UNWATCH"].map((name) => ({
+    pattern: [name], reason: `${name} changes the transaction state of the shared connection, which the other views also use.`,
+  })),
+  // Blocking commands: the other views wait behind them, time out, and reconnect.
+  ...["BLPOP", "BRPOP", "BRPOPLPUSH", "BLMOVE", "BLMPOP", "BZPOPMIN", "BZPOPMAX", "BZMPOP", "WAIT", "WAITAOF"].map((name) => ({
+    pattern: [name], reason: `${name} can block the shared connection, which the other views also use.`,
+  })),
+  // Mode commands: the connection stops answering normal commands.
+  ...["SUBSCRIBE", "PSUBSCRIBE", "SSUBSCRIBE", "MONITOR"].map((name) => ({
+    pattern: [name], reason: `${name} puts the shared connection in a mode that the other views cannot use.`,
+  })),
+  { pattern: ["CLIENT", "REPLY"], reason: "CLIENT REPLY turns off the replies of the shared connection." },
+  // The client name is the proof of the collector access check.
+  ...["SETNAME", "SETINFO"].map((sub) => ({
+    pattern: ["CLIENT", sub], reason: `CLIENT ${sub} changes the name of the shared connection, which the collector access check uses.`,
+  })),
+  ...["READONLY", "READWRITE"].map((name) => ({
+    pattern: [name], reason: `${name} changes how the shared connection reads from replicas.`,
+  })),
+  ...["TRACKING", "NO-EVICT"].map((sub) => ({
+    pattern: ["CLIENT", sub], reason: `CLIENT ${sub} changes the mode of the shared connection.`,
+  })),
   { pattern: ["SHUTDOWN"], reason: "SHUTDOWN stops the server and cannot be undone remotely." },
   { pattern: ["DEBUG"], reason: "DEBUG can cause crashes or data corruption." },
   { pattern: ["FLUSHALL"], reason: "FLUSHALL deletes all keys in all databases. This cannot be undone." },
