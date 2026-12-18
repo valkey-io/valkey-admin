@@ -5,6 +5,90 @@ sidebar:
   order: 0
 ---
 
+## v1.5.0
+
+Release Date: December 2026
+
+### Key Features
+
+**Shared collectors from a collector file**: The operator lists the metrics collectors in one YAML file, the collector file. Each entry covers one cluster or one standalone node, with a dedicated Valkey account. The server starts one collector process for each entry, and starts it again when it stops. A collector polls every primary of its cluster with one client, and follows failover and resharding with no restart. All users share the collectors, so the number of users does not change the load on Valkey or the memory of the server. In Docker and Kubernetes, set `VALKEY_ADMIN_COLLECTORS_FILE`. The desktop app reads `<userData>/collectors.yml`. With no file, no collector runs. See [Collectors](/configuration/collectors/). ([#649](https://github.com/valkey-io/valkey-admin/pull/649))
+
+**Access check for each user**: Before a page shows collector data, the collector checks that the user's own Valkey account may get the same data. It finds the user's connection with `CLIENT LIST`, and runs `ACL DRYRUN` for each command of the page on each collected node. The server checks again every 30 s (`VALKEY_ADMIN_ACCESS_RECHECK_MS`), and at once when the collector finds a new primary. A page that does not pass shows the reason, with the missing permission and the node. The MCP collector tools use the same check. See [Access check](/configuration/collectors/#access-check). ([#649](https://github.com/valkey-io/valkey-admin/pull/649))
+
+**Stored scans and one shared MONITOR run**: Big keys and hot keys from hot slots come from scans that the collector runs on a schedule. By default, the big keys scan runs every 10 min, and the hot slots scan every 1 min. Opening the tab or pressing Refresh sends no command to Valkey. All users of a collector share one MONITOR run, and the MONITOR banner shows who started and stopped it. The run stops by itself after `maxRunMs` (15 min by default). Hot keys from MONITOR and the key count chart now show only the database of the connection. See [Activity](/features/activity/). ([#649](https://github.com/valkey-io/valkey-admin/pull/649))
+
+**Kubernetes in one pod**: Kubernetes runs the same image as Docker, as one Deployment with one replica. The server starts the collectors inside the pod, so the Valkey pods have no metrics sidecar. The collector file comes from a ConfigMap, the collector passwords come from a Secret volume, and the history is on a PersistentVolumeClaim. See [Kubernetes deployment](/deployment/kubernetes/). ([#649](https://github.com/valkey-io/valkey-admin/pull/649))
+
+**Binary elements in collection keys**: Hash, list, set, sorted set and stream keys that contain elements that are not valid UTF-8 now open. Before, the Key Browser hid the whole key. Binary elements show escaped as `\xNN`, with a **binary** badge, and are read-only. Text elements in the same key stay editable. See [Binary Data](/features/key-browser/#binary-data). ([#557](https://github.com/valkey-io/valkey-admin/pull/557))
+
+**More MCP tools**: The MCP server has three new read-only tools. `get_command_logs` returns slow commands, large requests and large replies, with the command name and the argument count only. `get_cluster_topology` returns the address, role and primary of each node, with memory and CPU for each primary. `get_key_metadata` returns the type, TTL, memory use and element count of named keys, and never their values. See [AI Assistants (MCP)](/features/mcp/). ([#616](https://github.com/valkey-io/valkey-admin/pull/616), [#624](https://github.com/valkey-io/valkey-admin/pull/624), [#631](https://github.com/valkey-io/valkey-admin/pull/631))
+
+### Changed Defaults
+
+Review these before upgrading. See the [collectors](/configuration/collectors/), [server](/configuration/server/) and [metrics](/configuration/metrics/) configuration references for details.
+
+| Setting | v1.4.0 | v1.5.0 | What to do |
+|---------|--------|--------|------------|
+| Metrics collectors | One collector for each primary of each connected Valkey identity, and collectors for `VALKEY_HOST` and `VALKEY_PORT` | One collector for each entry of the collector file. With no file, the collector features show "Metrics collection is not configured" | Write a collector file, and create the collector account on every node. See [Migration](/configuration/collectors/#migration-from-per-user-collectors) ([#649](https://github.com/valkey-io/valkey-admin/pull/649)) |
+| `VALKEY_HOST`, `VALKEY_PORT`, `VALKEY_USERNAME`, `VALKEY_PASSWORD`, `VALKEY_DB`, `VALKEY_TLS`, `VALKEY_VERIFY_CERT`, `VALKEY_ENDPOINT_TYPE`, `VALKEY_AUTH_TYPE`, `VALKEY_AWS_REGION`, `VALKEY_REPLICATION_GROUP_ID` | Gave a preconfigured connection and its collectors | The server does not read them, and logs one warning at start-up | Add connections in the UI, and define collectors in the collector file. The MCP server still reads `VALKEY_HOST`, `VALKEY_PORT`, `VALKEY_USERNAME`, `VALKEY_PASSWORD` and `VALKEY_TLS` ([#649](https://github.com/valkey-io/valkey-admin/pull/649)) |
+| `DEPLOYMENT_MODE=K8` | Kubernetes mode, with the bind address `0.0.0.0` | Read as `Web`, with a warning. It does not change the bind address | Set `DEPLOYMENT_MODE=Web`. Set `SERVER_BIND_HOST=0.0.0.0` when the server must listen on all interfaces. The Docker image already sets it ([#649](https://github.com/valkey-io/valkey-admin/pull/649)) |
+| Collector settings | Changed in the Monitoring dialog | Set in the `settings` block of each collector entry. The Monitoring dialog shows them as read-only text | Move the settings that you changed in the UI to the collector file. The upgrade does not keep them ([#649](https://github.com/valkey-io/valkey-admin/pull/649)) |
+| Big keys | A scan on request, with **Scan Limit** and a **Scan** button | The latest stored scan of the `bigkeys` epic, every 10 min by default. No Scan Limit and no Scan button. `get_big_keys` has no `scanLimit` | Set `poll_ms` and `topN` of `bigkeys` in the collector file. A scan reads every key, so set a longer `poll_ms` on a node with many keys. See [Key scan fields](/configuration/metrics/#key-scan-fields) ([#649](https://github.com/valkey-io/valkey-admin/pull/649)) |
+| MONITOR run | Continued until a user stopped it | Stops after `maxRunMs`: 15 min by default, from 1 min to 1 day | Start the run again to continue, or set a larger `maxRunMs` in the collector file ([#649](https://github.com/valkey-io/valkey-admin/pull/649)) |
+| Send Command | Allowed transactions, blocking commands, subscribe modes, `MONITOR`, `CLIENT SETNAME` and other commands that change the connection | Blocked, because Send Command uses the same connection as the Key Browser, the dashboard and MCP | Use `valkey-cli` for these commands. See [Restricted Commands](/features/send-command/#restricted-commands) ([#649](https://github.com/valkey-io/valkey-admin/pull/649)) |
+
+### Upgrade Notes
+
+- **History starts empty.** The new collectors write to `DATA_DIR/collectors/<name>/`. They do not move or read the old history directories (`DATA_DIR/<owner>/<nodeId>/`). You can delete every entry in `DATA_DIR` except `collectors/` ([#649](https://github.com/valkey-io/valkey-admin/pull/649))
+- **Kubernetes:** remove the `metrics` sidecar from your Valkey StatefulSet, delete the `valkey-admin-orchestrator-key` Secret, and apply the new `app.yaml` with a collector file and a Secret for the collector passwords. `docker/Dockerfile.server`, `docker/Dockerfile.metrics`, `examples/k8s/metrics-configmap.yaml` and `examples/k8s/valkey-statefulset-sidecar-patch.yaml` are removed. See [Old manifests](/deployment/kubernetes/#old-manifests) ([#649](https://github.com/valkey-io/valkey-admin/pull/649))
+- **Desktop app:** create `<userData>/collectors.yml` and restart the app to use the collector features. See [Metrics Collection](/deployment/desktop/#metrics-collection) ([#649](https://github.com/valkey-io/valkey-admin/pull/649))
+- **The collector account is privileged.** It can run `MONITOR`, `CLIENT LIST` and `ACL DRYRUN`. Keep its password in a file (`passwordFile`) or an environment variable (`passwordEnv`). The collector file cannot hold a password. See [Collector account](/configuration/collectors/#collector-account) ([#649](https://github.com/valkey-io/valkey-admin/pull/649))
+- **Managed services:** Memorystore blocks every `ACL` subcommand, so big keys, hot keys and MONITOR show `check-unavailable`. ElastiCache Serverless cannot run a collector. See [Managed services](/configuration/collectors/#managed-services) ([#649](https://github.com/valkey-io/valkey-admin/pull/649))
+- **Cluster connections:** a cluster connection now has one client, and the node pages use it. The node rows of Cluster Topology no longer open their own connections. Node connections that an earlier version saved stay in the list, and each one is now a cluster connection through that node. See [One connection for each cluster](/features/connections/#one-connection-for-each-cluster) ([#649](https://github.com/valkey-io/valkey-admin/pull/649))
+- **MCP:** the collector tools (`get_server_info`, `get_big_keys`, `get_hot_keys`, `get_command_logs`) need a collector entry for the target, and pass the access check. The read-only ACL rule changed. It now starts with `reset`, and allows only the commands that the tools use. Run the new rule from [Read-only Valkey user](/features/mcp/#read-only-valkey-user) on every node ([#610](https://github.com/valkey-io/valkey-admin/pull/610), [#642](https://github.com/valkey-io/valkey-admin/pull/642), [#649](https://github.com/valkey-io/valkey-admin/pull/649))
+- **Sizing:** memory grows with the number of collectors, not with the number of users: about `(collectors × 150 MB) + 1 GB`. See [Resource Sizing](/deployment/resource-sizing/) ([#649](https://github.com/valkey-io/valkey-admin/pull/649))
+
+### Improvements
+
+- Send Command splits arguments as `valkey-cli` does. Inside double quotes, `\n`, `\t` and `\xHH` are escapes. Inside single quotes, backslashes stay as typed. Unbalanced quotes give `Invalid argument(s)`, and nothing runs ([#622](https://github.com/valkey-io/valkey-admin/pull/622))
+- The node dashboard and Send Command on a node use the client of the cluster connection. The node switcher in the page header lists every primary ([#649](https://github.com/valkey-io/valkey-admin/pull/649))
+- A cluster with a collector uses the collector name as its cluster id, so the id stays the same through failover, resharding and server restarts ([#649](https://github.com/valkey-io/valkey-admin/pull/649))
+- The server picks the hot keys source from the collector topology. It uses hot slots when one collected primary has slot stats and an LFU policy, and MONITOR in other cases. A change of `cluster-slot-stats-enabled` or `maxmemory-policy` shows within one scan, with no reconnect ([#649](https://github.com/valkey-io/valkey-admin/pull/649))
+- After a reconnect, a saved cluster page opens with the cluster id from the connect reply. When the server rejects a request, the page shows the reason in a banner and a toast. See [Saved pages after a reconnect](/features/connections/#saved-pages-after-a-reconnect) ([#638](https://github.com/valkey-io/valkey-admin/pull/638))
+- Collector data directories have mode `0700`, and data files have mode `0600` ([#649](https://github.com/valkey-io/valkey-admin/pull/649))
+- A collector stops when its server exits, also after a crash. A collector that answers no topology read for 30 s is stopped and started again ([#649](https://github.com/valkey-io/valkey-admin/pull/649))
+
+### Fixes
+
+- The collector HTTP API had no authentication and no `Host` check. The server now signs every request with the key of the collector. The signature covers the method, the path, the query, the body and a timestamp. The collector binds to `127.0.0.1`, and answers `421` to a `Host` that is not a loopback address ([#633](https://github.com/valkey-io/valkey-admin/issues/633), [#640](https://github.com/valkey-io/valkey-admin/pull/640))
+- Hot keys from MONITOR split the arguments on spaces. A key with a space counted as two keys, and escaped bytes counted under their escaped text. The collector now counts keys from the argument array, by their bytes ([#635](https://github.com/valkey-io/valkey-admin/issues/635), [#640](https://github.com/valkey-io/valkey-admin/pull/640))
+- A key name or a logged argument that was not valid UTF-8 stopped the command log collection and the big keys scan of the node. The collector now reads them as bytes, and shows them with `\x` escapes ([#636](https://github.com/valkey-io/valkey-admin/issues/636), [#640](https://github.com/valkey-io/valkey-admin/pull/640))
+- After a failover of the slot-0 primary, a restored page kept the old cluster id, and every view stayed empty ([#637](https://github.com/valkey-io/valkey-admin/issues/637), [#638](https://github.com/valkey-io/valkey-admin/pull/638))
+- A cluster node id such as `__proto__` changed `Object.prototype` in the UI, and the page crashed. The server now checks the node ids from `CLUSTER SLOTS`, and the UI keeps cluster ids out of plain-object keys ([#634](https://github.com/valkey-io/valkey-admin/issues/634), [#639](https://github.com/valkey-io/valkey-admin/pull/639))
+- The set editor lost members when edits swapped or chained. For example, `a→b` and `b→a` in `{a,b}` gave `{a}`. An edit of the last member also removed the TTL. Save now adds members first, then removes members ([#611](https://github.com/valkey-io/valkey-admin/issues/611), [#630](https://github.com/valkey-io/valkey-admin/pull/630))
+- A list save could delete the wrong element when an edit wrote a copy of a deleted value. Save now deletes list elements by index ([#557](https://github.com/valkey-io/valkey-admin/pull/557))
+- The dashboard CPU and memory charts could show data for the wrong time range after a fast change of the range ([#590](https://github.com/valkey-io/valkey-admin/issues/590), [#591](https://github.com/valkey-io/valkey-admin/pull/591))
+- A flood of unsigned `/orchestrator` requests used up the rate limit. The collectors then got `429`, and the server restarted them until the flood ended. Now only requests that fail the credential check count against the limit ([#649](https://github.com/valkey-io/valkey-admin/pull/649))
+- Hot keys from MONITOR counted the keys of all databases under one name, and read the size and the TTL in database 0. Bytes per key divided by the keys of database 0 only ([#649](https://github.com/valkey-io/valkey-admin/pull/649))
+- A hand-made hot keys request could set any count, and the collector then sent `TTL` and `MEMORY USAGE` for every counted key. The count is now an integer from 1 to 500 ([#649](https://github.com/valkey-io/valkey-admin/pull/649))
+- After `MULTI` in Send Command, a Key Browser save replied `QUEUED` and was never written. Send Command now blocks the commands that change the state of the connection ([#649](https://github.com/valkey-io/valkey-admin/pull/649))
+- A `CONFIG GET` reply was read as an `INFO` reply from each node, so every value showed as empty ([#649](https://github.com/valkey-io/valkey-admin/pull/649))
+
+### Contributors
+
+@ArgusLi, @nassery318, @phoenixphoebus, @CodingDutchman, @RajGahoi, @jwc1love
+
+**Full Changelog**: [v1.4.0...v1.5.0](https://github.com/valkey-io/valkey-admin/compare/v1.4.0...v1.5.0)
+
+**Release**: [GitHub Releases](https://github.com/valkey-io/valkey-admin/releases/tag/v1.5.0)
+
+**Container Images**:
+- Docker Hub: `docker pull valkey/valkey-admin:1.5.0`
+- GHCR: `docker pull ghcr.io/valkey-io/valkey-admin:1.5.0`
+- ECR Public: `docker pull public.ecr.aws/valkey/valkey-admin:1.5.0`
+
+---
+
 ## v1.4.0
 
 Release Date: November 2026
