@@ -31,7 +31,7 @@ collectors:
       databases: [0, 1]
       epics:
         memory: { poll_ms: 5000, data_retention_mb: 15, data_retention_days: 5 }
-        monitor: { monitoringDuration: 10000, monitoringInterval: 10000, maxCommandsPerRun: 1000000 }
+        monitor: { monitoringDuration: 10000, monitoringInterval: 10000, maxCommandsPerRun: 1000000, maxRunMs: 900000 }
         bigkeys: { poll_ms: 600000, topN: 50 }
   - name: cache
     seed: { host: cache.example.internal, port: 6380 }

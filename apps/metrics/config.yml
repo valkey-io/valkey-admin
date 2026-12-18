@@ -69,5 +69,7 @@ epics:
     monitoringInterval: 10000
     maxCommandsPerRun: 1000000
     cutoffFrequency: 100
+    # The collector stops the shared run this long after its start, also with no user.
+    maxRunMs: 900000
     data_retention_mb: 12
     data_retention_days: 5

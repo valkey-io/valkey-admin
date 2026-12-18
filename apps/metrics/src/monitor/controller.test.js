@@ -3,7 +3,7 @@ import { firstValueFrom } from "rxjs"
 
 vi.mock("../effects/monitor-stream.js", () => ({ collectLogs: vi.fn() }))
 
-import { MonitorNotConfigured, makeMonitorController } from "./controller.js"
+import { DEFAULT_MAX_RUN_MS, MonitorNotConfigured, makeMonitorController } from "./controller.js"
 
 const A = { nodeId: "10-0-0-1-7001", host: "10.0.0.1", port: 7001 }
 const B = { nodeId: "10-0-0-2-7002", host: "10.0.0.2", port: 7002 }
@@ -13,7 +13,9 @@ const epic = { name: "monitor", monitoringDuration: 1000, monitoringInterval: 20
  * A fake MONITOR connection for each node. `collect` waits for the run to
  * end (the duration or the abort), then returns the rows of that node.
  */
-const setup = ({ targets = [A, B], connectImpl, rowsFor = (target) => [{ ts: 1, args: ["GET", `k:${target.port}`] }] } = {}) => {
+const setup = ({
+  targets = [A, B], connectImpl, rowsFor = (target) => [{ ts: 1, args: ["GET", `k:${target.port}`] }], epicFields = {},
+} = {}) => {
   const handles = []
   const connect = vi.fn(connectImpl ?? (async (target) => {
     const handle = { target, monitor: { disconnect: vi.fn(async () => {}) } }
@@ -32,7 +34,7 @@ const setup = ({ targets = [A, B], connectImpl, rowsFor = (target) => [{ ts: 1, 
   const appendRows = vi.fn(async (nodeId, rows) => { appended.push({ nodeId, rows }) })
   const log = { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() }
   const controller = makeMonitorController({
-    targets: () => targets, connect, collect, appendRows, epic, log,
+    targets: () => targets, connect, collect, appendRows, epic: { ...epic, ...epicFields }, log,
   })
   return { controller, connect, collect, appendRows, appended, handles, log }
 }
@@ -216,6 +218,42 @@ describe("makeMonitorController", () => {
     expect(handles.every((h) => h.monitor.disconnect.mock.calls.length > 0)).toBe(true)
     await vi.advanceTimersByTimeAsync(10_000)
     expect(connect).toHaveBeenCalledTimes(2)
+  })
+
+  it("stops the run by itself after maxRunMs, also with no user, and records the reason", async () => {
+    const { controller, connect, handles, log } = setup({ epicFields: { maxRunMs: 60_000 } })
+    expect(controller.start("alice")).toMatchObject({ running: true, willStopAt: 70_000, stopReason: null })
+    await vi.advanceTimersByTimeAsync(59_000)
+    expect(controller.state().running).toBe(true)
+    const runsBefore = connect.mock.calls.length
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(controller.state()).toMatchObject({
+      running: false, startedBy: "alice", stoppedBy: null, stoppedAt: 70_000, stopReason: "maxRunMs", willStopAt: null,
+    })
+    expect(handles.every((h) => h.monitor.disconnect.mock.calls.length > 0)).toBe(true)
+    expect(log.info).toHaveBeenCalledWith(expect.stringContaining("maxRunMs"))
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(connect.mock.calls.length).toBe(runsBefore)
+  })
+
+  it("uses 15 minutes when the epic sets no maxRunMs", async () => {
+    const { controller } = setup()
+    expect(DEFAULT_MAX_RUN_MS).toBe(15 * 60_000)
+    expect(controller.start("alice").willStopAt).toBe(10_000 + DEFAULT_MAX_RUN_MS)
+    await vi.advanceTimersByTimeAsync(DEFAULT_MAX_RUN_MS)
+    expect(controller.state()).toMatchObject({ running: false, stopReason: "maxRunMs" })
+  })
+
+  it("starts a new maxRunMs at each start, and a user stop clears the timer", async () => {
+    const { controller } = setup({ epicFields: { maxRunMs: 60_000 } })
+    controller.start("alice")
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(controller.stop("bob")).toMatchObject({ stopReason: "user", stoppedBy: "bob" })
+    controller.start("carol")
+    await vi.advanceTimersByTimeAsync(45_000)
+    expect(controller.state()).toMatchObject({ running: true, startedBy: "carol" })
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(controller.state()).toMatchObject({ running: false, stopReason: "maxRunMs" })
   })
 
   it("refuses to start with no monitor epic", () => {

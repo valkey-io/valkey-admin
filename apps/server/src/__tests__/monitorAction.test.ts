@@ -15,7 +15,8 @@ const KEY = "k".repeat(64)
 const nonce = (digit: string) => `valkey_admin_${digit.repeat(24)}`
 
 const RUN = {
-  running: true, startedBy: "alice", startedAt: 100, stoppedBy: "bob", stoppedAt: 50, willCompleteAt: 200,
+  running: true, startedBy: "alice", startedAt: 100, stoppedBy: "bob", stoppedAt: 50, stopReason: "user", willCompleteAt: 200,
+  willStopAt: 900_100,
   nodes: [{ nodeId: "10.0.0.1-7001", lastRunAt: 90, error: null }, { nodeId: "10.0.0.2-7002", lastRunAt: null, error: "timed out" }],
 }
 
@@ -70,7 +71,8 @@ describe("monitorRequested: the shared run of the connection's collector", () =>
       }
       if (path === "/settings") {
         return { ok: true, status: 200, json: async () => ({ epics: { monitor: {
-          monitoringDuration: 12000, monitoringInterval: 34000, maxCommandsPerRun: 5600, cutoffFrequency: 78, data_retention_mb: 12,
+          monitoringDuration: 12000, monitoringInterval: 34000, maxCommandsPerRun: 5600, cutoffFrequency: 78, maxRunMs: 900000,
+          data_retention_mb: 12,
         } } }) } as Response
       }
       return { ok: monitorReply.status < 400, status: monitorReply.status, json: async () => monitorReply.body } as Response
@@ -93,8 +95,8 @@ describe("monitorRequested: the shared run of the connection's collector", () =>
     assert.deepStrictEqual(replies[0].payload, {
       connectionId: CLUSTER_CONN, clusterId: "prod",
       parsedResponse: {
-        monitorRunning: true, checkAt: 200, startedAt: 100, startedBy: "alice", stoppedAt: 50, stoppedBy: "bob", willCompleteAt: 200,
-        nodes: RUN.nodes,
+        monitorRunning: true, checkAt: 200, startedAt: 100, startedBy: "alice", stoppedAt: 50, stoppedBy: "bob", stopReason: "user",
+        willCompleteAt: 200, willStopAt: 900_100, nodes: RUN.nodes,
       },
     })
   })
@@ -175,7 +177,7 @@ describe("monitorRequested: the shared run of the connection's collector", () =>
     accessSessions().releaseSocket(b.ws)
   })
 
-  it("reads the read-only MONITOR settings, with only the four dialog values", async () => {
+  it("reads the read-only MONITOR settings, with only the dialog values", async () => {
     const { ws, sent } = socket()
     const owner = clusterOwner("alice", "1")
     await collectorSettingsRequested(deps(ws, owner))({
@@ -184,7 +186,7 @@ describe("monitorRequested: the shared run of the connection's collector", () =>
     const [reply] = sent.filter((m) => m.type === VALKEY.CONFIG.collectorSettingsFulfilled)
     assert.deepStrictEqual(reply.payload, {
       connectionId: CLUSTER_CONN, clusterId: "prod",
-      settings: { monitoringDuration: 12000, monitoringInterval: 34000, maxCommandsPerRun: 5600, cutoffFrequency: 78 },
+      settings: { monitoringDuration: 12000, monitoringInterval: 34000, maxCommandsPerRun: 5600, cutoffFrequency: 78, maxRunMs: 900000 },
     })
     assert.deepStrictEqual(calls.map((c) => c.path), ["/access", "/settings"])
   })

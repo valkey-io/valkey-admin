@@ -14,7 +14,7 @@ const setup = () => {
   })
   store.dispatch(collectorSettingsFulfilled({
     connectionId: "c-7001-db0", clusterId: "prod",
-    settings: { monitoringDuration: 12000, monitoringInterval: 34000, maxCommandsPerRun: 5600, cutoffFrequency: 78 },
+    settings: { monitoringDuration: 12000, monitoringInterval: 34000, maxCommandsPerRun: 5600, cutoffFrequency: 78, maxRunMs: 900000 },
   }))
   const dispatched: PayloadAction<Record<string, unknown>>[] = []
   const original = store.dispatch
@@ -24,11 +24,13 @@ const setup = () => {
 }
 
 describe("HotKeysParamsModal", () => {
-  it("shows the four MONITOR settings as read-only text, with no inputs", () => {
+  it("shows the MONITOR settings as read-only text, with no inputs", () => {
     setup()
     expect(screen.queryAllByRole("spinbutton")).toHaveLength(0)
     expect(screen.queryAllByRole("textbox")).toHaveLength(0)
     for (const value of ["12", "34", "5,600", "78"]) expect(screen.getByText(new RegExp(`\\b${value}\\b`))).toBeTruthy()
+    expect(screen.getByText("Max Run Time")).toBeTruthy()
+    expect(screen.getByText("15m 00s")).toBeTruthy()
     expect(screen.getByText(/Set in the collector file by the operator/)).toBeTruthy()
   })
 

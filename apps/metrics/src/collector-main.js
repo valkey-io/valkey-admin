@@ -22,7 +22,7 @@ import { BadRequest, CLUSTER_ROUTES, NodeUnavailable, forEachNode, makeNodeData 
 import { installRequestAuth } from "./http-auth.js"
 import { bindNonce } from "./access/bind.js"
 import { checkAccess } from "./access/check.js"
-import { MonitorNotConfigured, makeMonitorController } from "./monitor/controller.js"
+import { DEFAULT_MAX_RUN_MS, MonitorNotConfigured, makeMonitorController } from "./monitor/controller.js"
 import { makeNodeCollectors } from "./node-collectors.js"
 import { maybeStartNodeOtel } from "./otel/exporter.js"
 import { makeTopologyTracker } from "./topology/tracker.js"
@@ -65,7 +65,10 @@ const topologyIntervalMs = (cfg) => {
 
 /** The settings that `GET /settings` shows. No path and no secret. */
 const effectiveSettings = (cfg) => ({
-  epics: Object.fromEntries(cfg.epics.map(({ name, ...fields }) => [name, fields])),
+  // The monitor epic shows the maxRunMs that the controller uses, also when the file sets none.
+  epics: Object.fromEntries(cfg.epics.map(({ name, ...fields }) => [
+    name, name === MONITOR ? { maxRunMs: DEFAULT_MAX_RUN_MS, ...fields } : fields,
+  ])),
   databases: cfg.databases,
 })
 

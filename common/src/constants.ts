@@ -283,6 +283,8 @@ export const METRICS_EVICTION_POLICY = {
 export const EPIC_FIELD_BOUNDS = {
   monitoringDuration: { min: 1, max: 3_600_000 },   // capture window, up to 1h
   monitoringInterval: { min: 1, max: MILLISECONDS_IN_A_DAY }, // pause between runs
+  // The longest time of a shared MONITOR run. The collector stops it then, also with no user.
+  maxRunMs: { min: 60_000, max: MILLISECONDS_IN_A_DAY },
   maxCommandsPerRun: { min: 1, max: 10_000_000 },
   cutoffFrequency: { min: 1, max: 1_000_000 },
   poll_ms: { min: 1_000, max: 3_600_000 },

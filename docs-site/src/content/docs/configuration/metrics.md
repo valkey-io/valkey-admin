@@ -85,6 +85,7 @@ These apply only to the epic named `monitor` and control the `MONITOR`-based hot
 | `monitoringInterval` | Pause between sampling runs (ms). | `10000` |
 | `maxCommandsPerRun` | Hard cap on commands captured per cycle. Cycle ends early when reached. | `1000000` |
 | `cutoffFrequency` | Minimum access count for a key to appear in results. | `100` |
+| `maxRunMs` | The longest time of the shared run (ms), from its start. The collector then stops the run, also when no user stops it. An integer from `60000` (1 min) to `86400000` (1 day). | `900000` (15 min) |
 
 ## Collector for a Cluster or a Standalone Node
 
@@ -96,7 +97,7 @@ One collector process covers a whole cluster or one standalone node. It reads th
 - Writes the data of each node to `DATA_DIR/<nodeId>/`. `<nodeId>` is the node address, `<host>-<port>` with each other character changed to `-`.
 - Serves the data of each node under `/nodes/<nodeId>/`, and the topology at `/topology`.
 - Scans big keys and hot keys from hot slots on the `bigkeys` and `hotslots` schedules, for each database of `settings.databases`. The client of a database other than 0 is a separate client with that database, named `valkey_admin_collector_<name>_db<N>`. The collector never sends `SELECT` on its main client.
-- Runs one shared MONITOR run on all collected nodes. `POST /monitor/start` and `POST /monitor/stop` take the Valkey user name of the user who starts or stops it, and `GET /monitor` shows who started and stopped the last run, and when. Each run opens a new MONITOR connection to each node with the collector account, and repeats every `monitoringInterval` until a user stops it.
+- Runs one shared MONITOR run on all collected nodes. `POST /monitor/start` and `POST /monitor/stop` take the Valkey user name of the user who starts or stops it, and `GET /monitor` shows who started and stopped the last run, and when. Each run opens a new MONITOR connection to each node with the collector account, and repeats every `monitoringInterval` until a user stops it or `maxRunMs` passes. `GET /monitor` also gives `willStopAt`, and `stopReason` (`user` or `maxRunMs`) for the last stop.
 - Runs the access check for one user connection: `POST /bind` finds the client name of the user's client on the collected nodes, and `POST /access` checks the commands of a page with `ACL DRYRUN`, and the key rules with `ACL GETUSER`. For the `nodeDashboard` page, a `nodeId` in the body limits both rounds to that node. The client name is sent only in the request body. The reply has no client name and no password hash.
 - Serves its effective settings at `GET /settings`, read only. Nothing in the UI changes them.
 - Registers with the subject `collector:<name>`.

@@ -56,18 +56,19 @@ The access count shown for hot slots keys is the LFU logarithmic frequency (0–
 
 Uses the Valkey `MONITOR` command to capture all commands in real time, then aggregates key access frequency from the command stream. Works with any Valkey or Redis version, in both standalone and cluster modes.
 
-Four settings control the sampling behavior. The operator sets them in the `settings` block of the [collector file](/configuration/collectors/). The Monitoring dialog shows them as read-only text, and its **Start** button starts the shared run:
+Five settings control the sampling behavior. The operator sets them in the `settings` block of the [collector file](/configuration/collectors/). The Monitoring dialog shows them as read-only text, and its **Start** button starts the shared run:
 
 - **Duration:** How long each sampling run captures commands (default: 10 seconds).
 - **Interval:** How long to wait between sampling runs (default: 10 seconds).
 - **Max Commands Per Run:** Maximum commands captured per cycle (default: 1,000,000). Lower values reduce memory usage on busy clusters.
 - **Cutoff Frequency:** Minimum access count for a key to be considered hot (default: 100). Lower values show more keys; higher values surface only the most active keys.
+- **Max Run Time:** How long the shared run continues after its start (default: 15 minutes). Then the collector stops it, also when no user stops it.
 
-This creates a repeating cycle: capture for *duration*, pause for *interval*, capture again. The hot keys displayed are from the most recent sampling run.
+This creates a repeating cycle: capture for *duration*, pause for *interval*, capture again, until a user stops the run or the *max run time* ends. The hot keys displayed are from the most recent sampling run.
 
 One MONITOR run sees the commands of every database. The collector keeps the database of each command, and the tab counts only the commands of the connection's database. Rows from a version before this one have no database, and count as database 0.
 
-**One shared run.** The collector runs one MONITOR run on all its primaries, for all users. Any user whose access check allows `MONITOR` can start or stop it, and a stop ends the run for every user. The MONITOR banner shows who started the run and when, and who stopped the last one. Hot keys are aggregated across all primaries and sorted by access count.
+**One shared run.** The collector runs one MONITOR run on all its primaries, for all users. Any user whose access check allows `MONITOR` can start or stop it, and a stop ends the run for every user. The MONITOR banner shows who started the run and when, when it stops by itself, and who stopped the last one. A run that stopped at its max run time shows that reason. To continue after that, start the run again. Hot keys are aggregated across all primaries and sorted by access count.
 
 Valkey Admin counts each key under its exact bytes, so a key with a space or a newline counts as one key. A key that is not valid UTF-8 shows with `\x` escapes for the bytes that are not printable, as in the key browser. A key that contains a quote followed by a space (`" `) is counted under a wrong name, because the MONITOR client splits the line at that point.
 

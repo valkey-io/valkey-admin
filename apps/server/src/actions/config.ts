@@ -10,9 +10,10 @@ type MonitorSettings = {
   monitoringInterval?: number
   maxCommandsPerRun?: number
   cutoffFrequency?: number
+  maxRunMs?: number
 }
 
-const MONITOR_FIELDS = ["monitoringDuration", "monitoringInterval", "maxCommandsPerRun", "cutoffFrequency"] as const
+const MONITOR_FIELDS = ["monitoringDuration", "monitoringInterval", "maxCommandsPerRun", "cutoffFrequency", "maxRunMs"] as const
 
 type SettingsReplyId = { connectionId: string; clusterId: string } | { connectionId: string; nodeId: string }
 

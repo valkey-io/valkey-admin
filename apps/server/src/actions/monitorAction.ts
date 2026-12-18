@@ -11,7 +11,11 @@ type CollectorMonitorState = {
   startedAt: number | null
   stoppedBy: string | null
   stoppedAt: number | null
+  /** Why the last run stopped: `user`, or `maxRunMs` when the collector stopped it. */
+  stopReason?: "user" | "maxRunMs" | null
   willCompleteAt: number | null
+  /** When the run stops by itself, or null when it is not running. */
+  willStopAt?: number | null
   nodes?: Array<{ nodeId: string; lastRunAt?: number | null; error?: string | null }>
 }
 
@@ -22,7 +26,9 @@ type MonitorResponse = {
   startedBy: string | null
   stoppedAt: number | null
   stoppedBy: string | null
+  stopReason: "user" | "maxRunMs" | null
   willCompleteAt: number | null
+  willStopAt: number | null
   nodes: Array<{ nodeId: string; lastRunAt: number | null; error: string | null }>
 }
 
@@ -45,7 +51,9 @@ const toResponse = (state: CollectorMonitorState): MonitorResponse => ({
   startedBy: state.startedBy,
   stoppedAt: state.stoppedAt,
   stoppedBy: state.stoppedBy,
+  stopReason: state.stopReason ?? null,
   willCompleteAt: state.willCompleteAt,
+  willStopAt: state.willStopAt ?? null,
   nodes: (state.nodes ?? []).map(({ nodeId, lastRunAt, error }) => ({ nodeId, lastRunAt: lastRunAt ?? null, error: error ?? null })),
 })
 

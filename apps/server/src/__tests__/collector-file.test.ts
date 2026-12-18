@@ -118,6 +118,15 @@ describe("parseCollectorFile", () => {
   it("rejects a settings value out of bounds, with the field name", () => {
     assertInvalid(withEntry({ settings: { epics: { memory: { poll_ms: 10 } } } }), /"prod"/, /settings\.epics\.memory\.poll_ms/)
     assertInvalid(withEntry({ settings: { epics: { monitor: { maxCommandsPerRun: 0 } } } }), /maxCommandsPerRun/)
+    assertInvalid(withEntry({ settings: { epics: { monitor: { maxRunMs: 59_999 } } } }), /settings\.epics\.monitor\.maxRunMs/)
+    assertInvalid(withEntry({ settings: { epics: { monitor: { maxRunMs: 86_400_001 } } } }), /maxRunMs/)
+  })
+
+  it("accepts maxRunMs for the monitor epic, from 1 minute to 1 day", () => {
+    for (const maxRunMs of [60_000, 900_000, 86_400_000]) {
+      const [entry] = parseCollectorFile(withEntry({ settings: { epics: { monitor: { maxRunMs } } } }), "/f")
+      assert.strictEqual((entry.settings?.epics?.monitor as { maxRunMs?: number }).maxRunMs, maxRunMs)
+    }
   })
 
   it("rejects an unknown epic name and a prototype key", () => {

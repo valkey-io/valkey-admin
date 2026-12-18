@@ -83,4 +83,23 @@ describe("MonitorWarningBanner shared run", () => {
     render(<Provider store={store}><MemoryRouter><MonitorWarningBanner /></MemoryRouter></Provider>)
     expect(screen.getByText(/Last stopped by bob/)).toBeTruthy()
   })
+
+  it("shows when the run stops by itself, and a stop at the maximum run time", () => {
+    const store = configureStore({
+      reducer: { [VALKEY.CONNECTION.name]: valkeyConnectionReducer, [VALKEY.MONITOR.name]: monitorReducer, [VALKEY.CONFIG.name]: configReducer },
+      middleware: (getDefault) => getDefault({ thunk: false, serializableCheck: false }),
+    })
+    const at = Date.UTC(2026, 0, 2, 3, 4, 5)
+    store.dispatch(monitorFulfilled({
+      connectionId: CLUSTER_CONN, clusterId: CLUSTER_ID,
+      parsedResponse: {
+        monitorRunning: true, checkAt: null, startedAt: at, startedBy: "alice", willStopAt: at + 900_000,
+        stoppedAt: at - 1000, stoppedBy: null, stopReason: "maxRunMs",
+      },
+    }))
+    render(<Provider store={store}><MemoryRouter><MonitorWarningBanner /></MemoryRouter></Provider>)
+    expect(screen.getByText(/Stops by itself at/)).toBeTruthy()
+    expect(screen.getByText(/stopped at its maximum run time/)).toBeTruthy()
+    expect(screen.queryByText(/Last stopped by/)).toBeNull()
+  })
 })

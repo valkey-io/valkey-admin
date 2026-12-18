@@ -75,12 +75,16 @@ describe("configSlice", () => {
   })
 
   describe("collectorSettingsFulfilled (read-only settings)", () => {
-    it("keeps the four MONITOR settings of a cluster under its clusterId, and drops other fields", () => {
+    it("keeps the MONITOR settings of a cluster under its clusterId, and drops other fields", () => {
       const state = configReducer(initialState, collectorSettingsFulfilled({
         connectionId: "node-1-db0", clusterId: "cluster-1",
-        settings: { monitoringDuration: 1, monitoringInterval: 2, maxCommandsPerRun: 3, cutoffFrequency: 4, data_retention_mb: 5 } as never,
+        settings: {
+          monitoringDuration: 1, monitoringInterval: 2, maxCommandsPerRun: 3, cutoffFrequency: 4, maxRunMs: 60000, data_retention_mb: 5,
+        } as never,
       }))
-      expect(state["cluster-1"].monitoring).toEqual({ monitoringDuration: 1, monitoringInterval: 2, maxCommandsPerRun: 3, cutoffFrequency: 4 })
+      expect(state["cluster-1"].monitoring).toEqual({
+        monitoringDuration: 1, monitoringInterval: 2, maxCommandsPerRun: 3, cutoffFrequency: 4, maxRunMs: 60000,
+      })
     })
 
     it("keeps standalone settings under the db-less nodeId", () => {

@@ -49,7 +49,19 @@ describe("monitorSlice", () => {
       const state = monitorReducer(initialState, monitorFulfilled({
         connectionId: "c-db0", clusterId: "cluster-1", parsedResponse: running({ monitorRunning: false, stoppedBy: "bob", stoppedAt: 20 }),
       }))
-      expect(state["cluster-1"]).toMatchObject({ monitorRunning: false, stoppedBy: "bob", stoppedAt: 20 })
+      expect(state["cluster-1"]).toMatchObject({ monitorRunning: false, stoppedBy: "bob", stoppedAt: 20, stopReason: null })
+    })
+
+    it("keeps the stop reason and the time when the run stops by itself", () => {
+      let state = monitorReducer(initialState, monitorFulfilled({
+        connectionId: "c-db0", clusterId: "cluster-1", parsedResponse: running({ willStopAt: 900 }),
+      }))
+      expect(state["cluster-1"]).toMatchObject({ willStopAt: 900, stopReason: null })
+      state = monitorReducer(state, monitorFulfilled({
+        connectionId: "c-db0", clusterId: "cluster-1",
+        parsedResponse: running({ monitorRunning: false, stoppedBy: null, stoppedAt: 900, stopReason: "maxRunMs", willStopAt: null }),
+      }))
+      expect(state["cluster-1"]).toMatchObject({ monitorRunning: false, stopReason: "maxRunMs", willStopAt: null })
     })
 
     it("keeps an error and the connection of the reply", () => {

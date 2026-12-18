@@ -14,6 +14,8 @@ export interface MonitorSettings {
   maxCommandsPerRun?: number
   // The fewest accesses for a key to count as hot
   cutoffFrequency?: number
+  // The longest time of the shared run (ms). The collector stops it then.
+  maxRunMs?: number
 }
 
 export interface ConfigEntry {
@@ -49,7 +51,7 @@ export const selectConfig = (targetId: string) => (state: RootState): ConfigEntr
 /** The Monitoring dialog opens: the epic asks the server for the collector's settings. */
 export const collectorSettingsRequested = createAction<{ connectionId: string; clusterId?: string }>(VALKEY.CONFIG.collectorSettingsRequested)
 
-const MONITOR_FIELDS = ["monitoringDuration", "monitoringInterval", "maxCommandsPerRun", "cutoffFrequency"] as const
+const MONITOR_FIELDS = ["monitoringDuration", "monitoringInterval", "maxCommandsPerRun", "cutoffFrequency", "maxRunMs"] as const
 
 const configSlice = createSlice({
   name: "config",

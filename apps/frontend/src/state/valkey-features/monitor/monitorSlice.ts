@@ -14,6 +14,10 @@ export interface MonitorEntry {
   startedBy: string | null
   stoppedAt: number | null
   stoppedBy: string | null
+  /** Why the last run stopped: `user`, or `maxRunMs` when the collector stopped it. */
+  stopReason: "user" | "maxRunMs" | null
+  /** When the running run stops by itself, or null. */
+  willStopAt: number | null
   /** The last run of each node, with its error. */
   nodes: Array<{ nodeId: string; lastRunAt: number | null; error: string | null }>
   /** Present on a cluster entry. */
@@ -69,6 +73,8 @@ export type RunningMonitor = {
   startedBy: string | null
   stoppedAt: number | null
   stoppedBy: string | null
+  stopReason: "user" | "maxRunMs" | null
+  willStopAt: number | null
   nodeCount: number
 }
 
@@ -85,6 +91,8 @@ export const selectRunningMonitorConnections = createSelector(
       startedBy: entry.startedBy,
       stoppedAt: entry.stoppedAt,
       stoppedBy: entry.stoppedBy,
+      stopReason: entry.stopReason,
+      willStopAt: entry.willStopAt,
       nodeCount: entry.nodes.length,
     })),
 )
@@ -97,6 +105,8 @@ const emptyEntry = (): MonitorEntry => ({
   startedBy: null,
   stoppedAt: null,
   stoppedBy: null,
+  stopReason: null,
+  willStopAt: null,
   nodes: [],
 })
 
@@ -135,6 +145,8 @@ const monitorSlice = createSlice({
       entry.startedBy = parsedResponse.startedBy ?? null
       entry.stoppedAt = parsedResponse.stoppedAt ?? null
       entry.stoppedBy = parsedResponse.stoppedBy ?? null
+      entry.stopReason = parsedResponse.stopReason ?? null
+      entry.willStopAt = parsedResponse.willStopAt ?? null
       entry.nodes = Array.isArray(parsedResponse.nodes) ? parsedResponse.nodes : []
       entry.loading = false
       entry.error = null

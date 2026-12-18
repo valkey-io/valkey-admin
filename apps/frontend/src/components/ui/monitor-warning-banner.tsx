@@ -30,7 +30,7 @@ interface MonitorRowProps {
 /** One shared MONITOR run: a cluster, or a standalone node. */
 function MonitorRow({ run, now, onOpenSettings }: MonitorRowProps) {
   const dispatch = useAppDispatch()
-  const { connectionId, clusterId, startedAt, startedBy, stoppedAt, stoppedBy, nodeCount } = run
+  const { connectionId, clusterId, startedAt, startedBy, stoppedAt, stoppedBy, stopReason, willStopAt, nodeCount } = run
 
   const handleStop = () => {
     if (!connectionId) return
@@ -59,7 +59,13 @@ function MonitorRow({ run, now, onOpenSettings }: MonitorRowProps) {
           Started by {startedBy ?? "an unknown user"} at {timeOf(startedAt)}. Running for: {formatDuration(Math.max(0, now - startedAt))}
         </span>
       )}
-      {stoppedAt != null && stoppedBy && (
+      {willStopAt != null && (
+        <span className="text-xs text-gray-400">Stops by itself at {timeOf(willStopAt)}</span>
+      )}
+      {stoppedAt != null && stopReason === "maxRunMs" && (
+        <span className="text-xs text-gray-400">Last run stopped at its maximum run time, at {timeOf(stoppedAt)}</span>
+      )}
+      {stoppedAt != null && stopReason !== "maxRunMs" && stoppedBy && (
         <span className="text-xs text-gray-400">Last stopped by {stoppedBy} at {timeOf(stoppedAt)}</span>
       )}
       {clusterId && nodeCount > 0 && (

@@ -4,6 +4,7 @@ import { AlertTriangle } from "lucide-react"
 import { TooltipProvider } from "@radix-ui/react-tooltip"
 import { MONITOR_ACTION } from "@common/src/constants"
 import { toNodeId } from "@common/src/connection-id.ts"
+import { formatDuration } from "@common/src/time-utils"
 import { ChartModal } from "../../ui/chart-modal"
 import { Button } from "../../ui/button"
 import { Typography } from "../../ui/typography"
@@ -25,6 +26,7 @@ interface HotKeysConfigModalProps {
 
 const seconds = (ms: number | undefined) => (ms === undefined ? "—" : `${(ms / 1000).toLocaleString()} s`)
 const count = (n: number | undefined) => (n === undefined ? "—" : n.toLocaleString())
+const duration = (ms: number | undefined) => (ms === undefined ? "—" : formatDuration(ms))
 
 function SettingRow({ label, description, value }: { label: string; description: string; value: ReactNode }) {
   return (
@@ -116,6 +118,11 @@ export function HotKeysParamsModal({ open, onClose, connectionId, clusterId }: H
                 + " to be considered hot. Keys accessed fewer times are filtered out."}
               label="Cutoff Frequency"
               value={count(settings?.cutoffFrequency)}
+            />
+            <SettingRow
+              description="The collector stops the shared run this long after its start, also when no user stops it."
+              label="Max Run Time"
+              value={duration(settings?.maxRunMs)}
             />
           </dl>
 

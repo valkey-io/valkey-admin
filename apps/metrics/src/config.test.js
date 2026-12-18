@@ -71,12 +71,16 @@ describe("config", () => {
     it("merges each epic's fields onto the epic of the same name", async () => {
       YAML.parse.mockReturnValue(structuredClone(base))
       cleanupEnv = mockEnv({
-        VALKEY_ADMIN_COLLECTOR_SETTINGS: JSON.stringify({ epics: { memory: { poll_ms: 2000 }, monitor: { monitoringDuration: 3000 } } }),
+        VALKEY_ADMIN_COLLECTOR_SETTINGS: JSON.stringify({
+          epics: { memory: { poll_ms: 2000 }, monitor: { monitoringDuration: 3000, maxRunMs: 120000 } },
+        }),
       })
       const { getConfig } = await import("./config.js")
       const config = getConfig()
       expect(config.epics.find((e) => e.name === "memory")).toMatchObject({ poll_ms: 2000, data_retention_mb: 15 })
-      expect(config.epics.find((e) => e.name === "monitor")).toMatchObject({ monitoringDuration: 3000, monitoringInterval: 10000 })
+      expect(config.epics.find((e) => e.name === "monitor")).toMatchObject({
+        monitoringDuration: 3000, monitoringInterval: 10000, maxRunMs: 120000,
+      })
     })
 
     it("ignores unknown epics and fields, and a value out of bounds, with a warning", async () => {

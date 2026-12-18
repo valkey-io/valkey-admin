@@ -8,6 +8,9 @@ export const RUN_GRACE_MS = 15_000
 /** The longest time that a collector stop waits for MONITOR connections to close. */
 export const SHUTDOWN_WAIT_MS = 2_000
 
+/** The longest time of a shared MONITOR run when the `monitor` epic sets no `maxRunMs`. */
+export const DEFAULT_MAX_RUN_MS = 15 * 60_000
+
 /** No `monitor` epic is configured, so MONITOR cannot start. */
 export class MonitorNotConfigured extends Error {}
 
@@ -22,7 +25,9 @@ export class MonitorNotConfigured extends Error {}
  * Each run opens a new MONITOR connection to each node of the moment, so a
  * node restart cannot stall the stream. A node that fails does not hold back
  * the others, and the next run tries it again. A run repeats every
- * `monitoringInterval` until a user stops it or the collector stops.
+ * `monitoringInterval` until a user stops it, the collector stops, or
+ * `maxRunMs` has passed since the start. The last is the only stop when no
+ * user is left, so MONITOR does not run on every primary with no end.
  *
  * @param {object} options
  * @param {() => { nodeId: string, host: string, port: number }[]} options.targets
@@ -37,7 +42,11 @@ export const makeMonitorController = ({ targets, connect, collect = collectLogs,
   let startedAt = null
   let stoppedBy = null
   let stoppedAt = null
+  /** Why the last run stopped: `user`, `maxRunMs`, or null before the first stop. */
+  let stopReason = null
   let willCompleteAt = null
+  /** The timer of `maxRunMs`. */
+  let maxRunTimer = null
   /** nodeId -> { nodeId, lastRunAt, rows, error } */
   const runs = new Map()
   /** nodeIds that failed in their last run, so a failure is logged once. */
@@ -48,6 +57,7 @@ export const makeMonitorController = ({ targets, connect, collect = collectLogs,
   let currentRun = Promise.resolve()
 
   const limits = epic && { monitoringDuration: epic.monitoringDuration, maxCommandsPerRun: epic.maxCommandsPerRun }
+  const maxRunMs = epic?.maxRunMs ?? DEFAULT_MAX_RUN_MS
 
   const recordRun = (nodeId, patch) => runs.set(nodeId, { nodeId, ...runs.get(nodeId), ...patch })
 
@@ -100,7 +110,10 @@ export const makeMonitorController = ({ targets, connect, collect = collectLogs,
     startedAt,
     stoppedBy,
     stoppedAt,
+    stopReason,
     willCompleteAt: running ? willCompleteAt : null,
+    /** When the run stops by itself (`startedAt + maxRunMs`), or null when it is not running. */
+    willStopAt: running ? startedAt + maxRunMs : null,
     nodes: [...runs.values()],
   })
 
@@ -120,6 +133,15 @@ export const makeMonitorController = ({ targets, connect, collect = collectLogs,
     })).subscribe({
       error: (err) => log.error(`[monitor] ${err?.message ?? err}`),
     })
+    maxRunTimer = setTimeout(() => {
+      if (!running) return
+      log.info(`[monitor] the shared run stopped after maxRunMs (${maxRunMs} ms)`)
+      stoppedBy = null
+      stoppedAt = Date.now()
+      stopReason = "maxRunMs"
+      halt()
+    }, maxRunMs)
+    maxRunTimer.unref?.()
     return state()
   }
 
@@ -127,6 +149,8 @@ export const makeMonitorController = ({ targets, connect, collect = collectLogs,
   const halt = () => {
     running = false
     willCompleteAt = null
+    clearTimeout(maxRunTimer)
+    maxRunTimer = null
     subscription?.unsubscribe()
     subscription = null
     stop$.next()
@@ -138,6 +162,7 @@ export const makeMonitorController = ({ targets, connect, collect = collectLogs,
     if (!running) return state()
     stoppedBy = user
     stoppedAt = Date.now()
+    stopReason = "user"
     halt()
     return state()
   }
