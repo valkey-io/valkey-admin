@@ -36,10 +36,9 @@ const ALL_KEYS_READ = /^(~\*|%(?=[RW]*R)[RW]+~\*)$/
 
 export const canReadAllKeys = ({ keys }) => keys.some((rule) => ALL_KEYS_READ.test(rule))
 
-/** Whether the database rule allows database `db`, or every database when `db` is "all". */
+/** Whether the database rule allows database `db`. */
 export const allowsDatabase = ({ databases }, db) => {
   if (databases === "alldbs") return true
-  if (db === "all") return false
   const match = /^db=([0-9,]+)$/.exec(databases)
   return match !== null && match[1].split(",").map(Number).includes(db)
 }

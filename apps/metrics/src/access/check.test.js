@@ -83,8 +83,8 @@ const twoNodes = (a = {}, b = {}) => ({
   7002: { list: clientLine({ laddr: "127.0.0.1:7002" }), ...b },
 })
 
-const run = (client, { page = "activity", expectedUser = "alice", nonce = NONCE, targets = [A, B] } = {}) =>
-  checkAccess({ client, isCluster: true, targets, nonce, expectedUser, page })
+const run = (client, { page = "activity", expectedUser = "alice", nonce = NONCE, targets = [A, B], db, databases } = {}) =>
+  checkAccess({ client, isCluster: true, targets, nonce, expectedUser, page, db, databases })
 
 const deepKeys = (value, out = new Set()) => {
   if (Array.isArray(value)) value.forEach((v) => deepKeys(v, out))
@@ -290,7 +290,7 @@ describe("checkAccess: commands", () => {
     }
   })
 
-  it("has no SELECT in big keys, which reads database 0", () => {
+  it("has no SELECT in big keys: the key gate checks the database", () => {
     expect(PAGES.activity.bigKeys.commands.some((args) => args[0] === "SELECT")).toBe(false)
   })
 
@@ -322,17 +322,45 @@ describe("checkAccess: key gate", () => {
     expect(verdict.features.bigKeys.reasons[0].reason).toBe("ACL selectors are not supported for this check yet.")
   })
 
-  it("allows big keys for databases that include database 0, and denies the rest", async () => {
-    expect((await verdictFor(getUserReply({ databases: "db=0,2" }))).features.bigKeys.state).toBe("allowed")
-    const denied = await verdictFor(getUserReply({ databases: "db=2" }))
-    expect(denied.features.bigKeys.state).toBe("denied")
-    expect(denied.features.bigKeys.reasons[0].reason).toMatch(/database 0/)
+  it("allows big keys and hot keys from slots for a database rule that has the connection's database", async () => {
+    for (const feature of ["bigKeys", "hotKeysSlots"]) {
+      expect((await verdictFor(getUserReply({ databases: "db=0,2" }))).features[feature].state, feature).toBe("allowed")
+      const denied = await verdictFor(getUserReply({ databases: "db=2" }))
+      expect(denied.features[feature].state, feature).toBe("denied")
+      expect(denied.features[feature].reasons[0].reason).toBe("The user needs access to database 0.")
+    }
   })
 
-  it("needs all databases for hot keys from slots", async () => {
-    const verdict = await verdictFor(getUserReply({ databases: "db=0,2" }))
-    expect(verdict.features.hotKeysSlots.state).toBe("denied")
-    expect(verdict.features.bigKeys.state).toBe("allowed")
+  it("checks the key gate for the database of the connection", async () => {
+    const getUser = getUserReply({ databases: "db=0,2" })
+    const run2 = (db) => run(fakeClient(twoNodes({ getUser }, { getUser })), { db, databases: [0, 1, 2] })
+    expect((await run2(2)).features.bigKeys.state).toBe("allowed")
+    const denied = await run2(1)
+    expect(denied.features.bigKeys.state).toBe("denied")
+    expect(denied.features.hotKeysSlots.reasons[0].reason).toBe("The user needs access to database 1.")
+  })
+
+  it("is not-collected for a database that the collector does not scan, and sends no command for it", async () => {
+    const client = fakeClient(twoNodes({ getUser: getUserReply() }, { getUser: getUserReply() }))
+    const verdict = await run(client, { db: 3, databases: [0, 1] })
+    for (const feature of ["bigKeys", "hotKeysSlots"]) {
+      expect(verdict.features[feature]).toEqual({ state: "not-collected", reason: "The collector does not scan database 3." })
+    }
+    expect(verdict.features.commandLogs.state).toBe("allowed")
+    const dryruns = client.calls.filter((c) => String(c.args[0]) === "ACL" && String(c.args[1]) === "DRYRUN").map((c) => c.args)
+    expect(dryruns.some((args) => String(args[3]) === "DBSIZE")).toBe(false)
+    // No feature with a key gate is checked, so there is no ACL GETUSER.
+    expect(client.calls.some((c) => String(c.args[1]) === "GETUSER")).toBe(false)
+  })
+
+  it("keeps not-collected when the binding fails", async () => {
+    const verdict = await run(fakeClient(twoNodes({ list: "" }, { list: "" })), { db: 3 })
+    expect(verdict.features.bigKeys.state).toBe("not-collected")
+    expect(verdict.features.commandLogs.state).toBe("not-bound")
+  })
+
+  it("refuses a db that is not a database number", async () => {
+    for (const db of [-1, 1.5, "1"]) await expect(run(fakeClient(twoNodes({}, {})), { db })).rejects.toBeInstanceOf(TypeError)
   })
 
   it("lets a DRYRUN denial win over a passed key gate, with the key rule as the reason", async () => {

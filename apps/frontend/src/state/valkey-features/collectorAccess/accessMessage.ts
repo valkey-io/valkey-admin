@@ -18,6 +18,10 @@ export const accessMessage = ({ state, user, reason, node, recheckMs }: FeatureA
       return "This connection is not part of a cluster or node with metrics collection."
     case "not-configured":
       return "Metrics collection is not configured for this cluster or node."
+    case "not-collected":
+      // The reason names the database. The operator adds it to `settings.databases`.
+      return `${reason ?? "The collector does not scan the database of this connection."} `
+        + "An operator can add the database to settings.databases in the collector file."
     case "not-ready":
       return "Metrics collection is starting."
     case "check-unavailable":

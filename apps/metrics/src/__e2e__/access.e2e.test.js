@@ -43,6 +43,7 @@ const ACTIVITY = {
   dave: { commandLogs: "allowed", bigKeys: "denied", hotKeysSlots: "denied", hotKeysMonitor: "denied", monitor: "allowed" },
   erin: { commandLogs: "denied", bigKeys: "allowed", hotKeysSlots: "allowed", hotKeysMonitor: "denied", monitor: "denied" },
   rdb: { commandLogs: "allowed", bigKeys: "allowed", hotKeysSlots: "allowed", hotKeysMonitor: "allowed", monitor: "allowed" },
+  frank: { commandLogs: "allowed", bigKeys: "allowed", hotKeysSlots: "allowed", hotKeysMonitor: "allowed", monitor: "allowed" },
 }
 
 describe.skipIf(!bed)("the access check on a real cluster", () => {
@@ -75,6 +76,21 @@ describe.skipIf(!bed)("the access check on a real cluster", () => {
     expect(body.binding).toEqual({ bound: true, users: [user] })
     expect(statesOf(body)).toEqual(ACTIVITY[user])
     expect(body.nodeIds).toHaveLength(3)
+  })
+
+  it("checks the key gate for the database of the connection, and is not-collected for a database that is not scanned", async () => {
+    const { nonce } = await open("frank")
+    const states = async (db) => {
+      const { status, body } = await collector.post("/access", { nonce, expectedUser: "frank", page: "activity", db })
+      expect(status).toBe(200)
+      return body.features
+    }
+    // The collector scans database 0 only (the default).
+    expect((await states(0)).bigKeys.state).toBe("allowed")
+    const db1 = await states(1)
+    expect(db1.bigKeys).toEqual({ state: "not-collected", reason: "The collector does not scan database 1." })
+    expect(db1.hotKeysSlots.state).toBe("not-collected")
+    expect(db1.commandLogs.state).toBe("allowed")
   })
 
   it("names the missing permission and the node in a denial", async () => {
@@ -198,6 +214,34 @@ describe.skipIf(!bed)("the access check on a real cluster", () => {
     }
     expect(collector.output()).not.toContain(nonce)
     expect(collector.output()).not.toContain(hash)
+  })
+})
+
+describe.skipIf(!bed)("the key gate on a collector that scans databases 0 and 2", () => {
+  let collector
+  let entry
+
+  beforeAll(async () => {
+    collector = await startMultiNodeCollector({
+      name: "accdb", seedPort: bed.clusterPorts[0], password: bed.collectorPassword,
+      env: { VALKEY_ADMIN_COLLECTOR_SETTINGS: JSON.stringify({ databases: [0, 2] }) },
+    })
+    await waitFor(async () => (await collector.get("/topology")).body.nodes.filter((n) => n.collected).length === 3, 10_000, "topology")
+    entry = await userClient(bed.clusterPorts[0], "frank", bed.userPassword)
+  }, 40_000)
+
+  afterAll(async () => {
+    entry?.client.close()
+    await collector?.stop()
+  })
+
+  it("denies a user whose database rule does not have the connection's database", async () => {
+    const { body } = await collector.post("/access", { nonce: entry.nonce, expectedUser: "frank", page: "activity", db: 2 })
+    for (const feature of ["bigKeys", "hotKeysSlots"]) {
+      expect(body.features[feature].state, feature).toBe("denied")
+      expect(body.features[feature].reasons[0].reason).toBe("The user needs access to database 2.")
+    }
+    expect(body.features.commandLogs.state).toBe("allowed")
   })
 })
 

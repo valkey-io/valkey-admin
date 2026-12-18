@@ -7,7 +7,7 @@ const base = { user: "alice", recheckMs: 45000 }
 
 describe("CollectorAccessNotice", () => {
   it("shows a different message for each state that is not allowed", () => {
-    const states = ["denied", "not-bound", "not-configured", "not-ready", "check-unavailable", "not-verified"] as const
+    const states = ["denied", "not-bound", "not-configured", "not-collected", "not-ready", "check-unavailable", "not-verified"] as const
     const messages = states.map((state) => accessMessage({ ...base, state }))
     expect(new Set(messages).size).toBe(states.length)
     expect(accessMessage({ ...base, state: "allowed" })).toBeUndefined()
@@ -26,6 +26,12 @@ describe("CollectorAccessNotice", () => {
     render(<CollectorAccessNotice access={{ ...base, state: "not-verified", node: "10.0.0.3:6379" }} />)
     expect(screen.getByText(/could not check your privileges on 10\.0\.0\.3:6379/)).toBeTruthy()
     expect(screen.getByText(/45 s/)).toBeTruthy()
+  })
+
+  it("names the database that the collector does not scan, and what the operator can do", () => {
+    expect(accessMessage({ ...base, state: "not-collected", reason: "The collector does not scan database 3." })).toBe(
+      "The collector does not scan database 3. An operator can add the database to settings.databases in the collector file.",
+    )
   })
 
   it("renders nothing for allowed", () => {

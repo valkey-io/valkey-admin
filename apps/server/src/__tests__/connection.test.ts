@@ -293,6 +293,8 @@ describe("connectToValkey", () => {
         assert.notStrictEqual(a.client, b.client)
         const calls = (GlideClusterClient.createClient as any).mock.calls.map((c: any) => c.arguments[0])
         assert.deepStrictEqual(calls.map((c: any) => c.databaseId).sort(), [1, undefined].sort())
+        // The entry keeps the database, for the key gate of the access check.
+        assert.deepStrictEqual([a.db, b.db], [0, 1])
         // Both reach the same cluster through the same seed: one record (rule 2).
         assert.strictEqual(a.clusterId, b.clusterId)
       },

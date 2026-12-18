@@ -50,6 +50,9 @@ export const accessErrorText = ({ state, reason, node }: Partial<FeatureAccess>,
     }
     case "not-configured":
       return "Metrics collection is not configured in Valkey Admin. Add this deployment to the collector file of the Valkey Admin server."
+    case "not-collected":
+      return `${reason ?? "The collector does not scan the database of this connection."} `
+        + "An operator can add the database to settings.databases in the collector file of the Valkey Admin server."
     case "not-bound":
       return "No metrics collector of Valkey Admin covers this target. Add this deployment to the collector file of the Valkey Admin server."
     case "not-ready":

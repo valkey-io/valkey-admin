@@ -70,6 +70,8 @@ export type ClientEntry = {
   collectorName?: string
   /** The Valkey user that the nodes report for this connection (`valkeyUserOf`). */
   valkeyUser?: string
+  /** The database of the client. Unset means 0. The key gate of the access check reads it. */
+  db?: number
 }
 
 /** All server state that belongs to one owner: one Valkey user on one deployment. */

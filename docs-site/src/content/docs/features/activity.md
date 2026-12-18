@@ -12,12 +12,12 @@ The Activity data comes from the [collector](/configuration/collectors/) of the 
 | Tab | Your user needs |
 |-----|-----------------|
 | Command Logs | `COMMANDLOG GET` |
-| Big Keys | `SCAN`, `DBSIZE`, `MEMORY USAGE`, `TYPE`, `TTL`, `OBJECT FREQ`, read access to all keys (`~*` or `%R~*`), and database 0 |
-| Hot Keys from hot slots | `CLUSTER SLOT-STATS`, `SCAN`, `OBJECT FREQ`, `MEMORY USAGE`, `TTL`, read access to all keys, and all databases |
+| Big Keys | `SCAN`, `DBSIZE`, `MEMORY USAGE`, `TYPE`, `TTL`, `OBJECT FREQ`, read access to all keys (`~*` or `%R~*`), and the database of the connection |
+| Hot Keys from hot slots | `CLUSTER SLOT-STATS`, `SCAN`, `OBJECT FREQ`, `MEMORY USAGE`, `TTL`, read access to all keys, and the database of the connection |
 | Hot Keys from MONITOR | `MONITOR`, `MEMORY USAGE`, `TTL` |
 | Start and stop MONITOR | `MONITOR` |
 
-When a tab does not pass, it shows the reason in place of the data, with the missing permission and the node, for example "no permissions to run the 'commandlog|get' command". A user with an ACL key pattern such as `~app:*`, or with ACL selectors, does not see big keys or hot keys from hot slots. The check runs again every 30 s while the page is open (the interval is `VALKEY_ADMIN_ACCESS_RECHECK_MS`).
+When a tab does not pass, it shows the reason in place of the data, with the missing permission and the node, for example "no permissions to run the 'commandlog|get' command". A user with an ACL key pattern such as `~app:*`, or with ACL selectors, does not see big keys or hot keys from hot slots. When the collector does not scan the database of the connection, these two tabs show "The collector does not scan database N" (the `not-collected` state). An operator adds the database to `settings.databases` in the [collector file](/configuration/collectors/#format). The check runs again every 30 s while the page is open (the interval is `VALKEY_ADMIN_ACCESS_RECHECK_MS`).
 
 ## Hot Keys Monitoring
 

@@ -42,6 +42,8 @@ type CollectorVerdict = {
   binding?: { bound: boolean }
   features: Record<string, {
     state: AccessState
+    /** For `not-collected`: the database that the collector does not scan. */
+    reason?: string
     probe?: boolean
     nodeIds?: string[]
     reasons?: Array<{ nodeId: string; reason?: string }>
@@ -135,6 +137,7 @@ export const createAccessSessions = (deps: AccessSessionDeps) => {
       const node = first ? addressOf(handle, first.nodeId) : undefined
       return { state: "denied", ...(first?.reason && { reason: first.reason }), ...(node && { node }) }
     }
+    if (raw.state === "not-collected") return { state: "not-collected", ...(raw.reason && { reason: raw.reason }) }
     if (raw.state === "not-verified") {
       const nodeId = raw.nodeIds?.[0] ?? raw.nodes?.find((n) => n.state === "not-verified")?.nodeId
       const node = nodeId ? addressOf(handle, nodeId) : undefined
@@ -205,7 +208,9 @@ export const createAccessSessions = (deps: AccessSessionDeps) => {
     if (!handle || handle.state !== "ready" || !handle.metricsURI || !handle.topology) {
       return setFeatures(session, allIn(session.page, { state: "not-ready" }))
     }
-    const body: Record<string, unknown> = { nonce: entry.clientName, expectedUser: entry.valkeyUser, page: session.page }
+    const body: Record<string, unknown> = {
+      nonce: entry.clientName, expectedUser: entry.valkeyUser, page: session.page, db: entry.db ?? 0,
+    }
     let nodes = collectedNodes(handle)
     if (isNodePage(session)) {
       const node = collectorNodeOf(session, handle)

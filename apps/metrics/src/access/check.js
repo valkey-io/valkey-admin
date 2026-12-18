@@ -20,12 +20,13 @@ const userReason = (reason) => (reason.includes(PROBE_KEY_DENIAL) ? ALL_KEYS_REA
 /**
  * The commands that `ACL DRYRUN` checks for each feature.
  *
- * `keyGate` is the database rule that the key gate needs: a database number,
- * or "all". `noDryrun` is the state when the collector account may not run
- * `ACL DRYRUN`: "check-unavailable", or "probe" when the server can probe
- * the user's own client.
+ * `keyGate` marks a feature of stored key names. Its key gate needs read
+ * access to all keys and to the database of the connection, and the
+ * collector must scan that database. `noDryrun` is the state when the
+ * collector account may not run `ACL DRYRUN`: "check-unavailable", or
+ * "probe" when the server can probe the user's own client.
  */
-const feature = (name, commands, { keyGate = null, noDryrun = "probe" } = {}) => ({ name, commands, keyGate, noDryrun })
+const feature = (name, commands, { keyGate = false, noDryrun = "probe" } = {}) => ({ name, commands, keyGate, noDryrun })
 
 const FEATURES = new Map([
   feature("dashboard", [["INFO", "cpu"], ["INFO", "memory"], ["INFO", "keyspace"]]),
@@ -33,14 +34,14 @@ const FEATURES = new Map([
   feature("commandLogs", [
     ["COMMANDLOG", "GET", "50", "slow"], ["COMMANDLOG", "GET", "50", "large-request"], ["COMMANDLOG", "GET", "50", "large-reply"],
   ]),
-  // Big keys read database 0 only, so there is no SELECT.
+  // The key gate checks the database, so there is no SELECT.
   feature("bigKeys", [
     ["SCAN", "0"], ["DBSIZE"], ["MEMORY", "USAGE", PROBE_KEY], ["TYPE", PROBE_KEY], ["TTL", PROBE_KEY], ["OBJECT", "FREQ", PROBE_KEY],
-  ], { keyGate: 0, noDryrun: "check-unavailable" }),
+  ], { keyGate: true, noDryrun: "check-unavailable" }),
   feature("hotKeysSlots", [
     ["CLUSTER", "SLOT-STATS", "ORDERBY", "CPU-USEC", "LIMIT", "1"], ["SCAN", "0"],
     ["OBJECT", "FREQ", PROBE_KEY], ["MEMORY", "USAGE", PROBE_KEY], ["TTL", PROBE_KEY],
-  ], { keyGate: "all", noDryrun: "check-unavailable" }),
+  ], { keyGate: true, noDryrun: "check-unavailable" }),
   feature("hotKeysMonitor", [["MONITOR"], ["MEMORY", "USAGE", PROBE_KEY], ["TTL", PROBE_KEY]], {
     noDryrun: "check-unavailable",
   }),
@@ -129,8 +130,8 @@ const asError = (reason) => (reason instanceof Error ? reason : new Error(String
 /** A timeout or a connection error: the node did not answer. A Valkey error reply is an answer. */
 const isTransportError = (err) => err instanceof TimeoutError || err instanceof ConnectionError || err instanceof ClosingError
 
-/** The state of one feature on one node, from its DRYRUN results and its key gate. */
-const nodeState = (f, node) => {
+/** The state of one feature on one node, from its DRYRUN results and its key gate for database `db`. */
+const nodeState = (f, node, db) => {
   if (node.status === "unreachable") return { state: "not-verified" }
   if (node.status === "no-dryrun") return { state: f.noDryrun === "probe" ? "not-verified" : "check-unavailable", probe: f.noDryrun === "probe" }
   const results = node.results.get(f.name)
@@ -138,19 +139,12 @@ const nodeState = (f, node) => {
   const reason = results.find((r) => typeof r === "string")
   if (reason) return { state: "denied", reason }
   if (results.includes(NO_REPLY)) return { state: "not-verified" }
-  if (f.keyGate !== null) {
+  if (f.keyGate) {
     if (node.user === NO_REPLY) return { state: "not-verified" }
     if (!node.user) return { state: "denied", reason: "The user does not exist on this node." }
     if (node.user.selectors.length > 0) return { state: "denied", reason: SELECTORS_REASON }
     if (!canReadAllKeys(node.user)) return { state: "denied", reason: ALL_KEYS_REASON }
-    if (!allowsDatabase(node.user, f.keyGate)) {
-      return {
-        state: "denied",
-        reason: f.keyGate === "all"
-          ? "The user needs access to all databases for this data."
-          : `The user needs access to database ${f.keyGate}.`,
-      }
-    }
+    if (!allowsDatabase(node.user, db)) return { state: "denied", reason: `The user needs access to database ${db}.` }
   }
   return { state: "allowed" }
 }
@@ -188,14 +182,29 @@ const combine = (perNode) => {
  * @param {string} [options.nodeId] - for a node page, the collected node of
  *   the page. Both rounds then run on that node only, so another node that is
  *   slow or down does not delay the check.
+ * @param {number} [options.db] - the database of the user connection, for the
+ *   key gate. The default is 0.
+ * @param {number[]} [options.databases] - the databases that the collector
+ *   scans. A feature with a key gate is `not-collected` for any other
+ *   database, and its commands are not checked.
  */
-export const checkAccess = async ({ client, isCluster, targets: allTargets, nonce, expectedUser, page, nodeId }) => {
-  const features = Object.values(pageOf(page))
+export const checkAccess = async ({
+  client, isCluster, targets: allTargets, nonce, expectedUser, page, nodeId, db = 0, databases = [0],
+}) => {
   if (!isValkeyUserName(expectedUser)) throw new TypeError("expectedUser is not a Valkey user name")
   if (nodeId !== undefined && (typeof nodeId !== "string" || !NODE_PAGES.has(page))) {
     throw new TypeError("nodeId is only for a node page, and must be a string")
   }
-  const allIn = (state, extra = {}) => Object.fromEntries(features.map((f) => [f.name, { state, ...extra }]))
+  if (!Number.isInteger(db) || db < 0) throw new TypeError("db must be a database number")
+  const pageFeatures = Object.values(pageOf(page))
+  const notCollected = pageFeatures.filter((f) => f.keyGate && !databases.includes(db))
+  // The features to check: a feature that is not collected sends no command.
+  const features = pageFeatures.filter((f) => !notCollected.includes(f))
+  const NOT_COLLECTED = { state: "not-collected", reason: `The collector does not scan database ${db}.` }
+  const allIn = (state, extra = {}) => Object.fromEntries([
+    ...features.map((f) => [f.name, { state, ...extra }]),
+    ...notCollected.map((f) => [f.name, NOT_COLLECTED]),
+  ])
 
   let targets = allTargets
   if (nodeId !== undefined) {
@@ -236,7 +245,7 @@ export const checkAccess = async ({ client, isCluster, targets: allTargets, nonc
     return { binding: { bound: false, users: binding.users }, nodeIds, checkedAt, features: allIn("not-bound") }
   }
 
-  const needsGetUser = features.some((f) => f.keyGate !== null)
+  const needsGetUser = features.some((f) => f.keyGate)
   const results = await Promise.all(targets.map((target) =>
     checkNode({ client, isCluster, target, user: expectedUser, features, needsGetUser })))
 
@@ -244,9 +253,11 @@ export const checkAccess = async ({ client, isCluster, targets: allTargets, nonc
     binding: { bound: true, users: binding.users },
     nodeIds,
     checkedAt,
-    features: Object.fromEntries(features.map((f) => [
+    features: Object.fromEntries(pageFeatures.map((f) => [
       f.name,
-      combine(targets.map(({ nodeId }, i) => ({ nodeId, ...nodeState(f, results[i]) }))),
+      notCollected.includes(f)
+        ? NOT_COLLECTED
+        : combine(targets.map(({ nodeId }, i) => ({ nodeId, ...nodeState(f, results[i], db) }))),
     ])),
   }
 }

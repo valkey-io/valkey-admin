@@ -10,9 +10,13 @@
  * This file has no Node import, so the frontend can use it.
  */
 
-/** The states of one feature, from best to worst for the user. */
+/**
+ * The states of one feature, from best to worst for the user.
+ * `not-collected`: the collector does not scan the database of the
+ * connection (big keys and hot keys from hot slots only).
+ */
 export const ACCESS_STATES = [
-  "allowed", "denied", "not-bound", "not-configured", "not-ready", "check-unavailable", "not-verified",
+  "allowed", "denied", "not-bound", "not-configured", "not-collected", "not-ready", "check-unavailable", "not-verified",
 ] as const
 
 export type AccessState = (typeof ACCESS_STATES)[number]

@@ -85,7 +85,7 @@ ACL SETUSER va_collector on >PASSWORD resetkeys %R~* resetchannels -@all
 Users share the collectors, so Valkey Admin checks each user before it shows collector data:
 
 1. **Binding.** When a user connects, the server gives the user's own client a random client name. The collector looks for that name in `CLIENT LIST` on the collected nodes, and checks that the connection runs as the user's Valkey user. This proves that the user connected to a node of the collector, with that user.
-2. **Commands.** The collector runs `ACL DRYRUN <user> <command>` for each command of the page, on each collected node. Big keys and hot keys from hot slots also need read access to all keys (`~*` or `%R~*`), which the collector reads with `ACL GETUSER`. ACL selectors are not supported for this check.
+2. **Commands.** The collector runs `ACL DRYRUN <user> <command>` for each command of the page, on each collected node. Big keys and hot keys from hot slots also need read access to all keys (`~*` or `%R~*`) and to the database of the connection, which the collector reads with `ACL GETUSER`. ACL selectors are not supported for this check.
 
 A page that covers the whole cluster (Activity) shows a feature only when every collected node passes. A node page (the dashboard of one node) needs only its own node. The server checks again every `VALKEY_ADMIN_ACCESS_RECHECK_MS` (default 30 s) while the page is open, and at once when the collector finds a new primary.
 
@@ -97,6 +97,7 @@ Each feature shows one of these states:
 | `denied` | "Your Valkey user `<user>` does not have the privileges for this data", with the missing permission and the node |
 | `not-bound` | "This connection is not part of a cluster or node with metrics collection." No collector bound the connection when it connected, or the binding check failed. A collector that was in `error` or still starting when you connected also gives this state. Connect again when the collector is ready. |
 | `not-configured` | "Metrics collection is not configured for this cluster or node." The collector file has no entry. |
+| `not-collected` | "The collector does not scan database N." Big keys and hot keys from hot slots only: the database of the connection is not in `settings.databases`. |
 | `not-ready` | "Metrics collection is starting." The collector that bound the connection is starting again or is in `error`, for example after a restart. The page tries again. |
 | `check-unavailable` | "Valkey Admin cannot check your privileges for this data on this service." |
 | `not-verified` | "Valkey Admin could not check your privileges on `<node>`." A node did not answer the check. The page tries again at the next check. |

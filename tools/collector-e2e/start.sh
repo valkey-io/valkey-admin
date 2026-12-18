@@ -72,6 +72,7 @@ create_users() {
   cli ACL SETUSER dave on ">$USER_PASSWORD" '~app:*' '&*' +@all '(~other:* resetchannels +@all)'
   cli ACL SETUSER erin on ">$USER_PASSWORD" '~*' '&*' +@all -commandlog -monitor
   cli ACL SETUSER rdb on ">$USER_PASSWORD" '%R~*' '&*' +@all
+  cli ACL SETUSER frank on ">$USER_PASSWORD" '~*' '&*' +@all resetdbs db=0,1
 }
 
 start_node() {

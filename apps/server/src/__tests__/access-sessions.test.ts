@@ -103,11 +103,17 @@ describe("access sessions", () => {
   const fulfilled = () => messages.filter((m) => m.type === "collectorAccess/collectorAccessFulfilled")
 
   describe("node pages", () => {
+    it("sends the database of the connection for the key gate", async () => {
+      alice.clients.get(CONN)!.db = 2
+      await sessions.request(ws, alice, { connectionId: CONN, clusterId, page: "activity" })
+      assert.strictEqual((postAccess.mock.calls[0].arguments[1] as any).db, 2)
+    })
+
     it("maps the record nodeId to the collected node by Valkey node id, and checks only that node", async () => {
       await sessions.request(ws, alice, { connectionId: CONN, clusterId, page: "nodeDashboard", nodeId: "valkey-7002-7002" })
       assert.strictEqual(postAccess.mock.callCount(), 1)
       const body = postAccess.mock.calls[0].arguments[1] as any
-      assert.deepStrictEqual(body, { nonce: NONCE, expectedUser: "alice", page: "nodeDashboard", nodeId: "10.0.0.2-7002" })
+      assert.deepStrictEqual(body, { nonce: NONCE, expectedUser: "alice", page: "nodeDashboard", db: 0, nodeId: "10.0.0.2-7002" })
       assert.strictEqual(fulfilled().length, 1, "one reply for one request")
       const [reply] = fulfilled()
       assert.strictEqual(reply.payload.nodeId, "valkey-7002-7002")

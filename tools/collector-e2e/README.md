@@ -33,6 +33,7 @@ Each node gets the same users:
 | `dave` | `~app:*` with a selector `(~other:* +@all)` | A selector |
 | `erin` | `~* &* +@all -commandlog -monitor` | No command logs and no MONITOR |
 | `rdb` | `%R~* &* +@all` | Read-only keys |
+| `frank` | `~* &* +@all resetdbs db=0,1` | Databases 0 and 1 only |
 
 The collector password is `collector-e2e` and the user password is `user-e2e`. Set `COLLECTOR_E2E_COLLECTOR_PASSWORD` and `COLLECTOR_E2E_USER_PASSWORD` to change them. The passwords are for local tests only.
 

@@ -253,9 +253,11 @@ export const runCollector = async (collector) => {
   })
 
   app.post("/access", async (req, res) => {
-    const { nonce, expectedUser, page, nodeId } = req.body ?? {}
+    const { nonce, expectedUser, page, nodeId, db } = req.body ?? {}
     try {
-      res.json(await checkAccess({ client, isCluster, targets: tracker.targets(), nonce, expectedUser, page, nodeId }))
+      res.json(await checkAccess({
+        client, isCluster, targets: tracker.targets(), nonce, expectedUser, page, nodeId, db, databases: cfg.databases,
+      }))
     } catch (err) {
       if (err instanceof TypeError) return res.status(400).json({ error: err.message })
       sendError(res, err)

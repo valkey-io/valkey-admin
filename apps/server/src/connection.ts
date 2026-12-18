@@ -36,6 +36,8 @@ type ClusterCommit = {
   clientName: string | undefined
   collectorName: string | undefined
   valkeyUser: string
+  /** The database of the cluster client (`databaseId`). */
+  db: number
 }
 
 type StandaloneConnectionDetails = {
@@ -346,6 +348,7 @@ async function connectToValkeyLocked(
           clientName: existingConnection.clientName,
           collectorName,
           valkeyUser,
+          db: existingConnection.db ?? 0,
         })
       }
       if (!existingConnection.collectorName && existingConnection.clientName && !probed.cluster) {
@@ -467,6 +470,7 @@ async function connectToValkeyLocked(
           clientName,
           collectorName,
           valkeyUser,
+          db: clusterDatabaseId,
         })
         closeStaleCluster(clusterClient)
 
@@ -517,7 +521,7 @@ async function connectToValkeyLocked(
         databaseId: db,
         clientName: standaloneNonce,
       })
-      clients.set(connectionId, { client: standaloneClient, clientName: standaloneNonce, valkeyUser })
+      clients.set(connectionId, { client: standaloneClient, clientName: standaloneNonce, valkeyUser, db })
     }
 
     console.log("Connected to standalone")
@@ -645,7 +649,7 @@ async function commitClusterConnection(
   commit: ClusterCommit,
 ): Promise<GlideClusterClient> {
   const { clients } = ctx
-  const { clusterClient, clusterId, connectionId, seedAddress, discoveredClusterNodes, clientName, collectorName, valkeyUser } = commit
+  const { clusterClient, clusterId, connectionId, seedAddress, discoveredClusterNodes, clientName, collectorName, valkeyUser, db } = commit
 
   const [clusterSlotStatsEnabled, keyEvictionPolicy, jsonModuleAvailable, databasesCount] = await Promise.all([
     getClusterSlotStatsEnabled(clusterClient),
@@ -654,7 +658,7 @@ async function commitClusterConnection(
     getDatabasesCount(clusterClient, ["cluster-databases", "databases"]),
   ])
 
-  clients.set(connectionId, { client: clusterClient, clusterId, clientName, collectorName, valkeyUser })
+  clients.set(connectionId, { client: clusterClient, clusterId, clientName, collectorName, valkeyUser, db })
 
   subscribe(scopedId(ctx.ownerKey, connectionId), ws)
 

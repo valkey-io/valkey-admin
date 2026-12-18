@@ -119,6 +119,7 @@ Before each call, a collector tool asks for the access check of the page that sh
 |---|---|---|
 | `denied` | `The Valkey user <user> does not have the privileges for this data. <reason> (node <host:port>).` | Add the command or the key rule in the reason to the user on that node |
 | `not-configured` | `Metrics collection is not configured in Valkey Admin ...` | Add a collector file to the Valkey Admin server |
+| `not-collected` | `The collector does not scan database N. An operator can add the database ...` | `get_big_keys` and `get_hot_keys` only. Add the database to `settings.databases` in the collector file |
 | `not-bound` | `No metrics collector of Valkey Admin covers this target ...` | Add the deployment to the collector file. If it has an entry, the collector was starting or in `error`: check the server log, and call the tool again when the collector is ready |
 | `not-ready` | `Metrics collection is starting ...` | The tool tries again for a few seconds. Try again shortly |
 | `check-unavailable` | `Valkey Admin cannot check the privileges ...` | The service blocks the check for this data, for example big keys and hot keys on Memorystore |

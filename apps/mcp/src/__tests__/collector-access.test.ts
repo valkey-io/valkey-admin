@@ -164,6 +164,7 @@ describe("collector tools and the access check", () => {
 
   for (const [state, text] of [
     ["not-configured", /not configured/],
+    ["not-collected", /does not scan the database of this connection\. An operator can add the database to settings\.databases/],
     ["not-bound", /No metrics collector of Valkey Admin covers this target/],
     ["check-unavailable", /cannot check the privileges/],
     ["not-verified", /could not check the privileges of the Valkey user mcp_readonly on 10\.0\.0\.2:7002/],
