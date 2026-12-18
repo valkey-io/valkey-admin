@@ -167,7 +167,7 @@ describe.skipIf(!bed)("one collector for a whole cluster", () => {
         expect(fs.existsSync(path.join(collector.dataDir, nodeIdOf(port)))).toBe(false)
       }
       // The rows of each node are its own: each primary has its own key count.
-      const lastKeyCount = (port) => readRows(collector.dataDir, nodeIdOf(port), "memory").findLast((r) => r.metric === "keys_count")?.value
+      const lastKeyCount = (port) => readRows(collector.dataDir, nodeIdOf(port), "memory").findLast((r) => r.metric === "keys_count_db0")?.value
       const keyCounts = layout.map(({ port }) => lastKeyCount(port))
       expect(keyCounts.reduce((a, b) => a + b, 0)).toBe(300)
     }, 30_000)

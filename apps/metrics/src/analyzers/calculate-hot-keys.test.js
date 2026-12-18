@@ -7,6 +7,18 @@ vi.mock("@valkey/valkey-glide", () => ({
 import { calculateHotKeysFromMonitor } from "./calculate-hot-keys.js"
 
 describe("calculateHotKeysFromMonitor", () => {
+  it("counts only the rows of the database, and a row with no database as database 0", () => {
+    const rows = [
+      { ts: 1, db: 0, args: ["GET", "k"] },
+      { ts: 2, db: 1, args: ["GET", "k"] },
+      { ts: 3, db: 1, args: ["GET", "k"] },
+      { ts: 4, args: ["GET", "k"] },
+    ]
+    expect(calculateHotKeysFromMonitor({ cutoff: 0, limit: 50, db: 0 })(rows)).toEqual([["k", 2]])
+    expect(calculateHotKeysFromMonitor({ cutoff: 0, limit: 50, db: 1 })(rows)).toEqual([["k", 2]])
+    expect(calculateHotKeysFromMonitor({ cutoff: 0, limit: 50, db: 2 })(rows)).toEqual([])
+  })
+
   it("aggregates access commands into key frequencies and filters by cutoff", () => {
     const rows = [
       { ts: 1, command: "GET foo" },

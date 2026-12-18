@@ -5,7 +5,8 @@ import { calculateHotKeysFromHotSlots } from "../analyzers/calculate-hot-keys.js
 import { enrichHotKeys } from "../analyzers/enrich-hot-keys.js"
 import { scanBigKeys } from "../analyzers/scan-big-keys.js"
 import {
-  BIGKEYS, COMMANDLOG_LARGE_REQUEST, COMMANDLOG_SLOW, COMMANDLOG_TYPE, COMMANDLOG_LARGE_REPLY, CPU, DEFAULT_TOP_N, HOTSLOTS, MEMORY
+  BIGKEYS, COMMANDLOG_LARGE_REQUEST, COMMANDLOG_SLOW, COMMANDLOG_TYPE, COMMANDLOG_LARGE_REPLY, CPU, DEFAULT_TOP_N, HOTSLOTS,
+  KEYS_COUNT_PREFIX, MEMORY
 } from "../utils/constants.js"
 import {
   parseCommandLogs,
@@ -31,10 +32,16 @@ const finitePairs = (pairs) => R.reduce((acc, [key, value]) => {
   return acc
 }, [], pairs)
 
-/** The dashboard memory rows from the parsed `INFO memory` and `INFO keyspace`. */
+/**
+ * The dashboard memory rows from the parsed `INFO memory` and `INFO keyspace`.
+ *
+ * `keys_count_db<N>` is the key count of each database in `INFO keyspace`,
+ * and the memory read gives the one of the connection's database as
+ * `keys_count`. `keys_bytes_per_key` divides the dataset bytes, which cover
+ * every database, by the keys of every database.
+ */
 const memoryRows = (metrics, keyspace, ts) => {
-  // The dashboard reads the default database only.
-  const keysCount = keyspace["0"]?.keys
+  const keysCount = Object.values(keyspace).reduce((sum, { keys }) => sum + keys, 0)
   const derivedPairs = [
     ["used_memory", metrics.used_memory],
     ["allocator_active", metrics.allocator_active],
@@ -46,7 +53,7 @@ const memoryRows = (metrics, keyspace, ts) => {
     ["fragmentation", metrics.mem_fragmentation_ratio],
     ["fragmentation_bytes", metrics.mem_fragmentation_bytes],
     ["allocator_rss_ratio", metrics.allocator_rss_ratio],
-    ["keys_count", keysCount],
+    ...Object.entries(keyspace).map(([db, { keys }]) => [`${KEYS_COUNT_PREFIX}${db}`, keys]),
     [
       "keys_bytes_per_key",
       keysCount > 0 && metrics.used_memory_dataset

@@ -80,8 +80,10 @@ export const memoryUsageRequested = withDeps<Deps, void>(
     }
     try {
       const since = Date.now() - timeRange
+      // The key count chart shows the database of the connection.
+      const db = ownerState!.clients.get(connectionId)?.db ?? 0
       const response = await collectorFetch(targetOf(gate.handle), "GET", `/nodes/${encodeURIComponent(collectorNodeId)}/memory`, {
-        since, maxPoints: 60,
+        since, maxPoints: 60, db,
       })
       if (!response.ok) throw new Error(`Collector responded with ${response.status}`)
       const parsedResponse: MemoryUsageResponse = await response.json() as MemoryUsageResponse

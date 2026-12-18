@@ -65,6 +65,8 @@ Four settings control the sampling behavior. The operator sets them in the `sett
 
 This creates a repeating cycle: capture for *duration*, pause for *interval*, capture again. The hot keys displayed are from the most recent sampling run.
 
+One MONITOR run sees the commands of every database. The collector keeps the database of each command, and the tab counts only the commands of the connection's database. Rows from a version before this one have no database, and count as database 0.
+
 **One shared run.** The collector runs one MONITOR run on all its primaries, for all users. Any user whose access check allows `MONITOR` can start or stop it, and a stop ends the run for every user. The MONITOR banner shows who started the run and when, and who stopped the last one. Hot keys are aggregated across all primaries and sorted by access count.
 
 Valkey Admin counts each key under its exact bytes, so a key with a space or a newline counts as one key. A key that is not valid UTF-8 shows with `\x` escapes for the bytes that are not printable, as in the key browser. A key that contains a quote followed by a space (`" `) is counted under a wrong name, because the MONITOR client splits the line at that point.

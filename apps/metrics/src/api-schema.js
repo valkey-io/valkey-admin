@@ -52,6 +52,8 @@ export const memoryQuerySchema = z.object({
   maxPoints: optionalInt({ min: 4, max: 600, abs: true }),
   since: optionalInt(),
   until: optionalInt(),
+  // The database of the key count. The default is 0.
+  db: optionalInt({ min: 0 }),
 })
 
 export const cpuQuerySchema = z.object({

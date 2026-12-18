@@ -17,6 +17,9 @@ export const KEY_SCAN_EPICS = [BIGKEYS, HOTSLOTS]
 /** The number of keys that a key scan epic stores, when its settings name none. */
 export const DEFAULT_TOP_N = 50
 
+/** The memory metric of the key count of database N is this prefix and N. */
+export const KEYS_COUNT_PREFIX = "keys_count_db"
+
 export const EPIC_NAME_PATTERN = /^[a-z0-9_]+$/
 
 /**

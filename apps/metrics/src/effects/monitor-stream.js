@@ -61,9 +61,12 @@ export const collectLogs = async ({ monitor }, { monitoringDuration, maxCommands
   const overflow$ = new Subject()
 
   // Keep the argument array. Joining it with spaces loses the boundary of an
-  // argument that contains a space.
-  const processEvent = (time, args) => {
-    rows.push({ ts: time, args })
+  // argument that contains a space. iovalkey gives the database of each line
+  // as text after the source address; a row keeps it as a number, so hot keys
+  // count each database apart.
+  const processEvent = (time, args, _source, database) => {
+    const db = Number(database)
+    rows.push(Number.isInteger(db) && db >= 0 ? { ts: time, db, args } : { ts: time, args })
     if (rows.length >= maxLogs) overflow$.next()
   }
 

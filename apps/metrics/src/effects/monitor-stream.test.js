@@ -92,6 +92,25 @@ describe("monitor-stream", () => {
       expect(handle.monitor.disconnect).toHaveBeenCalled()
     })
 
+    it("keeps the database of each line as a number, and no database when iovalkey gives none", async () => {
+      const { collectLogs } = await import("./monitor-stream.js")
+      const { Subject } = await import("rxjs")
+      const abort$ = new Subject()
+      const handle = { monitor: createMockMonitor() }
+      const pending = collectLogs(handle, { monitoringDuration: 10_000, maxCommandsPerRun: 100 }, abort$)
+      const onMonitor = handle.monitor.on.mock.calls.find(([event]) => event === "monitor")[1]
+      onMonitor(1, ["GET", "a"], "127.0.0.1:5000", "2")
+      onMonitor(2, ["GET", "b"], "127.0.0.1:5000", "0")
+      onMonitor(3, ["GET", "c"], "lua", undefined)
+      abort$.next()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await pending).toEqual([
+        { ts: 1, db: 2, args: ["GET", "a"] },
+        { ts: 2, db: 0, args: ["GET", "b"] },
+        { ts: 3, args: ["GET", "c"] },
+      ])
+    })
+
     it("ends the run, with no error, when the signal completes with no value", async () => {
       const { collectLogs } = await import("./monitor-stream.js")
       const { Subject } = await import("rxjs")

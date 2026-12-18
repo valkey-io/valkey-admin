@@ -114,7 +114,7 @@ const readHotKeys = async (
  * - Hot slots: the stored scans of the connection's database, no command to
  *   Valkey. A node with no hot slots is a node error with the reason.
  *   `count` is at most the `topN` that the collector stores.
- * - MONITOR: the rows of the shared MONITOR run.
+ * - MONITOR: the rows of the shared MONITOR run for the connection's database.
  */
 export const hotKeysRequested = withDeps<Deps, void>(
   async ({ ws, action, ownerState }) => {
@@ -137,7 +137,7 @@ export const hotKeysRequested = withDeps<Deps, void>(
     try {
       reads = source === "hotSlots"
         ? await readAllNodes<MetricsHotKeysResponse>(gate.handle, ownerState!, connectionId, "hot-keys", { source, db })
-        : await readHotKeys(gate.handle, ownerState!, connectionId, { count: requested })
+        : await readHotKeys(gate.handle, ownerState!, connectionId, { count: requested, db })
     } catch (error) {
       sendHotKeysError(ws, standaloneNodeId, error, clusterId, undefined, source)
       return

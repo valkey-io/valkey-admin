@@ -81,10 +81,15 @@ const keysOf = (normalizedCmd, args) => {
  * Count key accesses in MONITOR rows. Counts are keyed by the hex of the key
  * bytes in a `Map`, so no key name becomes an object key. Each result is
  * `[key, count]`, where `key` is a string for valid UTF-8, else a `Buffer`.
+ *
+ * With `db`, only the rows of that database count. A row from a version
+ * that stored no database counts as database 0, the only database that
+ * those versions showed.
  */
-export const calculateHotKeysFromMonitor = ({ limit, cutoff }) => (rows) => {
+export const calculateHotKeysFromMonitor = ({ limit, cutoff, db }) => (rows) => {
   const counts = new Map()
   for (const row of rows) {
+    if (db !== undefined && (row.db ?? 0) !== db) continue
     const [cmd, args] = rowArgs(row)
     const normalizedCmd = cmd.trim().toLowerCase()
     if (!ACCESS_COMMANDS.includes(normalizedCmd)) continue

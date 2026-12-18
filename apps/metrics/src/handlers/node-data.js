@@ -19,6 +19,7 @@ import { getDashboardInfo } from "./info-handler.js"
  *
  * @param {object} deps
  * @param {object} deps.client - the collector's Glide client
+ * @param {(db: number) => Promise<object>} [deps.clientOf] - the client of a database
  * @param {boolean} deps.isCluster - send each command to the node with `routeByAddress`
  * @param {(nodeId: string) => string} deps.nodeDir
  * @param {(nodeId: string, epic: string) => object | undefined} deps.nodeMeta
@@ -26,7 +27,7 @@ import { getDashboardInfo } from "./info-handler.js"
  * @param {() => number} deps.retentionStart - the oldest `since` to read
  * @param {object} deps.cfg
  */
-export const makeNodeData = ({ client, isCluster, nodeDir, nodeMeta, monitorState, retentionStart, cfg }) => {
+export const makeNodeData = ({ client, clientOf = async () => client, isCluster, nodeDir, nodeMeta, monitorState, retentionStart, cfg }) => {
   const routeOf = ({ host, port }) => (isCluster ? { type: "routeByAddress", host, port } : undefined)
 
   // `since` and `until` stay inside the retention window.
@@ -38,9 +39,9 @@ export const makeNodeData = ({ client, isCluster, nodeDir, nodeMeta, monitorStat
   }
 
   const memory = async ({ target, query }) => {
-    const { maxPoints, ...rest } = parseQuery(memoryQuerySchema)(query)
+    const { maxPoints, db, ...rest } = parseQuery(memoryQuerySchema)(query)
     const { since, until } = window(rest)
-    return Streamer.memory({ ...memoryFold({ maxPoints, since, until }), since, until, dir: nodeDir(target.nodeId) })
+    return Streamer.memory({ ...memoryFold({ maxPoints, since, until, db }), since, until, dir: nodeDir(target.nodeId) })
   }
 
   const cpu = async ({ target, query }) => {
@@ -130,9 +131,16 @@ export const makeNodeData = ({ client, isCluster, nodeDir, nodeMeta, monitorStat
     return { ...settings, source: "hotSlots", hotKeys: row?.hotKeys ?? [], lastCollectedAt: row?.ts ?? null }
   }
 
+  /**
+   * The MONITOR hot keys of one node and database. The size and the TTL come
+   * from the client of that database, so a key of database N is not read in
+   * database 0.
+   */
   const hotKeys = async ({ target, query }) => {
     if (query.source === "hotSlots") return hotSlotKeys({ target, query })
     const count = Number(query.count) || 50
+    const db = query.db === undefined ? 0 : Number(query.db)
+    if (!Number.isInteger(db) || db < 0) throw new BadRequest("db must be a database number")
     const route = routeOf(target)
     const cutoff = cfg.epics.find((e) => e.name === MONITOR)?.cutoffFrequency ?? 100
     const run = monitorState?.() ?? { running: false, willCompleteAt: null, startedAt: null, startedBy: null }
@@ -142,7 +150,8 @@ export const makeNodeData = ({ client, isCluster, nodeDir, nodeMeta, monitorStat
     }
     const rows = await Streamer.monitor({ dir: nodeDir(target.nodeId) })
     const lastCollectedAt = rows.at(-1)?.ts ? rows.at(-1).ts * 1000 : null
-    const hotKeys = (await enrichHotKeys(client, { route })(calculateHotKeysFromMonitor({ limit: count, cutoff })(rows)))
+    const counted = calculateHotKeysFromMonitor({ limit: count, cutoff, db })(rows)
+    const hotKeys = (await enrichHotKeys(await clientOf(db), { route })(counted))
       .map(([key, ...rest]) => [toDisplayKey(key), ...rest])
     return {
       source: "monitor",

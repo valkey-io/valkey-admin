@@ -66,12 +66,15 @@ describe.skipIf(!bed)("one shared MONITOR run for a whole cluster", () => {
     await waitFor(() => ports.every((port) => cli(port, "CLIENT", "LIST", "TYPE", "normal").split("\n")
       .some((line) => line.includes("user=va_collector") && line.includes("flags=O"))), 10_000, "MONITOR connections")
 
-    // Commands on keys of every primary.
+    // Commands on keys of every primary, in database 0, and on one key in database 1.
     for (let round = 0; round < 6; round++) {
       for (let i = 0; i < 60; i++) {
         execFileSync("valkey-cli", ["-c", "-p", String(bed.clusterPorts[0]), "--user", "alice", "--pass", bed.userPassword,
           "--no-auth-warning", "GET", `mon:${i}`])
       }
+      // `mon:db-1` hashes to the slots of the first primary, which the test reads.
+      execFileSync("valkey-cli", ["-c", "-p", String(bed.clusterPorts[0]), "-n", "1", "--user", "alice", "--pass", bed.userPassword,
+        "--no-auth-warning", "GET", "mon:db-1"])
       await sleep(300)
     }
     await waitFor(() => ports.every((port) => readRows(collector.dataDir, `127-0-0-1-${port}`, "monitor")
@@ -86,6 +89,13 @@ describe.skipIf(!bed)("one shared MONITOR run for a whole cluster", () => {
     expect(hot.body).toMatchObject({ monitorRunning: true, startedBy: "alice" })
     const keys = hot.body.hotKeys.map(([key]) => key).filter((key) => key.startsWith("mon:"))
     expect(keys.length).toBeGreaterThan(0)
+    // Each row keeps its database, and each database counts apart.
+    expect(keys).not.toContain("mon:db-1")
+    const rows = readRows(collector.dataDir, `127-0-0-1-${ports[0]}`, "monitor")
+    expect(rows.find((row) => row.args?.[1] === "mon:db-1")?.db).toBe(1)
+    expect(rows.find((row) => String(row.args?.[1]).startsWith("mon:") && row.args[1] !== "mon:db-1")?.db).toBe(0)
+    const db1 = await collector.get(`/nodes/127-0-0-1-${ports[0]}/hot-keys?count=500&db=1`)
+    expect(db1.body.hotKeys.map(([key]) => key)).toEqual(["mon:db-1"])
     const myId = cli(ports[0], "CLUSTER", "MYID")
     for (const key of keys) {
       const slot = cli(ports[0], "CLUSTER", "KEYSLOT", key)

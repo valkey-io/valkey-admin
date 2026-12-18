@@ -37,7 +37,7 @@ describe("makeNodeFetcher", () => {
     const items = await fetcher.memory()
     expect(items.length).toBeGreaterThan(0)
     expect(new Set(items.map((i) => i.nodeId))).toEqual(new Set([A.nodeId]))
-    expect(items.find((i) => i.row.metric === "keys_count").row.value).toBe(10)
+    expect(items.find((i) => i.row.metric === "keys_count_db0").row.value).toBe(10)
     expect(client.info).toHaveBeenCalledWith({
       sections: ["memory", "keyspace"], route: { type: "routeByAddress", host: "10.0.0.2", port: 7002 },
     })

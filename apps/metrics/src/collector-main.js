@@ -210,6 +210,7 @@ export const runCollector = async (collector) => {
   const retentionDays = Math.max(...cfg.epics.map((e) => e.data_retention_days ?? 0), 1)
   const data = makeNodeData({
     client,
+    clientOf: databaseClients.clientOf,
     isCluster,
     nodeDir: collectors.nodeDir,
     nodeMeta: collectors.nodeMeta,

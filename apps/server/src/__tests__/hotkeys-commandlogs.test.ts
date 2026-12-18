@@ -237,6 +237,7 @@ describe("aggregate replies keep the frontend ids", () => {
       cluster.topology.nodes = COLLECTOR_NODES
     }
     assert.doesNotMatch(query, /source/)
+    assert.match(query, /db=0/)
     const [reply] = messages.filter((m) => m.type === VALKEY.HOTKEYS.hotKeysFulfilled)
     assert.strictEqual(reply.payload.parsedResponse.source, "monitor")
   })

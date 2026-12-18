@@ -61,7 +61,18 @@ allocator_rss_ratio:1.11`}\n${"db0:keys=50,expires=0,avg_ttl=0"}`)
       expect(result.find((r) => r.metric === "peak_allocated")?.value).toBe(1100000)
       expect(result.find((r) => r.metric === "dataset_percentage")?.value).toBe(62.5)
       expect(result.find((r) => r.metric === "fragmentation")?.value).toBe(1.25)
-      expect(result.find((r) => r.metric === "keys_count")?.value).toBe(50)
+      expect(result.find((r) => r.metric === "keys_count_db0")?.value).toBe(50)
+    })
+
+    it("stores the key count of each database, and divides the dataset by the keys of every database", async () => {
+      client.info.mockResolvedValueOnce(
+        "used_memory_dataset:900\r\n# Keyspace\r\ndb0:keys=10,expires=0,avg_ttl=0\r\ndb3:keys=20,expires=1,avg_ttl=0\r\n",
+      )
+      const result = await fetcher.memory()
+      expect(result.find((r) => r.metric === "keys_count_db0")?.value).toBe(10)
+      expect(result.find((r) => r.metric === "keys_count_db3")?.value).toBe(20)
+      expect(result.find((r) => r.metric === "keys_count")).toBeUndefined()
+      expect(result.find((r) => r.metric === "keys_bytes_per_key")?.value).toBe(30)
     })
 
     it("should derive bytes per key when key count is available", async () => {
