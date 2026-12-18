@@ -14,6 +14,22 @@ const primaryPorts = () => cli(bed.clusterPorts[0], "CLUSTER", "NODES").split("\
   .map((line) => Number(line.split(" ")[1].split(":")[1].split("@")[0]))
   .sort((a, b) => a - b)
 
+/**
+ * The port of the primary that serves the slot of `key`. A test bed that
+ * was failed over has its primaries in another order of ports, so a test
+ * cannot assume that the lowest port serves a slot.
+ */
+const primaryPortOf = (key) => {
+  const slot = Number(cli(bed.clusterPorts[0], "CLUSTER", "KEYSLOT", key))
+  const line = cli(bed.clusterPorts[0], "CLUSTER", "NODES").split("\n")
+    .filter((l) => l.includes("master"))
+    .find((l) => l.split(" ").slice(8).some((range) => {
+      const [lo, hi = lo] = range.split("-").map(Number)
+      return slot >= lo && slot <= hi
+    }))
+  return Number(line.split(" ")[1].split(":")[1].split("@")[0])
+}
+
 const monitorConfig = {
   server: { port: 0, data_dir: "/unused" },
   collector: { batch_ms: 200, batch_max: 500 },
@@ -72,7 +88,7 @@ describe.skipIf(!bed)("one shared MONITOR run for a whole cluster", () => {
         execFileSync("valkey-cli", ["-c", "-p", String(bed.clusterPorts[0]), "--user", "alice", "--pass", bed.userPassword,
           "--no-auth-warning", "GET", `mon:${i}`])
       }
-      // `mon:db-1` hashes to the slots of the first primary, which the test reads.
+      // One key in database 1. The test reads it on the primary that serves its slot.
       execFileSync("valkey-cli", ["-c", "-p", String(bed.clusterPorts[0]), "-n", "1", "--user", "alice", "--pass", bed.userPassword,
         "--no-auth-warning", "GET", "mon:db-1"])
       await sleep(300)
@@ -80,10 +96,12 @@ describe.skipIf(!bed)("one shared MONITOR run for a whole cluster", () => {
     await waitFor(() => ports.every((port) => readRows(collector.dataDir, `127-0-0-1-${port}`, "monitor")
       .some((row) => row.args?.[0] === "GET" && String(row.args[1]).startsWith("mon:"))), 15_000, "MONITOR rows on every primary")
 
-    // Wait for a run to end, then read the hot keys of the first primary:
-    // only keys that this primary serves, each counted on its own node.
+    // Wait for a run to end, then read the hot keys of the primary of
+    // `mon:db-1`: only keys that this primary serves, each counted on its own node.
+    const port = primaryPortOf("mon:db-1")
+    expect(ports).toContain(port)
     const hot = await waitFor(async () => {
-      const res = await collector.get(`/nodes/127-0-0-1-${ports[0]}/hot-keys?count=500`)
+      const res = await collector.get(`/nodes/127-0-0-1-${port}/hot-keys?count=500`)
       return res.body.hotKeys?.length > 0 ? res : null
     }, 10_000, "hot keys")
     expect(hot.body).toMatchObject({ monitorRunning: true, startedBy: "alice" })
@@ -91,20 +109,12 @@ describe.skipIf(!bed)("one shared MONITOR run for a whole cluster", () => {
     expect(keys.length).toBeGreaterThan(0)
     // Each row keeps its database, and each database counts apart.
     expect(keys).not.toContain("mon:db-1")
-    const rows = readRows(collector.dataDir, `127-0-0-1-${ports[0]}`, "monitor")
+    const rows = readRows(collector.dataDir, `127-0-0-1-${port}`, "monitor")
     expect(rows.find((row) => row.args?.[1] === "mon:db-1")?.db).toBe(1)
     expect(rows.find((row) => String(row.args?.[1]).startsWith("mon:") && row.args[1] !== "mon:db-1")?.db).toBe(0)
-    const db1 = await collector.get(`/nodes/127-0-0-1-${ports[0]}/hot-keys?count=500&db=1`)
+    const db1 = await collector.get(`/nodes/127-0-0-1-${port}/hot-keys?count=500&db=1`)
     expect(db1.body.hotKeys.map(([key]) => key)).toEqual(["mon:db-1"])
-    const myId = cli(ports[0], "CLUSTER", "MYID")
-    for (const key of keys) {
-      const slot = cli(ports[0], "CLUSTER", "KEYSLOT", key)
-      const ranges = cli(ports[0], "CLUSTER", "NODES").split("\n").find((line) => line.startsWith(myId)).split(" ").slice(8)
-      expect(ranges.some((range) => {
-        const [lo, hi = lo] = range.split("-").map(Number)
-        return Number(slot) >= lo && Number(slot) <= hi
-      }), `${key} in slot ${slot}`).toBe(true)
-    }
+    for (const key of keys) expect(primaryPortOf(key), key).toBe(port)
   }, 60_000)
 
   it("stops for every user, records who stopped it, and closes the MONITOR connections", async () => {
