@@ -26,11 +26,11 @@ import { MonitorNotConfigured, makeMonitorController } from "./monitor/controlle
 import { makeNodeCollectors } from "./node-collectors.js"
 import { maybeStartNodeOtel } from "./otel/exporter.js"
 import { makeTopologyTracker } from "./topology/tracker.js"
-import { MONITOR } from "./utils/constants.js"
+import { KEY_SCAN_EPICS, MONITOR } from "./utils/constants.js"
 import { createLogger } from "./utils/logger.js"
 import { readOrchestratorKey } from "./utils/orchestrator-auth.js"
 import { register } from "./utils/register.js"
-import { COLLECTOR_ENV, createCollectorClient } from "./valkey-client.js"
+import { COLLECTOR_ENV, createCollectorClient, createDatabaseClient } from "./valkey-client.js"
 import { AUTH_FAILED_EXIT_CODE, CollectorAuthError, checkCollectorAuth } from "./collector-auth.js"
 
 const log = createLogger("collector")
@@ -66,7 +66,47 @@ const topologyIntervalMs = (cfg) => {
 /** The settings that `GET /settings` shows. No path and no secret. */
 const effectiveSettings = (cfg) => ({
   epics: Object.fromEntries(cfg.epics.map(({ name, ...fields }) => [name, fields])),
+  databases: cfg.databases,
 })
+
+/**
+ * The clients of the key scan epics, one for each database. Database 0 uses
+ * the main client. The client of another database opens at its first scan,
+ * and opens again after a failed open.
+ */
+const makeDatabaseClients = ({ client, collector, mode }) => {
+  /** db -> Promise of the client */
+  const opened = new Map()
+  const clientOf = (db) => {
+    if (db === 0) return Promise.resolve(client)
+    let pending = opened.get(db)
+    if (!pending) {
+      pending = createDatabaseClient(collector, mode, db).then((dbClient) => {
+        if (collector.auth.type === "gcp-iam") {
+          registerGcpTokenRefresh(dbClient, `collector db ${db}`, collector.tls.enabled, collector.tls.verify, process.env.VALKEY_CA_CERT_PATH)
+        }
+        return dbClient
+      })
+      pending.catch(() => opened.delete(db))
+      opened.set(db, pending)
+    }
+    return pending
+  }
+  const close = async () => {
+    const clients = await Promise.allSettled([...opened.values()])
+    for (const r of clients) {
+      if (r.status !== "fulfilled") continue
+      unregisterGcpTokenRefresh(r.value)
+      r.value.close()
+    }
+  }
+  return { clientOf, close }
+}
+
+/** The `topN` of each key scan epic. */
+const keyScanTopN = (cfg) => Object.fromEntries(cfg.epics
+  .filter((e) => KEY_SCAN_EPICS.includes(e.name) && Number.isInteger(e.topN))
+  .map((e) => [e.name, e.topN]))
 
 /**
  * Run a collector for a cluster or a standalone node.
@@ -119,11 +159,15 @@ export const runCollector = async (collector) => {
   const otel = maybeStartNodeOtel({ cfg, env: process.env, collectorName: collector.name, log: createLogger("otel") })
   // The fetcher reports each node result to the collectors, which are made after it.
   const nodeResults = { report: () => {} }
+  const databaseClients = makeDatabaseClients({ client, collector, mode })
   const fetcher = makeNodeFetcher(client, {
     targets: tracker.targets,
     isCluster,
+    databases: cfg.databases,
+    clientOf: databaseClients.clientOf,
+    topN: keyScanTopN(cfg),
     onInfo: otel?.onInfo,
-    onNodeResult: (nodeId, epic, error) => nodeResults.report(nodeId, epic, error),
+    onNodeResult: (nodeId, epic, error, unavailable) => nodeResults.report(nodeId, epic, error, unavailable),
   })
   const collectors = makeNodeCollectors({ cfg, fetcher })
   nodeResults.report = collectors.onNodeResult
@@ -265,6 +309,7 @@ export const runCollector = async (collector) => {
       topologySub.unsubscribe()
       await stopNdjsonCleaner()
       await collectors.stop()
+      await databaseClients.close()
       await Promise.all([...monitorWriters.values()].map((writer) => writer.close()))
       await otel?.shutdown()
       unregisterGcpTokenRefresh(client)

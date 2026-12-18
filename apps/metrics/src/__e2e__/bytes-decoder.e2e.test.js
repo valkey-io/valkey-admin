@@ -64,7 +64,7 @@ describe.skipIf(!bed)("command logs and scans with a key that is not UTF-8", () 
   })
 
   it("scans big keys, and returns the key with \\x escapes and its size, type and TTL", async () => {
-    const result = await scanBigKeys(client, { scanLimit: 100000, topN: 1000 })
+    const result = await scanBigKeys(client, { topN: 1000 })
     const entry = result.keys.find((key) => key.key === "\\xff\\xfe")
     expect(entry, JSON.stringify(result.keys.map((key) => key.key))).toBeDefined()
     expect(entry.sizeBytes).toBeGreaterThan(2000)

@@ -109,8 +109,25 @@ describe("makeNodeCollectors", () => {
     expect(collectors.epicMeta("memory")).toEqual({ isRunning: true, lastUpdatedAt: 2000, nextCycleAt: 7000 })
     expect(collectors.nodeMeta("a", "memory")).toEqual({ lastUpdatedAt: 2000 })
     collectors.onNodeResult("a", "memory", "timed out")
-    expect(collectors.nodeMeta("a", "memory")).toEqual({ lastUpdatedAt: 2000, error: "timed out" })
+    expect(collectors.nodeMeta("a", "memory")).toEqual({ lastUpdatedAt: 2000, error: "timed out", unavailable: false })
+    collectors.onNodeResult("a", "memory", "slot stats are off", true)
+    expect(collectors.nodeMeta("a", "memory")).toMatchObject({ error: "slot stats are off", unavailable: true })
+    collectors.onNodeResult("a", "memory", null, true)
+    expect(collectors.nodeMeta("a", "memory")).toMatchObject({ error: null, unavailable: false })
     expect(collectors.nodeMeta("__proto__", "memory")).toBeUndefined()
+  })
+
+  it("writes each key scan at once, and does not wait for the first scan at start", async () => {
+    const scanCfg = { ...cfg, epics: [{ name: "bigkeys", poll_ms: 600000 }, { name: "memory", poll_ms: 5000 }] }
+    const bigkeys = vi.fn(() => new Promise(() => {}))
+    const memory = vi.fn(async () => [])
+    const collectors = makeNodeCollectors({ cfg: scanCfg, fetcher: { bigkeys, memory }, makeWriter })
+    await collectors.start()
+    expect(bigkeys).not.toHaveBeenCalled()
+    expect(memory).toHaveBeenCalledTimes(1)
+    const options = (name) => startCollector.mock.calls.find(([o]) => o.name === name)[0]
+    expect(options("bigkeys")).toMatchObject({ pollMs: 600000, batchMax: 1 })
+    expect(options("memory")).toMatchObject({ batchMax: 10 })
   })
 
   it("stops every poller and closes every writer", async () => {

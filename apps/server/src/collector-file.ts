@@ -12,7 +12,7 @@ import fs from "node:fs"
 import path from "node:path"
 import YAML from "yaml"
 import { z } from "zod"
-import { COLLECTOR_NAME_PATTERN, EPIC_FIELD_BOUNDS, EPIC_NAMES, isCollectorName } from "valkey-common"
+import { COLLECTOR_NAME_PATTERN, EPIC_FIELD_BOUNDS, EPIC_NAMES, MAX_COLLECTED_DATABASES, isCollectorName, isDatabaseList } from "valkey-common"
 
 /** Environment variable with the path of the collector file. */
 export const COLLECTORS_FILE_ENV = "VALKEY_ADMIN_COLLECTORS_FILE"
@@ -30,6 +30,8 @@ const epicSettingsSchema = z.strictObject(
 
 const settingsSchema = z.strictObject({
   epics: z.strictObject(Object.fromEntries(EPIC_NAMES.map((name) => [name, epicSettingsSchema.optional()]))).optional(),
+  // The databases that the bigkeys and hotslots epics scan. The default is [0].
+  databases: z.array(z.number()).refine(isDatabaseList, `must be 1 to ${MAX_COLLECTED_DATABASES} different database numbers`).optional(),
 })
 
 const nameSchema = z.string()

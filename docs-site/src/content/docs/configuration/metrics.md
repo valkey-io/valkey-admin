@@ -38,7 +38,7 @@ Each entry in the `epics` array describes one collection stream. The fields belo
 
 | Field | Description | Default |
 |-------|-------------|---------|
-| `name` | The epic's only identifier. It selects the collector implementation, prefixes the NDJSON files written under `DATA_DIR`, and labels the epic in logs and the orchestrator registry. One of `memory`, `cpu`, `slowlog_len`, `commandlog_slow`, `commandlog_large_request`, `commandlog_large_reply`, `monitor`. | required |
+| `name` | The epic's only identifier. It selects the collector implementation, prefixes the NDJSON files written under `DATA_DIR`, and labels the epic in logs and the orchestrator registry. One of `memory`, `cpu`, `slowlog_len`, `commandlog_slow`, `commandlog_large_request`, `commandlog_large_reply`, `monitor`, `bigkeys`, `hotslots`. | required |
 | `poll_ms` | How often (ms) the collector runs. An integer from `1000` to `3600000`. | varies per epic |
 | `data_retention_mb` | Max disk space (MB) this epic's NDJSON files may use. Oldest files are evicted when the budget is exceeded. | `10` |
 | `data_retention_days` | Files older than this are deleted during the daily cleanup sweep. Age is measured from the file's creation time, or from its last write where the filesystem does not record creation time, as in Docker. | `30` |
@@ -62,6 +62,19 @@ To keep more, raise **both** `data_retention_days` and `data_retention_mb` on th
 
 Restart the metrics process for the new values to take effect.
 
+### Key scan fields
+
+These apply only to the `bigkeys` and `hotslots` epics. Each poll scans each database of `settings.databases` in the collector file (default `[0]`) on each collected primary, one database after another. The collector writes each scan at once, with no `batch_ms` wait. A read returns the latest stored scan and sends no command to Valkey.
+
+| Field | Description | Default in `config.yml` |
+|-------|-------------|-------------------------|
+| `topN` | The number of keys that each scan stores for each node and database: the largest keys (`bigkeys`), or the hottest keys of the 50 hottest slots (`hotslots`). An integer from `1` to `500`. The UI and the MCP server never ask for more. | `50` |
+| `poll_ms` | `bigkeys`: `600000` (10 min). `hotslots`: `60000` (1 min). | |
+
+**The cost of a big keys scan.** A `bigkeys` scan reads every key of the database. It sends `MEMORY USAGE`, `TYPE` and `TTL` for each key, plus one `SCAN` for each 500 keys: about 3 commands for each key. On a test node with 1 million small keys, one scan sent 3.0 million commands in about 8 s, and the p99 latency of other clients stayed under 1 ms. At the default `poll_ms`, that is about 5,000 more commands each second, on average. For a node with many keys and few commands each second, set a longer `poll_ms`. A `hotslots` scan reads only the keys of the 50 hottest slots, which costs much less.
+
+A `hotslots` scan needs cluster mode, `cluster-slot-stats-enabled yes` and an LFU `maxmemory-policy` on the node. On a node without them, the collector records the reason and sends no scan.
+
 ### Monitor-only fields
 
 These apply only to the epic named `monitor` and control the `MONITOR`-based hot keys sampling cycle:
@@ -82,6 +95,7 @@ One collector process covers a whole cluster or one standalone node. It reads th
 - Sends one `INFO` for each epic to each collected node. With the default settings, each primary gets 2 `INFO` calls for each 5 s, and one node gets 1 `CLUSTER SHARDS`.
 - Writes the data of each node to `DATA_DIR/<nodeId>/`. `<nodeId>` is the node address, `<host>-<port>` with each other character changed to `-`.
 - Serves the data of each node under `/nodes/<nodeId>/`, and the topology at `/topology`.
+- Scans big keys and hot keys from hot slots on the `bigkeys` and `hotslots` schedules, for each database of `settings.databases`. The client of a database other than 0 is a separate client with that database, named `valkey_admin_collector_<name>_db<N>`. The collector never sends `SELECT` on its main client.
 - Runs one shared MONITOR run on all collected nodes. `POST /monitor/start` and `POST /monitor/stop` take the Valkey user name of the user who starts or stops it, and `GET /monitor` shows who started and stopped the last run, and when. Each run opens a new MONITOR connection to each node with the collector account, and repeats every `monitoringInterval` until a user stops it.
 - Runs the access check for one user connection: `POST /bind` finds the client name of the user's client on the collected nodes, and `POST /access` checks the commands of a page with `ACL DRYRUN`, and the key rules with `ACL GETUSER`. For the `nodeDashboard` page, a `nodeId` in the body limits both rounds to that node. The client name is sent only in the request body. The reply has no client name and no password hash.
 - Serves its effective settings at `GET /settings`, read only. Nothing in the UI changes them.

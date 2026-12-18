@@ -103,6 +103,24 @@ describe("config", () => {
       const { getConfig } = await import("./config.js")
       expect(() => getConfig()).toThrow(/VALKEY_ADMIN_COLLECTOR_SETTINGS/)
     })
+
+    it("scans database 0 when the settings name no databases, else the listed databases", async () => {
+      YAML.parse.mockReturnValue(structuredClone(base))
+      const { getConfig } = await import("./config.js")
+      expect(getConfig().databases).toEqual([0])
+      vi.resetModules()
+      YAML.parse.mockReturnValue(structuredClone(base))
+      cleanupEnv = mockEnv({ VALKEY_ADMIN_COLLECTOR_SETTINGS: JSON.stringify({ databases: [2, 0] }) })
+      const again = await import("./config.js")
+      expect(again.getConfig().databases).toEqual([2, 0])
+    })
+
+    it("refuses a databases list that is not valid", async () => {
+      YAML.parse.mockReturnValue(structuredClone(base))
+      cleanupEnv = mockEnv({ VALKEY_ADMIN_COLLECTOR_SETTINGS: JSON.stringify({ databases: [1, 1] }) })
+      const { getConfig } = await import("./config.js")
+      expect(() => getConfig()).toThrow(/databases/)
+    })
   })
 
   describe("loadConfig", () => {

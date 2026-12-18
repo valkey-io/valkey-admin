@@ -102,7 +102,7 @@ export const hotKeysRequested = withDeps<Deps, void>(
 
     let reads
     try {
-      reads = await readHotKeys(gate.handle, ownerState!, connectionId, { ...(useHotSlots ? { useHotSlots: "true" } : {}), count })
+      reads = await readHotKeys(gate.handle, ownerState!, connectionId, { ...(useHotSlots ? { source: "hotSlots" } : {}), count })
     } catch (error) {
       sendHotKeysError(ws, standaloneNodeId, error, clusterId)
       return

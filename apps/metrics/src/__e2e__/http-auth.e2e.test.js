@@ -73,7 +73,7 @@ const ROUTES = [
   ["GET", () => `/nodes/${NODE()}/memory`, "since=1"],
   ["GET", () => `/nodes/${NODE()}/cpu`, "since=1"],
   ["GET", () => `/nodes/${NODE()}/info`, ""],
-  ["GET", () => `/nodes/${NODE()}/big-keys`, "scanLimit=10"],
+  ["GET", () => `/nodes/${NODE()}/big-keys`, "db=0"],
   ["GET", () => `/nodes/${NODE()}/commandlog`, "type=slow&count=5"],
   ["GET", () => `/nodes/${NODE()}/slowlog_len`, ""],
   ["GET", () => `/nodes/${NODE()}/hot-keys`, "count=5"],

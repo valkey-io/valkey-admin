@@ -1,7 +1,12 @@
 import * as R from "ramda"
 import { Decoder, InfoOptions } from "@valkey/valkey-glide"
-import { NONCE_IN_TEXT, NONCE_PREFIX } from "valkey-common"
-import { COMMANDLOG_LARGE_REQUEST, COMMANDLOG_SLOW, COMMANDLOG_TYPE, COMMANDLOG_LARGE_REPLY, CPU, MEMORY } from "../utils/constants.js"
+import { NONCE_IN_TEXT, NONCE_PREFIX, isLfuPolicy } from "valkey-common"
+import { calculateHotKeysFromHotSlots } from "../analyzers/calculate-hot-keys.js"
+import { enrichHotKeys } from "../analyzers/enrich-hot-keys.js"
+import { scanBigKeys } from "../analyzers/scan-big-keys.js"
+import {
+  BIGKEYS, COMMANDLOG_LARGE_REQUEST, COMMANDLOG_SLOW, COMMANDLOG_TYPE, COMMANDLOG_LARGE_REPLY, CPU, DEFAULT_TOP_N, HOTSLOTS, MEMORY
+} from "../utils/constants.js"
 import {
   parseCommandLogs,
   parseInfo,
@@ -9,8 +14,9 @@ import {
   parseKeyspace,
   toFiniteNumber
 } from "../utils/helpers.js"
+import { FeatureUnavailable } from "../utils/errors.js"
 import { createLogger } from "../utils/logger.js"
-import { toDisplayText } from "../utils/valkey-bytes.js"
+import { toDisplayKey, toDisplayText } from "../utils/valkey-bytes.js"
 import { pollInfo } from "./poll-info.js"
 
 // todo a proper schema; all this parsing logic with `kv` and `kvPairsToRows` feels extremely fragile
@@ -71,6 +77,9 @@ const toStoredText = (value) => maskClientNames(toDisplayText(value))
 const commandLogRow = (epic, type, entries) =>
   ({ ts: Date.now(), metric: epic, values: parseCommandLogs(entries, type, toStoredText) })
 
+/** Whether `INFO memory` has an LFU `maxmemory-policy`, which `OBJECT FREQ` needs. */
+const hasLfuPolicy = (raw) => isLfuPolicy(parseInfo(raw).maxmemory_policy)
+
 /**
  * The fetchers of a collector for many nodes.
  *
@@ -79,25 +88,34 @@ const commandLogRow = (epic, type, entries) =>
  * back: INFO goes through `pollInfo`, and the other commands through
  * `Promise.allSettled`. A failed node is logged once until it answers again.
  *
+ * The key scan epics (`bigkeys`, `hotslots`) scan each database of
+ * `databases`, one after another on each node, with the client of that
+ * database. They store one row for each node and database.
+ *
  * @param {object} client - a `GlideClusterClient`, or a `GlideClient` for a standalone seed
  * @param {object} options
  * @param {() => { nodeId: string, host: string, port: number }[]} options.targets
  * @param {boolean} options.isCluster - send each command with `routeByAddress`
+ * @param {number[]} [options.databases] - the databases of the key scan epics
+ * @param {(db: number) => Promise<object>} [options.clientOf] - the client of a database
+ * @param {Record<string, number>} [options.topN] - the stored keys of each key scan epic
  * @param {(target, kind: string, data: object) => void} [options.onInfo] - the OTel hook
- * @param {(nodeId: string, epic: string, error: string | null) => void} [options.onNodeResult]
+ * @param {(nodeId: string, epic: string, error: string | null, unavailable?: boolean) => void} [options.onNodeResult]
  */
-export const makeNodeFetcher = (client, { targets, isCluster, onInfo, onNodeResult }) => {
+export const makeNodeFetcher = (client, {
+  targets, isCluster, databases = [0], clientOf = async () => client, topN = {}, onInfo, onNodeResult,
+}) => {
   const failing = new Set()
 
-  const report = (epic, nodeId, error) => {
+  const report = (epic, nodeId, error, unavailable = false) => {
     const id = `${epic}|${nodeId}`
     if (error === null) {
       failing.delete(id)
     } else if (!failing.has(id)) {
       failing.add(id)
-      log.warn(`[${epic}] ${nodeId} failed: ${error}`)
+      log.warn(`[${epic}] ${nodeId} ${unavailable ? "is skipped" : "failed"}: ${error}`)
     }
-    onNodeResult?.(nodeId, epic, error)
+    onNodeResult?.(nodeId, epic, error, unavailable)
   }
 
   const notify = (target, kind, buildData) => {
@@ -134,12 +152,46 @@ export const makeNodeFetcher = (client, { targets, isCluster, onInfo, onNodeResu
     const settled = await Promise.allSettled(list.map(run))
     return list.flatMap((target, i) => {
       if (settled[i].status === "rejected") {
-        report(epic, target.nodeId, settled[i].reason?.message ?? String(settled[i].reason))
+        const { reason } = settled[i]
+        report(epic, target.nodeId, reason?.message ?? String(reason), reason instanceof FeatureUnavailable)
         return []
       }
       report(epic, target.nodeId, null)
       return settled[i].value.map((row) => ({ nodeId: target.nodeId, row }))
     })
+  }
+
+  /**
+   * One row for each database, one database after another, so a node gets
+   * one scan at a time. A database that fails gives a row with its error, and
+   * the other databases still get their scan. When every database fails, the
+   * node fails.
+   */
+  const eachDatabase = async (scan) => {
+    const rows = []
+    const errors = []
+    for (const db of databases) {
+      try {
+        rows.push({ db, ...await scan(await clientOf(db)) })
+      } catch (err) {
+        if (err instanceof FeatureUnavailable) throw err
+        errors.push(err)
+        rows.push({ ts: Date.now(), db, error: err?.message ?? String(err) })
+      }
+    }
+    // No database answered: the node failed.
+    if (errors.length === databases.length) throw errors[0]
+    return rows
+  }
+
+  const hotSlots = (target) => {
+    if (!isCluster) throw new FeatureUnavailable("the node is not in cluster mode")
+    const route = routeFor(target).route
+    return async (dbClient) => {
+      const hotKeys = await calculateHotKeysFromHotSlots(dbClient, { count: topN[HOTSLOTS] ?? DEFAULT_TOP_N, route })
+        .then(enrichHotKeys(dbClient, { route }))
+      return { ts: Date.now(), hotKeys: hotKeys.map(([key, ...rest]) => [toDisplayKey(key), ...rest]) }
+    }
   }
 
   return {
@@ -162,5 +214,22 @@ export const makeNodeFetcher = (client, { targets, isCluster, onInfo, onNodeResu
       )
       return [commandLogRow(epic, type, entries)]
     })])),
+
+    // Every key of each database: `MEMORY USAGE`, `TYPE` and `TTL` for each key.
+    [BIGKEYS]: () => perTarget(BIGKEYS, (target) => eachDatabase(async (dbClient) => {
+      const { keys, scanned, totalKeys, scannedAt } = await scanBigKeys(dbClient, {
+        topN: topN[BIGKEYS] ?? DEFAULT_TOP_N, route: routeFor(target).route,
+      })
+      return { ts: scannedAt, keys, scanned, totalKeys }
+    })),
+
+    // The keys of the hottest slots by CPU. The node needs slot stats and an LFU policy.
+    [HOTSLOTS]: () => perTarget(HOTSLOTS, async (target) => {
+      const scan = hotSlots(target)
+      const memory = (await pollInfo(client, [target], [InfoOptions.Memory])).get(`${target.host}:${target.port}`)
+      if (memory instanceof Error) throw memory
+      if (!hasLfuPolicy(String(memory))) throw new FeatureUnavailable("maxmemory-policy is not an LFU policy on this node")
+      return eachDatabase(scan)
+    }),
   }
 }

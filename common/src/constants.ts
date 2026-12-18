@@ -288,6 +288,8 @@ export const EPIC_FIELD_BOUNDS = {
   poll_ms: { min: 1_000, max: 3_600_000 },
   data_retention_mb: { min: 1, max: 10_240 },
   data_retention_days: { min: 1, max: 365 },
+  // The keys that the bigkeys and hotslots epics store for each node and database.
+  topN: { min: 1, max: 500 },
 } as const
 
 export type EndpointType = "node" | "cluster-endpoint"

@@ -1,7 +1,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert"
 import {
-  NODE_PAGES, NONCE_IN_TEXT, NONCE_PATTERN, NONCE_PREFIX, PAGE_FEATURES, isAccessPage, isNonce
+  MAX_COLLECTED_DATABASES, NODE_PAGES, NONCE_IN_TEXT, NONCE_PATTERN, NONCE_PREFIX, PAGE_FEATURES, isAccessPage, isDatabaseList, isNonce
 } from "../collector-access"
 
 const NONCE = `${NONCE_PREFIX}${"0a".repeat(12)}`
@@ -25,5 +25,14 @@ describe("collector access vocabulary", () => {
     assert.strictEqual(isAccessPage("dashboard"), false)
     assert.strictEqual(isAccessPage("__proto__"), false)
     assert.deepStrictEqual([...NODE_PAGES], ["nodeDashboard"])
+  })
+
+  it("accepts a databases list of 1 to 16 different database numbers", () => {
+    assert.ok(isDatabaseList([0]))
+    assert.ok(isDatabaseList([3, 0]))
+    assert.ok(isDatabaseList(Array.from({ length: MAX_COLLECTED_DATABASES }, (_, i) => i)))
+    for (const bad of [[], [0, 0], [-1], [1.5], ["1"], null, "0", Array.from({ length: MAX_COLLECTED_DATABASES + 1 }, (_, i) => i)]) {
+      assert.strictEqual(isDatabaseList(bad), false, JSON.stringify(bad))
+    }
   })
 })

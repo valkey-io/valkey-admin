@@ -62,6 +62,8 @@ export const fastConfig = (pollMs = 1000) => ({
     { name: "commandlog_slow", poll_ms: pollMs, data_retention_mb: 5, data_retention_days: 5 },
     { name: "commandlog_large_reply", poll_ms: pollMs, data_retention_mb: 5, data_retention_days: 5 },
     { name: "commandlog_large_request", poll_ms: pollMs, data_retention_mb: 5, data_retention_days: 5 },
+    { name: "bigkeys", poll_ms: pollMs, topN: 500, data_retention_mb: 5, data_retention_days: 5 },
+    { name: "hotslots", poll_ms: pollMs, topN: 50, data_retention_mb: 5, data_retention_days: 5 },
     {
       name: "monitor", monitoringDuration: 10000, monitoringInterval: 10000, maxCommandsPerRun: 1000000,
       cutoffFrequency: 1, data_retention_mb: 12, data_retention_days: 5,

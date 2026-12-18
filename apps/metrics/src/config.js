@@ -3,6 +3,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { mergeDeepLeft } from "ramda"
 import YAML from "yaml"
+import { DEFAULT_COLLECTED_DATABASES, isDatabaseList } from "valkey-common"
 import { EPIC_FIELD_BOUNDS } from "../../../common/src/constants.js"
 import { isValidPollMs } from "./config-schema.js"
 import { EPIC_KINDS, EPIC_NAME_PATTERN, MONITOR } from "./utils/constants.js"
@@ -82,6 +83,25 @@ const withValidPollMs = (epics) => epics.flatMap((epic) => {
 /** The `settings` block of one collector file entry, as JSON. The server sets it. */
 export const COLLECTOR_SETTINGS_ENV = "VALKEY_ADMIN_COLLECTOR_SETTINGS"
 
+const parseCollectorSettings = (raw) => {
+  if (raw === undefined) return {}
+  try {
+    return JSON.parse(raw) ?? {}
+  } catch {
+    throw new Error(`${COLLECTOR_SETTINGS_ENV} is not valid JSON`)
+  }
+}
+
+/**
+ * The databases that the bigkeys and hotslots epics scan. The server checked
+ * the list, so a list that is not valid here is a bug: it stops the collector.
+ */
+const collectedDatabases = (settings) => {
+  if (settings.databases === undefined) return [...DEFAULT_COLLECTED_DATABASES]
+  if (!isDatabaseList(settings.databases)) throw new Error(`${COLLECTOR_SETTINGS_ENV} has a databases list that is not valid`)
+  return [...settings.databases]
+}
+
 /**
  * Merge the collector file settings onto the epics of `config.yml`.
  *
@@ -90,14 +110,7 @@ export const COLLECTOR_SETTINGS_ENV = "VALKEY_ADMIN_COLLECTOR_SETTINGS"
  * The epic names and field names are read through `Object.hasOwn` checks
  * against known lists, so no name from the block becomes an object key.
  */
-const mergeCollectorSettings = (epics, raw) => {
-  if (raw === undefined) return epics
-  let parsed
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    throw new Error(`${COLLECTOR_SETTINGS_ENV} is not valid JSON`)
-  }
+const mergeCollectorSettings = (epics, parsed) => {
   const patches = parsed?.epics
   if (patches === undefined) return epics
   if (patches === null || typeof patches !== "object" || Array.isArray(patches)) {
@@ -136,10 +149,12 @@ const loadConfig = () => {
     }
   }
   if (!Array.isArray(cfg.epics)) cfg.epics = []
+  const settings = parseCollectorSettings(process.env[COLLECTOR_SETTINGS_ENV])
   cfg.epics = mergeCollectorSettings(
     withValidPollMs(validEpics(cfg.epics)).map((e) => ({ ...EPIC_DEFAULTS, ...e })),
-    process.env[COLLECTOR_SETTINGS_ENV],
+    settings,
   )
+  cfg.databases = collectedDatabases(settings)
 
   if (process.env.PORT) cfg.server.port = Number(process.env.PORT)
   if (process.env.DATA_DIR) cfg.server.data_dir = process.env.DATA_DIR

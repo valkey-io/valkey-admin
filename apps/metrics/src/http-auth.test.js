@@ -51,7 +51,7 @@ const ROUTES = [
   { method: "GET", path: "/memory", query: "since=1&maxPoints=60" },
   { method: "GET", path: "/cpu", query: "since=1" },
   { method: "GET", path: "/info" },
-  { method: "GET", path: "/big-keys", query: "scanLimit=10&topN=5" },
+  { method: "GET", path: "/big-keys", query: "db=0" },
   { method: "GET", path: "/commandlog", query: "type=slow&count=10" },
   { method: "GET", path: "/slowlog_len" },
   { method: "GET", path: "/monitor", query: "action=status" },

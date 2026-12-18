@@ -41,8 +41,8 @@ describe("makeNodeFetcher", () => {
     expect(client.info).toHaveBeenCalledWith({
       sections: ["memory", "keyspace"], route: { type: "routeByAddress", host: "10.0.0.2", port: 7002 },
     })
-    expect(onNodeResult).toHaveBeenCalledWith(A.nodeId, "memory", null)
-    expect(onNodeResult).toHaveBeenCalledWith(B.nodeId, "memory", "timed out")
+    expect(onNodeResult).toHaveBeenCalledWith(A.nodeId, "memory", null, false)
+    expect(onNodeResult).toHaveBeenCalledWith(B.nodeId, "memory", "timed out", false)
   })
 
   it("sends one INFO memory keyspace and one INFO cpu to each node", async () => {

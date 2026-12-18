@@ -79,7 +79,11 @@ const collectorCredentials = async ({ auth, tls }, caCertPath) => {
  *
  * @returns {Promise<{ client: GlideClient | GlideClusterClient, mode: "cluster" | "standalone" }>}
  */
-export const createCollectorClient = async (collector) => {
+/**
+ * The Glide options of a collector client. `clientName` is the collector
+ * name, with `_db<N>` for the client of database N.
+ */
+const clientOptions = async (collector, databaseId) => {
   const { name, seed, tls } = collector
   const caCertPath = process.env.VALKEY_CA_CERT_PATH
   // IAM credentials go only over a verified channel; same rule as the server.
@@ -91,18 +95,25 @@ export const createCollectorClient = async (collector) => {
       : caCertPath
         ? { rootCertificates: readFileSync(caCertPath) }
         : undefined
-  const options = {
+  return {
     addresses: [{ host: seed.host, port: seed.port }],
     credentials: await collectorCredentials(collector, caCertPath),
     useTLS: tls.enabled,
     clientInfoTag,
-    clientName: `valkey_admin_collector_${name}`,
+    clientName: databaseId === undefined ? `valkey_admin_collector_${name}` : `valkey_admin_collector_${name}_db${databaseId}`,
     requestTimeout: 2000,
+    ...(databaseId !== undefined && { databaseId }),
     advancedConfiguration: {
       ...(tlsAdvancedConfiguration && { tlsAdvancedConfiguration }),
       connectionTimeout: 30000,
     },
   }
+}
+
+const CLUSTER_CHECKS = { periodicChecks: { duration_in_sec: 10 } }
+
+export const createCollectorClient = async (collector) => {
+  const options = await clientOptions(collector)
 
   const seedClient = await GlideClient.createClient({ ...options, nodeDiscoveryMode: NodeDiscoveryMode.Static })
   let clusterEnabled
@@ -114,8 +125,21 @@ export const createCollectorClient = async (collector) => {
   }
   if (!clusterEnabled) return { client: seedClient, mode: "standalone" }
   seedClient.close()
-  return {
-    client: await GlideClusterClient.createClient({ ...options, periodicChecks: { duration_in_sec: 10 } }),
-    mode: "cluster",
-  }
+  return { client: await GlideClusterClient.createClient({ ...options, ...CLUSTER_CHECKS }), mode: "cluster" }
+}
+
+/**
+ * Open a collector client for one database other than 0, in the mode of the
+ * main client. Glide selects the database on each connection with
+ * `databaseId`, so the main client never gets `SELECT`: a `SELECT` stays on
+ * that connection, and every other epic would read the wrong database.
+ *
+ * GCP IAM tokens expire, so the caller registers the new client for the
+ * token refresh, as for the main client.
+ */
+export const createDatabaseClient = async (collector, mode, databaseId) => {
+  const options = await clientOptions(collector, databaseId)
+  return mode === "cluster"
+    ? GlideClusterClient.createClient({ ...options, ...CLUSTER_CHECKS })
+    : GlideClient.createClient({ ...options, nodeDiscoveryMode: NodeDiscoveryMode.Static })
 }

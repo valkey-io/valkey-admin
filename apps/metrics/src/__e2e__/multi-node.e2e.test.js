@@ -81,6 +81,7 @@ describe.skipIf(!bed)("one collector for a whole cluster", () => {
 
     afterAll(async () => { await collector?.stop() })
 
+    // The hotslots epic adds 1 INFO memory to each primary for each 60 s, so the bound has 1 more call.
     it("sends at most 2 INFO calls to each primary and 1 CLUSTER SHARDS for each 5 s", async () => {
       collector = await startMultiNodeCollector({ name: "load", seedPort: bed.clusterPorts[0], password: bed.collectorPassword })
       await waitFor(async () => layout.every((p) => readRows(collector.dataDir, nodeIdOf(p.port), "memory").length > 0), 30_000, "first rows")
@@ -95,7 +96,7 @@ describe.skipIf(!bed)("one collector for a whole cluster", () => {
       for (const { port } of layout) {
         // The first INFO commandstats read of this test is also an INFO call.
         const info = after.get(port).info - before.get(port).info - 1
-        expect(info, `INFO calls on ${port}`).toBeLessThanOrEqual(2 * (windows + 1))
+        expect(info, `INFO calls on ${port}`).toBeLessThanOrEqual(2 * (windows + 1) + 1)
         expect(info, `INFO calls on ${port}`).toBeGreaterThanOrEqual(2 * (windows - 2))
       }
       const shards = allPorts.reduce((sum, port) => sum + after.get(port).shards - before.get(port).shards, 0)
@@ -105,6 +106,33 @@ describe.skipIf(!bed)("one collector for a whole cluster", () => {
         expect(after.get(port).info - before.get(port).info - 1, `INFO calls on replica ${port}`).toBe(0)
       }
     }, 90_000)
+  })
+
+  describe("key scans are stored, and a read sends no command", () => {
+    let collector
+
+    afterAll(async () => { await collector?.stop() })
+
+    it("scans each listed database once for each poll_ms, and a read sends no SCAN", async () => {
+      const config = fastConfig(1000)
+      config.epics = config.epics.map((e) => (e.name === "bigkeys" ? { ...e, poll_ms: 3_600_000 } : e))
+      collector = await startMultiNodeCollector({
+        name: "scans", seedPort: bed.clusterPorts[0], password: bed.collectorPassword, config,
+        env: { VALKEY_ADMIN_COLLECTOR_SETTINGS: JSON.stringify({ databases: [0, 2] }) },
+      })
+      await waitFor(() => layout.every(({ port }) => {
+        const rows = readRows(collector.dataDir, nodeIdOf(port), "bigkeys")
+        return rows.some((r) => r.db === 0) && rows.some((r) => r.db === 2)
+      }), 30_000, "a scan of database 0 and 2 on every primary")
+      const scans = () => layout.map(({ port }) => cli(port, "INFO", "commandstats").split("\n")
+        .find((l) => l.startsWith("cmdstat_scan:"))?.match(/calls=(\d+)/)?.[1])
+      const before = scans()
+      for (let i = 0; i < 3; i++) {
+        const { body } = await collector.get("/cluster/big-keys?db=2")
+        for (const r of body.nodeResults) expect(r.data).toMatchObject({ db: 2, keys: [], totalKeys: 0 })
+      }
+      expect(scans()).toEqual(before)
+    }, 60_000)
   })
 
   describe("collection, routes and topology changes", () => {
@@ -158,8 +186,10 @@ describe.skipIf(!bed)("one collector for a whole cluster", () => {
       expect((await collector.get("/memory")).status).toBe(404)
     })
 
-    it("returns big keys from every primary, each from its own node", async () => {
-      const { status, body } = await collector.get("/cluster/big-keys?scanLimit=1000&topN=500")
+    it("returns big keys from every primary, each from its own node, from stored scans", async () => {
+      await waitFor(() => layout.every(({ port }) =>
+        readRows(collector.dataDir, nodeIdOf(port), "bigkeys").some((r) => r.db === 0 && r.keys?.length > 0)), 15_000, "big keys rows")
+      const { status, body } = await collector.get("/cluster/big-keys?db=0")
       expect(status).toBe(200)
       expect(body.nodeResults.map((r) => r.nodeId).sort()).toEqual(layout.map((p) => nodeIdOf(p.port)).sort())
       const keySets = body.nodeResults.map((r) => {
@@ -170,6 +200,13 @@ describe.skipIf(!bed)("one collector for a whole cluster", () => {
       const all = keySets.flatMap((set) => [...set])
       expect(new Set(all).size).toBe(all.length)
       expect(all.length).toBe(300)
+      for (const r of body.nodeResults) expect(r.data).toMatchObject({ db: 0, maxTopN: 500, intervalMs: 1000, scanned: r.data.totalKeys })
+    })
+
+    it("refuses a database that the collector does not scan", async () => {
+      const { status, body } = await collector.get("/cluster/big-keys?db=1")
+      expect(status).toBe(200)
+      for (const r of body.nodeResults) expect(r).toMatchObject({ success: false, message: "database 1 is not collected" })
     })
 
     it("returns hot keys from the hot slots of every primary", async () => {
@@ -186,16 +223,27 @@ describe.skipIf(!bed)("one collector for a whole cluster", () => {
         for (let round = 0; round < 3; round++) {
           for (let i = 0; i < 300; i++) execFileSync("valkey-cli", ["-c", "-p", String(bed.clusterPorts[0]), "--user", "alice", "--pass", bed.userPassword, "--no-auth-warning", "GET", `key:${i}`])
         }
-        const { status, body } = await collector.get("/cluster/hot-keys?useHotSlots=true&count=50")
+        const read = () => collector.get("/cluster/hot-keys?source=hotSlots&db=0")
+        const { status, body } = await waitFor(async () => {
+          const reply = await read()
+          return reply.body.nodeResults?.every((r) => r.data?.hotKeys?.length > 0) ? reply : null
+        }, 15_000, "stored hot slot scans")
         expect(status).toBe(200)
         expect(body.nodeResults).toHaveLength(3)
         const keySets = body.nodeResults.map((r) => {
           expect(r.success, r.message).toBe(true)
-          expect(r.data.hotKeys.length, r.nodeId).toBeGreaterThan(0)
+          expect(r.data).toMatchObject({ source: "hotSlots", db: 0, maxTopN: 50 })
           return r.data.hotKeys.map(([key]) => key)
         })
         const all = keySets.flat()
         expect(new Set(all).size).toBe(all.length)
+        // With slot stats off, each node answers the reason, not an error.
+        for (const { port } of layout) cli(port, "CONFIG", "SET", "cluster-slot-stats-enabled", "no")
+        const off = await waitFor(async () => {
+          const reply = await read()
+          return reply.body.nodeResults?.every((r) => r.data?.unavailable) ? reply : null
+        }, 15_000, "unavailable after slot stats off")
+        for (const r of off.body.nodeResults) expect(r.data.unavailable).toBe("cluster-slot-stats-enabled is not yes on this node")
       } finally {
         for (const { port, policy, stats } of saved) {
           cli(port, "CONFIG", "SET", "maxmemory-policy", policy)
@@ -304,7 +352,22 @@ describe.skipIf(!bed)("one collector for a standalone node", () => {
     const { status, body } = await collector.get("/settings")
     expect(status).toBe(200)
     expect(body.epics.memory).toMatchObject({ poll_ms: 1000 })
+    expect(body.databases).toEqual([0])
     expect(JSON.stringify(body)).not.toContain(collector.dataDir)
+  })
+
+  it("stores big keys, and records hot slots as unavailable on a standalone node", async () => {
+    const node = nodeIdOf(bed.standalonePort)
+    await waitFor(() => readRows(collector.dataDir, node, "bigkeys").length > 0, 15_000, "standalone big keys")
+    const big = await collector.get(`/nodes/${node}/big-keys?db=0`)
+    expect(big.status).toBe(200)
+    expect(big.body).toMatchObject({ db: 0, nodeId: node })
+    expect(big.body.scannedAt).toBeGreaterThan(0)
+    const hot = await waitFor(async () => {
+      const reply = await collector.get(`/nodes/${node}/hot-keys?source=hotSlots&db=0`)
+      return reply.body.unavailable ? reply : null
+    }, 15_000, "hot slots unavailable")
+    expect(hot.body.unavailable).toBe("the node is not in cluster mode")
   })
 })
 

@@ -4,13 +4,13 @@ import { toDisplayKey, toDisplayText } from "../utils/valkey-bytes.js"
 import { VALKEY_CLIENT } from "../../../../common/src/constants.js"
 
 /**
- * Scan one node for its largest keys.
+ * Scan one node for its largest keys: every key of the client's database.
  *
  * With `route`, the client is a cluster client: every command and batch goes
  * to that node, and the batches are `ClusterBatch`. With no route, the client
  * is a standalone client.
  */
-export const scanBigKeys = async (client, { scanLimit = 10000, topN = 50, batchSize = VALKEY_CLIENT.PIPELINE_CHUNK_SIZE, route } = {}) => {
+export const scanBigKeys = async (client, { topN = 50, batchSize = VALKEY_CLIENT.PIPELINE_CHUNK_SIZE, route } = {}) => {
   const heap = new Heap((a, b) => a.sizeBytes - b.sizeBytes)
   const routed = route ? { route } : {}
   const newBatch = () => (route ? new ClusterBatch(false) : new Batch(false))
@@ -53,8 +53,7 @@ export const scanBigKeys = async (client, { scanLimit = 10000, topN = 50, batchS
 
       scanned++
     }
-    // scanLimit controls how many keys are scanned, not how many are returned
-  } while (cursor !== "0" && scanned < scanLimit)
+  } while (cursor !== "0")
 
   // topN keys returned in descending order of sizeBytes
   const topKeys = heap.toArray().sort((a, b) => b.sizeBytes - a.sizeBytes)

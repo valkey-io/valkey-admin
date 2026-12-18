@@ -28,9 +28,11 @@ collectors:
       username: va_collector
       passwordFile: /run/secrets/va-collector-prod
     settings:
+      databases: [0, 1]
       epics:
         memory: { poll_ms: 5000, data_retention_mb: 15, data_retention_days: 5 }
         monitor: { monitoringDuration: 10000, monitoringInterval: 10000, maxCommandsPerRun: 1000000 }
+        bigkeys: { poll_ms: 600000, topN: 50 }
   - name: cache
     seed: { host: cache.example.internal, port: 6380 }
     tls: { enabled: true }
@@ -49,6 +51,7 @@ collectors:
 | `auth.passwordEnv` | `password`: one of the two | The name of an environment variable that holds the password |
 | `auth.region`, `auth.replicationGroupId` | `iam`: yes | The AWS region and the ElastiCache replication group |
 | `settings.epics.<epic>` | No | Collection settings for one epic. The epics and the bounds are the same as in [Metrics: Per-Epic Settings](/configuration/metrics/#per-epic-settings). |
+| `settings.databases` | No | The databases that the `bigkeys` and `hotslots` epics scan: 1 to 16 different database numbers. Default `[0]`. Each database other than 0 opens one more collector client, which is 2 more connections on each node. A connection to a database that is not in the list shows the `not-collected` state for big keys and hot keys from hot slots. |
 
 ## Collector account
 
@@ -69,7 +72,7 @@ ACL SETUSER va_collector on >PASSWORD resetkeys %R~* resetchannels -@all
 | `cluster\|slots`, `cluster\|shards` | Read the topology, and follow failover and scale-out |
 | `cluster\|slot-stats` | Hot keys from hot slots |
 | `commandlog\|get` | Command logs |
-| `memory\|stats`, `memory\|usage`, `scan`, `dbsize`, `type`, `ttl`, `object\|freq`, `select` | Node dashboard data, big keys and hot key details. `%R~*` gives read-only access to the key names, and no `GET`. |
+| `memory\|stats`, `memory\|usage`, `scan`, `dbsize`, `type`, `ttl`, `object\|freq`, `select` | Node dashboard data, big keys and hot key details. `%R~*` gives read-only access to the key names, and no `GET`. The client of each database in `settings.databases` other than 0 sends `select` once, when it connects. |
 | `monitor` | Hot keys from MONITOR |
 | `client\|list`, `acl\|dryrun`, `acl\|getuser` | The access check of each user (below) |
 

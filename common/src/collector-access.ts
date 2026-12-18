@@ -59,6 +59,21 @@ export const COLLECTOR_AUTH_FAILED_EXIT_CODE = 78
 /** The collection streams of a collector, one name for each kind of data. */
 export const EPIC_NAMES = [
   "memory", "cpu", "slowlog_len", "commandlog_slow", "commandlog_large_reply", "commandlog_large_request", "monitor",
+  "bigkeys", "hotslots",
 ] as const
 
 export type EpicName = (typeof EPIC_NAMES)[number]
+
+/** The databases that a collector scans for big keys and hot keys, when its file names none. */
+export const DEFAULT_COLLECTED_DATABASES: readonly number[] = [0]
+
+/** The most databases that one collector scans. Each database other than 0 opens one more client. */
+export const MAX_COLLECTED_DATABASES = 16
+
+/** A valid `settings.databases` list: 1 to 16 different database numbers. */
+export const isDatabaseList = (value: unknown): value is number[] =>
+  Array.isArray(value)
+  && value.length >= 1
+  && value.length <= MAX_COLLECTED_DATABASES
+  && value.every((db) => Number.isInteger(db) && db >= 0)
+  && new Set(value).size === value.length

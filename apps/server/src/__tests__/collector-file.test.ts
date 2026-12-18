@@ -125,6 +125,22 @@ describe("parseCollectorFile", () => {
     assertInvalid(withEntry({ settings: { epics: JSON.parse("{\"__proto__\": {\"poll_ms\": 5000}}") } }), /__proto__/)
   })
 
+  it("accepts the key scan epics with a topN, and the databases to scan", () => {
+    const [entry] = parseCollectorFile(withEntry({
+      settings: { databases: [0, 3], epics: { bigkeys: { poll_ms: 600000, topN: 100 }, hotslots: { topN: 500 } } },
+    }), "/etc/collectors.yml")
+    assert.deepStrictEqual(entry.settings?.databases, [0, 3])
+    assert.strictEqual(entry.settings?.epics?.bigkeys?.topN, 100)
+  })
+
+  it("rejects a topN out of bounds, and a databases list that is empty, too long, repeated or not of database numbers", () => {
+    assertInvalid(withEntry({ settings: { epics: { bigkeys: { topN: 501 } } } }), /settings\.epics\.bigkeys\.topN/)
+    assertInvalid(withEntry({ settings: { epics: { hotslots: { topN: 0 } } } }), /topN/)
+    for (const databases of [[], [0, 0], [-1], [1.5], ["1"], Array.from({ length: 17 }, (_, i) => i)]) {
+      assertInvalid(withEntry({ settings: { databases } }), /"prod"/, /settings\.databases/)
+    }
+  })
+
   it("rejects gcp-iam without TLS", () => {
     assertInvalid(withEntry({ tls: { enabled: false }, auth: { type: "gcp-iam" } }), /"prod"/, /gcp-iam/, /TLS/)
   })

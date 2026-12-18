@@ -1,12 +1,13 @@
-import { calculateHotKeysFromHotSlots, calculateHotKeysFromMonitor } from "../analyzers/calculate-hot-keys.js"
+import { calculateHotKeysFromMonitor } from "../analyzers/calculate-hot-keys.js"
 import cpuFold from "../analyzers/calculate-cpu-usage.js"
 import { enrichHotKeys } from "../analyzers/enrich-hot-keys.js"
 import memoryFold from "../analyzers/memory-metrics.js"
-import { scanBigKeys } from "../analyzers/scan-big-keys.js"
-import { bigKeysQuerySchema, cpuQuerySchema, memoryQuerySchema, parseQuery } from "../api-schema.js"
+import { cpuQuerySchema, memoryQuerySchema, parseQuery } from "../api-schema.js"
 import { toDisplayKey } from "../utils/valkey-bytes.js"
 import * as Streamer from "../effects/ndjson-streamer.js"
-import { COMMANDLOG_LARGE_REPLY, COMMANDLOG_LARGE_REQUEST, COMMANDLOG_SLOW, COMMANDLOG_TYPE, MONITOR } from "../utils/constants.js"
+import {
+  BIGKEYS, COMMANDLOG_LARGE_REPLY, COMMANDLOG_LARGE_REQUEST, COMMANDLOG_SLOW, COMMANDLOG_TYPE, DEFAULT_TOP_N, HOTSLOTS, MONITOR
+} from "../utils/constants.js"
 import { getDashboardInfo } from "./info-handler.js"
 
 /**
@@ -52,11 +53,6 @@ export const makeNodeData = ({ client, isCluster, nodeDir, nodeMeta, monitorStat
 
   const slowlogLen = async ({ target }) => ({ rows: await Streamer.slowlog_len({ dir: nodeDir(target.nodeId) }) })
 
-  const bigKeys = async ({ target, query }) => {
-    const result = await scanBigKeys(client, { ...parseQuery(bigKeysQuerySchema)(query), route: routeOf(target) })
-    return { ...result, nodeId: target.nodeId }
-  }
-
   const COMMANDLOG_EPIC = {
     [COMMANDLOG_TYPE.SLOW]: [COMMANDLOG_SLOW, Streamer.commandlog_slow],
     [COMMANDLOG_TYPE.LARGE_REQUEST]: [COMMANDLOG_LARGE_REQUEST, Streamer.commandlog_large_request],
@@ -68,6 +64,43 @@ export const makeNodeData = ({ client, isCluster, nodeDir, nodeMeta, monitorStat
     reducer: (acc, curr) => (acc == null || curr.ts > acc.ts ? curr : acc),
     finalize: (acc) => (acc ? [acc] : []),
   })
+
+  const epicOf = (name) => cfg.epics.find((e) => e.name === name)
+
+  /** The `db` of a key scan read. A database that the collector does not scan answers 400. */
+  const databaseOf = (query) => {
+    const db = query.db === undefined ? 0 : Number(query.db)
+    if (!cfg.databases.includes(db)) throw new BadRequest(`database ${query.db} is not collected`)
+    return db
+  }
+
+  /**
+   * The latest row of a key scan epic for one node and database, with the
+   * settings that the UI shows. `row` is null before the first scan. A node
+   * whose scans all failed answers 503.
+   */
+  const latestScan = async (epicName, stream, target, query) => {
+    const db = databaseOf(query)
+    const epic = epicOf(epicName)
+    if (!epic) throw new NodeUnavailable(`The ${epicName} epic is not configured`)
+    const settings = { nodeId: target.nodeId, db, maxTopN: epic.topN ?? DEFAULT_TOP_N, intervalMs: epic.poll_ms }
+    const meta = nodeMeta(target.nodeId, epicName)
+    if (meta?.unavailable) return { ...settings, unavailable: meta.error }
+    if (meta?.error && !meta.lastUpdatedAt) throw new NodeUnavailable(meta.error)
+    if (!meta?.lastUpdatedAt) return { ...settings, row: null }
+    const [row] = await stream({ ...latestByTsFold(), filterFn: (r) => r.db === db, dir: nodeDir(target.nodeId) })
+    if (row?.error) throw new NodeUnavailable(row.error)
+    return { ...settings, row: row ?? null }
+  }
+
+  /** The stored big keys of one node and database: no command to Valkey. */
+  const bigKeys = async ({ target, query }) => {
+    const { row, unavailable, ...settings } = await latestScan(BIGKEYS, Streamer.bigkeys, target, query)
+    if (unavailable) throw new NodeUnavailable(unavailable)
+    return row
+      ? { ...settings, keys: row.keys, scanned: row.scanned, totalKeys: row.totalKeys, scannedAt: row.ts }
+      : { ...settings, keys: [], scanned: 0, totalKeys: 0, scannedAt: null }
+  }
 
   const commandLog = async ({ target, query }) => {
     const entry = Object.hasOwn(COMMANDLOG_EPIC, query.type ?? "") ? COMMANDLOG_EPIC[query.type] : undefined
@@ -83,25 +116,33 @@ export const makeNodeData = ({ client, isCluster, nodeDir, nodeMeta, monitorStat
     return { count: Math.max(1, Math.min(500, count)), rows, lastUpdatedAt: meta.lastUpdatedAt, nodeId: target.nodeId }
   }
 
+  /**
+   * The stored hot keys from hot slots of one node and database: no command
+   * to Valkey. A node with no slot stats or no LFU policy answers
+   * `unavailable` with the reason.
+   */
+  const hotSlotKeys = async ({ target, query }) => {
+    const { row, unavailable, ...settings } = await latestScan(HOTSLOTS, Streamer.hotslots, target, query)
+    if (unavailable) return { ...settings, source: "hotSlots", unavailable }
+    return { ...settings, source: "hotSlots", hotKeys: row?.hotKeys ?? [], lastCollectedAt: row?.ts ?? null }
+  }
+
   const hotKeys = async ({ target, query }) => {
+    if (query.source === "hotSlots") return hotSlotKeys({ target, query })
     const count = Number(query.count) || 50
     const route = routeOf(target)
-    if (query.useHotSlots === "true") {
-      const hotKeys = (await calculateHotKeysFromHotSlots(client, { count, route }).then(enrichHotKeys(client, { route })))
-        .map(([key, ...rest]) => [toDisplayKey(key), ...rest])
-      return { hotKeys, nodeId: target.nodeId, lastCollectedAt: Date.now() }
-    }
     const cutoff = cfg.epics.find((e) => e.name === MONITOR)?.cutoffFrequency ?? 100
     const run = monitorState?.() ?? { running: false, willCompleteAt: null, startedAt: null, startedBy: null }
     // The first run of a start has no rows yet, so the caller checks again when it ends.
     if (run.running && run.willCompleteAt && Date.now() <= run.willCompleteAt && !hasRunEnded(run, target.nodeId)) {
-      return { checkAt: run.willCompleteAt, nodeId: target.nodeId }
+      return { source: "monitor", checkAt: run.willCompleteAt, nodeId: target.nodeId }
     }
     const rows = await Streamer.monitor({ dir: nodeDir(target.nodeId) })
     const lastCollectedAt = rows.at(-1)?.ts ? rows.at(-1).ts * 1000 : null
     const hotKeys = (await enrichHotKeys(client, { route })(calculateHotKeysFromMonitor({ limit: count, cutoff })(rows)))
       .map(([key, ...rest]) => [toDisplayKey(key), ...rest])
     return {
+      source: "monitor",
       hotKeys,
       nodeId: target.nodeId,
       lastCollectedAt,

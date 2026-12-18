@@ -123,4 +123,6 @@ export const {
   commandlog_large_reply,
   commandlog_large_request,
   monitor,
+  bigkeys,
+  hotslots,
 } = Object.fromEntries(EPIC_KINDS.map((kind) => [kind, streamerFor(kind)]))

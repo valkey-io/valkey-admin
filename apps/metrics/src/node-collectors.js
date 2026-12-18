@@ -2,7 +2,7 @@ import path from "node:path"
 import { computeCapacity } from "./effects/capacity.js"
 import { makeNdjsonWriter } from "./effects/ndjson-writer.js"
 import { startCollector } from "./epics/collector-rx.js"
-import { MONITOR } from "./utils/constants.js"
+import { KEY_SCAN_EPICS, MONITOR } from "./utils/constants.js"
 
 /**
  * The epics of a collector for a cluster or a standalone node.
@@ -26,7 +26,7 @@ export const makeNodeCollectors = ({ cfg, fetcher, makeWriter = defaultWriter })
   const writers = new Map()
   /** epic name -> { lastUpdatedAt, nextCycleAt, isRunning } */
   const epicState = new Map()
-  /** nodeId -> epic name -> { lastUpdatedAt, error } */
+  /** nodeId -> epic name -> { lastUpdatedAt, error, unavailable } */
   const nodeState = new Map()
   const stoppers = []
 
@@ -78,15 +78,23 @@ export const makeNodeCollectors = ({ cfg, fetcher, makeWriter = defaultWriter })
    * Start every epic. The first fetch is written at once, as in the one-node
    * collector, so the pages have data before the first batch of
    * `batch_ms`. A failed first fetch does not stop the epic.
+   *
+   * A key scan epic writes each scan at once (`batchMax` 1), because a scan
+   * is one row for each node and database. Its first scan is not awaited
+   * here: a full scan can take seconds, and the collector registers after
+   * `start`.
    */
   const start = async () => {
     await Promise.all(epics.map(async (epic) => {
+      const keyScan = KEY_SCAN_EPICS.includes(epic.name)
       epicState.set(epic.name, { isRunning: true, lastUpdatedAt: null, nextCycleAt: Date.now() + epic.poll_ms })
-      try {
-        const items = await fetcher[epic.name]()
-        if (Array.isArray(items) && items.length > 0) await sinkFor(epic).appendRows(items)
-      } catch (err) {
-        console.warn(`[${epic.name}] first fetch failed: ${err?.message ?? err}`)
+      if (!keyScan) {
+        try {
+          const items = await fetcher[epic.name]()
+          if (Array.isArray(items) && items.length > 0) await sinkFor(epic).appendRows(items)
+        } catch (err) {
+          console.warn(`[${epic.name}] first fetch failed: ${err?.message ?? err}`)
+        }
       }
       stoppers.push(startCollector({
         name: epic.name,
@@ -94,7 +102,7 @@ export const makeNodeCollectors = ({ cfg, fetcher, makeWriter = defaultWriter })
         fetch: fetcher[epic.name],
         writer: sinkFor(epic),
         batchMs: cfg.collector.batch_ms,
-        batchMax: cfg.collector.batch_max,
+        batchMax: keyScan ? 1 : cfg.collector.batch_max,
       }))
     }))
   }
@@ -119,10 +127,14 @@ export const makeNodeCollectors = ({ cfg, fetcher, makeWriter = defaultWriter })
     nodeDir,
     /** The state of one epic: `{ isRunning, lastUpdatedAt, nextCycleAt }`. */
     epicMeta: (epicName) => epicState.get(epicName),
-    /** The state of one epic on one node: `{ lastUpdatedAt, error }`. */
+    /** The state of one epic on one node: `{ lastUpdatedAt, error, unavailable }`. */
     nodeMeta: (nodeId, epicName) => nodeState.get(nodeId)?.get(epicName),
-    /** Record the result of one node, from the fetcher. */
-    onNodeResult: (nodeId, epicName, error) => setNodeState(nodeId, epicName, { error }),
+    /**
+     * Record the result of one node, from the fetcher. `unavailable` marks a
+     * node where the epic cannot collect because of its settings or mode.
+     */
+    onNodeResult: (nodeId, epicName, error, unavailable = false) =>
+      setNodeState(nodeId, epicName, { error, unavailable: error !== null && unavailable }),
   }
 }
 
