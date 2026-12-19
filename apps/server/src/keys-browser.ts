@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto"
 import { WebSocket } from "ws"
 import {
   GlideClient,
@@ -15,6 +14,7 @@ import {
 import pLimit from "p-limit"
 import { VALKEY, VALKEY_CLIENT } from "valkey-common"
 import { formatBytes } from "valkey-common"
+import { executeListUpdate } from "./list-update-commands.js"
 import { buildScanCommandArgs } from "./valkey-client-commands"
 import { ELEMENT_COUNT_COMMANDS, fetchKeyMetadataBatch, type BasicKeyMetadata } from "./key-metadata"
 
@@ -1110,10 +1110,10 @@ async function updateHashKey(
 }
 
 /**
- * Sets, removes and appends list elements in one batch, then applies a new TTL if given.
+ * Sets, removes and appends list elements atomically via a server-side Lua script, then applies a new TTL if given.
  * Refuses updates to elements that currently hold binary data, since saving the escaped text would corrupt them.
- * Deletes go by index: each deleted element is first overwritten with a unique placeholder, then every
- * placeholder is removed with one LREM. Removing by value could hit an earlier copy of the same value instead.
+ * All update and delete indexes are validated before any write, and deletes use a unique placeholder so
+ * duplicate values are never removed from the wrong row and failed saves leave the list unchanged.
  */
 async function updateListKey(
   client: GlideClient | GlideClusterClient,
@@ -1133,35 +1133,7 @@ async function updateListKey(
     }
   }
 
-  const batch = client instanceof GlideClusterClient ? new ClusterBatch(true) : new Batch(true)
-
-  // LSET never shifts elements, so updates and placeholders both use the indexes the client saw.
-  updates?.forEach(({ index, value }) =>
-    batch.customCommand(["LSET", key, index.toString(), value]),
-  )
-
-  if (deletedListItems && deletedListItems.length > 0) {
-    const placeholder = `__valkey-admin-deleted-${randomUUID()}__`
-    deletedListItems.forEach(({ index }) =>
-      batch.customCommand(["LSET", key, index.toString(), placeholder]),
-    )
-    batch.customCommand(["LREM", key, "0", placeholder])
-  }
-
-  // then add new items to the end of the list
-  if (newListItems && newListItems.length > 0) {
-    batch.customCommand(["RPUSH", key, ...newListItems])
-  }
-
-  if (ttl && ttl > 0) {
-    batch.customCommand(["EXPIRE", key, ttl.toString()])
-  }
-
-  if (client instanceof GlideClusterClient) {
-    await client.exec(batch as ClusterBatch, true)
-  } else {
-    await client.exec(batch as Batch, true)
-  }
+  await executeListUpdate(client, key, updates, ttl, deletedListItems, newListItems)
 }
 
 async function updateSetKey(
