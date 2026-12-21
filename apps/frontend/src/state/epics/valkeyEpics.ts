@@ -92,26 +92,20 @@ export const connectionEpic = (store: Store) =>
       ),
       tap(({ payload }) => {
         try {
+          const connection = store.getState().valkeyConnection?.connections?.[payload.connectionId]
+          if (!connection) return
+
           const currentConnections = getCurrentConnections()
-
-          const state = store.getState()
-          // TODO: remove extra defensiveness
-          const connection = state.valkeyConnection?.connections?.[payload.connectionId]
-
-          const baseConnectionDetails = connection?.connectionDetails
-
-          const connectionToSave = {
-            connectionDetails: baseConnectionDetails,
+          currentConnections[payload.connectionId] = {
+            connectionDetails: connection.connectionDetails,
             status: NOT_CONNECTED,
-            connectionHistory: connection?.connectionHistory ?? [],
-            searchableText: connection?.searchableText ?? "",
-            isPasswordEncrypted: connection?.isPasswordEncrypted,
+            connectionHistory: connection.connectionHistory ?? [],
+            searchableText: connection.searchableText ?? "",
+            isPasswordEncrypted: connection.isPasswordEncrypted,
           }
-
-          currentConnections[payload.connectionId] = connectionToSave
           persistConnections(currentConnections)
 
-          if (baseConnectionDetails?.host?.includes(".serverless.")) {
+          if (connection.connectionDetails.host.includes(".serverless.")) {
             toast.warning(
               `Connected to an ElastiCache Serverless cache. 
               Some features like Dashboard metrics, Command Logs, and Monitor are not available. 
@@ -476,15 +470,14 @@ export const setDataEpic = (store: Store) =>
           type === updateClusterData.type, // Temporary fix until we refactor this to metrics server
     ),
     tap((action) => {
-      const socket = getSocket()
       if (action.type === updateClusterData.type) {
         const { connectionId, clusterId } = action.payload as unknown as {connectionId: string, clusterId: string}
-        socket.next({ type: setClusterData.type, payload: { clusterId, connectionId } })
+        getSocket().next({ type: setClusterData.type, payload: { clusterId, connectionId } })
         return
       }
 
       if (action.type === updateData.type) {
-        socket.next({ type: setData.type, payload: action.payload })
+        getSocket().next({ type: setData.type, payload: action.payload })
         return
       }
 
@@ -492,6 +485,10 @@ export const setDataEpic = (store: Store) =>
         connectionId, 
         connectionDetails: { clusterId },
       } = action.payload as unknown as { connectionId:string, connectionDetails: { clusterId?: string } }
+
+      const connection = store.getState().valkeyConnection?.connections?.[connectionId]
+      if (!connection) return
+      const socket = getSocket()
 
       store.dispatch(setConfig(action.payload))
 
@@ -502,8 +499,7 @@ export const setDataEpic = (store: Store) =>
         socket.next({ type: setData.type, payload: action.payload })
       }
 
-      const isAutoConnect = store.getState().valkeyConnection?.connections?.[connectionId]?.autoConnect
-      if (isAutoConnect) {
+      if (connection.autoConnect) {
         if (wasRefreshedFrom(connectionId)) {
           const refreshedFrom = withClusterId(history.refreshedFrom!, connectionId, clusterId)
           history.refreshedFrom = null
