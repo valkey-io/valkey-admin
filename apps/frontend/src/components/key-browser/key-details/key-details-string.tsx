@@ -1,5 +1,7 @@
 import { useId, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react"
-import { decodeRawString, detectLineBreakStyle, encodeRawString, type LineBreakStyle } from "@common/src/raw-string"
+import {
+  decodeRawString, detectLineBreakStyle, encodeRawString, escapeRawInsertion, type LineBreakStyle
+} from "@common/src/raw-string"
 import { EditActionButtons } from "../../ui/edit-action-buttons"
 import { Textarea } from "../../ui/textarea"
 import { CustomTooltip } from "../../ui/tooltip"
@@ -53,7 +55,7 @@ export default function KeyDetailsString(
   const rawResult = isEditable && isRawEdit ? decodeRawString(editedValue) : undefined
   const rawError = rawResult && !rawResult.ok ? rawResult.error : undefined
   // New lines in raw mode follow the value's own style; mixed values fall back to LF.
-  const rawNewline = encodeRawString(lineBreak === "\r\n" || lineBreak === "\r" ? lineBreak : "\n")
+  const newLine = lineBreak === "\r\n" || lineBreak === "\r" ? lineBreak : "\n"
   const lineBreakHint = lineBreak === "mixed"
     ? "This value uses more than one line break style. Turn on Raw to see them."
     : `New lines you add will also use ${LINE_BREAK_NAMES[lineBreak ?? "\n"]}.`
@@ -104,16 +106,17 @@ export default function KeyDetailsString(
   const handleRawKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key !== "Enter" || e.nativeEvent.isComposing) return
     e.preventDefault()
-    insertText(e.currentTarget, rawNewline, changeValue)
+    const textarea = e.currentTarget
+    insertText(textarea, escapeRawInsertion(textarea.value.slice(0, textarea.selectionStart), newLine), changeValue)
   }
 
   const handleRawPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     const text = e.clipboardData.getData("text/plain")
-    // Pasted backslashes stay as typed escapes; line breaks and other control characters are escaped as pasted.
-    const escaped = Array.from(text, (c) => c === "\\" ? c : encodeRawString(c)).join("")
+    const textarea = e.currentTarget
+    const escaped = escapeRawInsertion(textarea.value.slice(0, textarea.selectionStart), text)
     if (escaped === text) return
     e.preventDefault()
-    insertText(e.currentTarget, escaped, changeValue)
+    insertText(textarea, escaped, changeValue)
   }
 
   return (

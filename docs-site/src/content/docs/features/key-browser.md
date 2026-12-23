@@ -88,6 +88,7 @@ Editing in Raw mode works on the escaped text:
 
 - Pressing **Enter** inserts the value's line break style as an escape, for example `\r\n`. Values with mixed line breaks use `\n`. To add a different line break, type its escape.
 - Pasted text is read as Raw text, so escapes such as `\r\n` in it are kept as escapes. Line breaks in pasted text are kept as pasted, so pasting LF text into a CRLF value inserts `\n`, not `\r\n`. Tabs and other control characters are converted to their escapes, such as `\t`. A pasted backslash starts an escape, so pasting `C:\temp` inserts a tab; paste `C:\\temp` to keep the backslash.
+- A backslash directly before a line break or control character can't start an escape, so it's kept as a literal backslash (`\\`). For example, typing `\` and pressing **Enter** inserts `\\\n`: the backslash, then the line break.
 - `\n`, `\r`, `\t`, `\a`, `\b`, `\\`, `\"` and `\xHH` are the supported escapes. Any other escape, or `\x` without two hex digits, is an error and **Save** is disabled until you fix it.
 - Escapes that produce bytes that aren't valid UTF-8 (for example `\xff`) can't be saved yet.
 

@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert"
-import { decodeRawString, detectLineBreakStyle, encodeRawString } from "../raw-string"
+import { decodeRawString, detectLineBreakStyle, encodeRawString, escapeRawInsertion } from "../raw-string"
 
 const decoded = (text: string): string => {
   const result = decodeRawString(text)
@@ -70,6 +70,87 @@ describe("raw string", () => {
     it("round-trips every ASCII character", () => {
       const ascii = Array.from({ length: 128 }, (_, i) => String.fromCharCode(i)).join("")
       assert.strictEqual(decoded(encodeRawString(ascii)), ascii)
+    })
+  })
+
+  describe("escapeRawInsertion", () => {
+    // [before, inserted text, expected insertion, expected decoded before + insertion]
+    const cases: [string, string, string, string][] = [
+      ["", "plain text", "plain text", "plain text"],
+      ["", "café 😀", "café 😀", "café 😀"],
+      ["", "\n", "\\n", "\n"],
+      ["", "\r\n", "\\r\\n", "\r\n"],
+      ["", "\r", "\\r", "\r"],
+      ["", "\t", "\\t", "\t"],
+      ["", "\0", "\\x00", "\0"],
+      ["", "\x1b[0m", "\\x1b[0m", "\x1b[0m"],
+      ["", "\x7f", "\\x7f", "\x7f"],
+      ["", "a\r\nb\nc\rd", "a\\r\\nb\\nc\\rd", "a\r\nb\nc\rd"],
+      // Escapes in the inserted text are kept as escapes.
+      ["", "\\n", "\\n", "\n"],
+      ["", "\\x41", "\\x41", "A"],
+      ["", "\\\\", "\\\\", "\\"],
+      ["", "C:\\\\temp", "C:\\\\temp", "C:\\temp"],
+      // A backslash before a control character in the inserted text is literal.
+      ["", "\\\n", "\\\\\\n", "\\\n"],
+      ["", "\\\t", "\\\\\\t", "\\\t"],
+      ["", "\\\r\n", "\\\\\\r\\n", "\\\r\n"],
+      ["", "\\\0", "\\\\\\x00", "\\\0"],
+      ["", "\\\\\n", "\\\\\\n", "\\\n"],
+      ["", "\\\\\\\n", "\\\\\\\\\\n", "\\\\\n"],
+      ["", "a\\\nb\\\tc", "a\\\\\\nb\\\\\\tc", "a\\\nb\\\tc"],
+      // An unpaired backslash before the caret is made literal when a control character follows.
+      ["abc\\", "\n", "\\\\n", "abc\\\n"],
+      ["abc\\", "\r\n", "\\\\r\\n", "abc\\\r\n"],
+      ["abc\\", "\t", "\\\\t", "abc\\\t"],
+      ["abc\\\\", "\n", "\\n", "abc\\\n"],
+      ["abc\\\\\\", "\n", "\\\\n", "abc\\\\\n"],
+      // An inserted backslash pairs with the caret's unpaired one.
+      ["abc\\", "\\\n", "\\\\n", "abc\\\n"],
+      // Text that doesn't start with a control character isn't changed.
+      ["abc\\", "n", "n", "abc\n"],
+      ["abc\\", "x41", "x41", "abcA"],
+      // The run only counts backslashes directly before the caret.
+      ["a\\nb", "\n", "\\n", "a\nb\n"],
+      ["a\\\\b", "\n", "\\n", "a\\b\n"],
+    ]
+    for (const [before, text, insertion, value] of cases) {
+      it(`inserts ${JSON.stringify(text)} after ${JSON.stringify(before)}`, () => {
+        assert.strictEqual(escapeRawInsertion(before, text), insertion)
+        assert.strictEqual(decoded(before + insertion), value)
+      })
+    }
+
+    it("splits an escape when inserting a line break inside it, keeping the line break", () => {
+      // The caret sits between the backslash and the n of "\n".
+      const insertion = escapeRawInsertion("a\\", "\r\n")
+      assert.strictEqual(decoded("a\\" + insertion + "n"), "a\\\r\nn")
+    })
+
+    // Every inserted line break and control character must survive, whatever backslashes come before it.
+    const befores = ["", "a", "\\\\", "a\\", "a\\\\", "a\\\\\\", "\\n", "\\x41"]
+    const controls = ["\n", "\r\n", "\r", "\t", "\0", "\x01", "\x1f", "\x7f"]
+    const prefixes = ["", "\\", "\\\\", "\\\\\\", "y", "y\\", "\\n"]
+    for (const before of befores) {
+      for (const prefix of prefixes) {
+        for (const control of controls) {
+          const text = prefix + control
+          const unpaired = (before.length - before.replace(/\\+$/, "").length) % 2 === 1
+          // After an unpaired backslash, a typed letter is the user's own escape, which may be invalid.
+          if (unpaired && /^[^\\]/.test(prefix)) continue
+          it(`keeps ${JSON.stringify(control)} when inserting ${JSON.stringify(text)} after ${JSON.stringify(before)}`, () => {
+            assert.ok(decoded(before + escapeRawInsertion(before, text)).endsWith(control))
+          })
+        }
+      }
+    }
+
+    it("never adds anything to text without control characters", () => {
+      for (const before of befores) {
+        for (const text of ["", "x", "\\", "\\n", "\\\\", "caf\\xc3\\xa9", "😀"]) {
+          assert.strictEqual(escapeRawInsertion(before, text), text)
+        }
+      }
     })
   })
 

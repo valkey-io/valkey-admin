@@ -21,6 +21,32 @@ export function encodeRawString(value: string): string {
   return out
 }
 
+/**
+ * Escapes text inserted into raw text after `before`. Backslashes are kept as typed escapes and control characters
+ * are escaped. A backslash directly before a control character can't start an escape, so it's made literal; this
+ * includes an unpaired backslash at the end of `before`.
+ */
+export function escapeRawInsertion(before: string, text: string): string {
+  let run = before.length - before.replace(/\\+$/, "").length
+  let out = ""
+  for (const c of text) {
+    if (c === "\\") {
+      out += c
+      run++
+      continue
+    }
+    const code = c.charCodeAt(0)
+    if (code < 0x20 || code === 0x7f) {
+      if (run % 2 === 1) out += "\\"
+      out += encodeRawString(c)
+    } else {
+      out += c
+    }
+    run = 0
+  }
+  return out
+}
+
 export type RawDecodeResult =
   | { ok: true, value: string }
   | { ok: false, error: string, index: number }

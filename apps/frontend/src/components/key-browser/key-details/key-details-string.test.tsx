@@ -121,6 +121,68 @@ describe("KeyDetailsString", () => {
     expect(savedValue()).toBe("a\tx\x1by\nz")
   })
 
+  const editRaw = async (elements: string) => {
+    const user = userEvent.setup()
+    renderString(elements)
+    await user.click(screen.getByRole("checkbox", { name: "Raw" }))
+    await user.click(screen.getByRole("button", { name: "Edit" }))
+    const textbox = screen.getByRole("textbox", { name: "Edit raw string value" }) as HTMLTextAreaElement
+    await user.click(textbox)
+    return { user, textbox }
+  }
+
+  const save = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    return savedValue()
+  }
+
+  it("makes an unpaired backslash literal when Enter is pressed after it", async () => {
+    const { user, textbox } = await editRaw("a\r\nb")
+    await user.type(textbox, "{End}\\{Enter}c")
+    expect(textbox).toHaveValue("a\\r\\nb\\\\\\r\\nc")
+    expect(await save(user)).toBe("a\r\nb\\\r\nc")
+  })
+
+  it("keeps the line break when Enter is pressed inside an escape", async () => {
+    const { user, textbox } = await editRaw("a\nb")
+    textbox.setSelectionRange(2, 2)
+    await user.keyboard("{Enter}")
+    expect(textbox).toHaveValue("a\\\\\\nnb")
+    expect(await save(user)).toBe("a\\\nnb")
+  })
+
+  it("keeps pasted line breaks and tabs after a pasted backslash", async () => {
+    const { user, textbox } = await editRaw("a")
+    await user.keyboard("{End}")
+    await user.paste("x\\\ny\\\tz")
+    expect(textbox).toHaveValue("ax\\\\\\ny\\\\\\tz")
+    expect(await save(user)).toBe("ax\\\ny\\\tz")
+  })
+
+  it("keeps a pasted line break after an unpaired backslash", async () => {
+    const { user, textbox } = await editRaw("a")
+    await user.type(textbox, "{End}\\")
+    await user.paste("\nb")
+    expect(textbox).toHaveValue("a\\\\\\nb")
+    expect(await save(user)).toBe("a\\\nb")
+  })
+
+  it("inserts through execCommand when the browser supports it", async () => {
+    const execCommand = vi.fn(() => true)
+    Object.defineProperty(document, "execCommand", { configurable: true, value: execCommand })
+    try {
+      const { user, textbox } = await editRaw("a\r\nb")
+      await user.keyboard("{End}{Enter}")
+      await user.paste("\tc")
+      expect(execCommand).toHaveBeenNthCalledWith(1, "insertText", false, "\\r\\n")
+      expect(execCommand).toHaveBeenNthCalledWith(2, "insertText", false, "\\tc")
+      // The stub doesn't edit the text, so an unchanged value shows the fallback didn't run.
+      expect(textbox).toHaveValue("a\\r\\nb")
+    } finally {
+      delete (document as { execCommand?: unknown }).execCommand
+    }
+  })
+
   it("shows the value escaped when Raw is on", async () => {
     const user = userEvent.setup()
     renderString("tab\there\0")
