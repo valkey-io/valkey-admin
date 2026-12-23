@@ -6,10 +6,9 @@ import { type ParsedClusterInfo, parseClusterInfo } from "./utils"
 import { computeClusterUtilization, type NodeUtilization } from "./node-utilization"
 import { collectorFetch, type CollectorTarget, type NodeTarget } from "./actions/utils"
 import { discoverCluster } from "./connection"
-import { clusterRecordOf, setTopology } from "./cluster-records"
+import { clusterRecordOf, setTopology, type ClusterNodeMap } from "./cluster-records"
 import { type ConnectionDetails } from "./actions/connection"
-import type { ClusterNodeMap } from "./cluster-records"
-import type { OwnerState } from "./owner"
+import { clusterRecordIdentity, type OwnerState } from "./owner"
 
 type DashboardInfo = {
   info: Record<string, string>
@@ -118,7 +117,8 @@ const refreshClusterNodes = async (
   client: GlideClusterClient,
   state: OwnerState,
 ): Promise<ClusterNodesRefresh> => {
-  const current = clusterRecordOf(state.identity, clusterId)?.topology
+  const recordIdentity = clusterRecordIdentity(state)
+  const current = clusterRecordOf(recordIdentity, clusterId)?.topology
   const template = current && Object.values(current)[0]
   if (!template) return { clusterNodes: undefined, topologyError: "No stored topology for this cluster" }
 
@@ -129,7 +129,7 @@ const refreshClusterNodes = async (
     if (!R.equals<ClusterNodeMap | undefined>(discoveredClusterNodes, current)) {
       // The record holds the topology for every member owner. Without one
       // (the env owner's preconfigured cluster), the owner's view is the store.
-      const record = clusterRecordOf(state.identity, clusterId)
+      const record = clusterRecordOf(recordIdentity, clusterId)
       if (record) setTopology(record, discoveredClusterNodes)
     }
     return { clusterNodes: discoveredClusterNodes }

@@ -22,7 +22,7 @@
  */
 import crypto from "node:crypto"
 import { isValkeyNodeId, normalizeEndpoint, toNodeId, type Endpoint } from "valkey-common"
-import type { OwnerState } from "./owner"
+import { clusterRecordIdentity, type OwnerState } from "./owner"
 
 /** One primary of a cluster topology, from `CLUSTER SLOTS`, with the connection's auth fields. */
 export type NodeInfo = {
@@ -172,13 +172,14 @@ export const setTopology = (record: ClusterRecord, topology: ClusterNodeMap): vo
  * the caller can clear the owner's samples.
  */
 export const leaveRecord = (owner: OwnerState, connectionId: string, clusterId: string): boolean => {
-  const byId = clusters.get(owner.identity)
+  const recordIdentity = clusterRecordIdentity(owner)
+  const byId = clusters.get(recordIdentity)
   const record = byId?.get(clusterId)
   if (!record || !record.members.delete(memberKey(owner.ownerKey, connectionId))) return false
   const ownerLeft = ![...record.members.values()].some((m) => m.owner.ownerKey === owner.ownerKey)
   if (record.members.size === 0) {
     byId!.delete(clusterId)
-    if (byId!.size === 0) clusters.delete(owner.identity)
+    if (byId!.size === 0) clusters.delete(recordIdentity)
   }
   return ownerLeft
 }
@@ -188,7 +189,7 @@ export const clusterRecordOf = (identity: string, clusterId: string): ClusterRec
 
 /** The topology of the cluster of `clusterId` for `owner`, from its record. */
 export const topologyOf = (owner: OwnerState, clusterId: string): ClusterNodeMap | undefined =>
-  clusterRecordOf(owner.identity, clusterId)?.topology
+  clusterRecordOf(clusterRecordIdentity(owner), clusterId)?.topology
 
 /** True when `nodeId` names a primary in `topology`. Only own keys count. */
 export const isPrimaryOf = (topology: ClusterNodeMap | undefined, nodeId: unknown): nodeId is string =>
