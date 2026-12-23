@@ -1,13 +1,14 @@
 // Raw mode shows a string value with valkey-cli style escapes, so line endings and control characters are visible.
 
+import { DOUBLE_QUOTE_ESCAPES, isHexDigit } from "./command-restrictions"
+
 export type LineBreakStyle = "\n" | "\r\n" | "\r"
 
-const ESCAPE_TO_BYTE: Record<string, number> = { n: 0x0a, r: 0x0d, t: 0x09, b: 0x08, a: 0x07, "\\": 0x5c, "\"": 0x22 }
+const ESCAPE_TO_BYTE: Record<string, number> = { ...DOUBLE_QUOTE_ESCAPES, "\\": 0x5c, "\"": 0x22 }
 const BYTE_TO_ESCAPE: Record<number, string> = { 0x0a: "\\n", 0x0d: "\\r", 0x09: "\\t", 0x08: "\\b", 0x07: "\\a", 0x5c: "\\\\" }
 
 const encoder = new TextEncoder()
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
-const isHexDigit = (c: string | undefined) => c !== undefined && /^[0-9a-fA-F]$/.test(c)
 
 /** Escapes `\` and ASCII control characters; all other text, including non-ASCII, is kept as-is. */
 export function encodeRawString(value: string): string {
