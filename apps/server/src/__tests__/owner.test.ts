@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert"
-import { allOwnerStates, getOwnerState, identityOf, ownerOf } from "../owner"
+import { allOwnerStates, clusterRecordIdentity, getOwnerState, identityOf, ownerOf } from "../owner"
 import type { ConnectionDetails } from "../actions/connection"
 
 const base: ConnectionDetails = {
@@ -68,10 +68,27 @@ describe("ownerOf", () => {
   })
 
   // The same username on two servers is two owners.
+  // The same username on two servers is two owners.
   it("separates the same identity on different endpoints", () => {
     const details = { ...base, username: "default", password: "pw" }
     assert.notStrictEqual(ownerOf(details, ep), ownerOf(details, { host: "6.6.6.6", port: 6379 }))
     assert.notStrictEqual(ownerOf(details, ep), ownerOf(details, { host: "cache.internal", port: 6380 }))
+  })
+
+  it("separates plaintext, verified TLS, and unverified TLS on the same identity and endpoint", () => {
+    const plain = ownerOf({ ...base, username: "alice", password: "pw", tls: false, verifyTlsCertificate: false }, ep)
+    const verified = ownerOf({ ...base, username: "alice", password: "pw", tls: true, verifyTlsCertificate: true }, ep)
+    const unverified = ownerOf({ ...base, username: "alice", password: "pw", tls: true, verifyTlsCertificate: false }, ep)
+    assert.strictEqual(new Set([plain, verified, unverified]).size, 3)
+
+    const verifiedState = getOwnerState({ ...base, username: "alice", password: "pw", tls: true, verifyTlsCertificate: true }, ep)
+    const unverifiedState = getOwnerState({ ...base, username: "alice", password: "pw", tls: true, verifyTlsCertificate: false }, ep)
+    assert.notStrictEqual(verifiedState, unverifiedState)
+    assert.strictEqual(verifiedState.identity, "password~alice")
+    assert.strictEqual(unverifiedState.identity, "password~alice")
+    assert.deepStrictEqual(verifiedState.seed, ep)
+    assert.deepStrictEqual(unverifiedState.seed, ep)
+    assert.notStrictEqual(clusterRecordIdentity(verifiedState), clusterRecordIdentity(unverifiedState))
   })
 })
 

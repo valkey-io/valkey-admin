@@ -23,7 +23,7 @@ import { clusterRecordOf, joinRecord, leaveRecord } from "./cluster-records"
 import { accessSessions } from "./user-collectors"
 import { openAuthProbe, type AuthProbe, type AuthProbeOptions, type ProbeCredentials } from "./auth-probe"
 import { withAuthLimit } from "./auth-limiter"
-import { removeOwnerStateIfUnused, valkeyUserOf, type ClientEntry, type OwnerState } from "./owner"
+import { clusterRecordIdentity, removeOwnerStateIfUnused, valkeyUserOf, type ClientEntry, type OwnerState } from "./owner"
 import type { ClusterNodeMap, NodeInfo } from "./cluster-records"
 
 type ClusterCommit = {
@@ -37,6 +37,8 @@ type ClusterCommit = {
   valkeyUser: string
   /** The database of the cluster client (`databaseId`). */
   db: number
+  tls: boolean
+  verifyTlsCertificate: boolean
 }
 
 type StandaloneConnectionDetails = {
@@ -332,7 +334,7 @@ async function connectToValkeyLocked(
       if (existingConnection.clusterId) {
         const clusterClient = existingConnection.client as GlideClusterClient
         const discoveredClusterNodes =
-          clusterRecordOf(ctx.identity, existingConnection.clusterId)?.topology ??
+          clusterRecordOf(clusterRecordIdentity(ctx), existingConnection.clusterId)?.topology ??
           (await discoverCluster(clusterClient, payload)).discoveredClusterNodes
         const { clusterId, collectorName } = await bindAgain(ctx, connectionId, existingConnection, {
           seed: endpoint, topology: discoveredClusterNodes, valkeyUser,
@@ -347,6 +349,8 @@ async function connectToValkeyLocked(
           collectorName,
           valkeyUser,
           db: existingConnection.db ?? 0,
+          tls: useTLS,
+          verifyTlsCertificate,
         })
       }
       if (!existingConnection.collectorName && existingConnection.clientName && !probed.cluster) {
@@ -391,7 +395,13 @@ async function connectToValkeyLocked(
     })
     replaceStaleStandalone()
 
-    clients.set(connectionId, { client: standaloneClient, valkeyUser, ...(db === 0 && { clientName: standaloneNonce }) })
+    clients.set(connectionId, {
+      client: standaloneClient,
+      valkeyUser,
+      tls: useTLS,
+      verifyTlsCertificate,
+      ...(db === 0 && { clientName: standaloneNonce }),
+    })
 
     // The AUTH probe already decided standalone or cluster and fetched the
     // topology. Read the Server_Version on this client BEFORE issuing any
@@ -451,7 +461,7 @@ async function connectToValkeyLocked(
         // The cluster id: the collector that finds the nonce, an open
         // record of this user with a proof, or a new server id.
         const { clusterId, collectorName, record } = await resolveClusterId({
-          identity: ctx.identity,
+          identity: clusterRecordIdentity(ctx),
           valkeyUser,
           seed: endpoint,
           topology: discoveredClusterNodes,
@@ -469,6 +479,8 @@ async function connectToValkeyLocked(
           collectorName,
           valkeyUser,
           db: clusterDatabaseId,
+          tls: useTLS,
+          verifyTlsCertificate,
         })
         closeStaleCluster(clusterClient)
 
@@ -519,7 +531,14 @@ async function connectToValkeyLocked(
         databaseId: db,
         clientName: standaloneNonce,
       })
-      clients.set(connectionId, { client: standaloneClient, clientName: standaloneNonce, valkeyUser, db })
+      clients.set(connectionId, {
+        client: standaloneClient,
+        clientName: standaloneNonce,
+        valkeyUser,
+        db,
+        tls: useTLS,
+        verifyTlsCertificate,
+      })
     }
 
     console.log("Connected to standalone")
@@ -647,7 +666,10 @@ async function commitClusterConnection(
   commit: ClusterCommit,
 ): Promise<GlideClusterClient> {
   const { clients } = ctx
-  const { clusterClient, clusterId, connectionId, seedAddress, discoveredClusterNodes, clientName, collectorName, valkeyUser, db } = commit
+  const {
+    clusterClient, clusterId, connectionId, seedAddress, discoveredClusterNodes,
+    clientName, collectorName, valkeyUser, db, tls, verifyTlsCertificate,
+  } = commit
 
   const [keyEvictionPolicy, jsonModuleAvailable, databasesCount] = await Promise.all([
     getKeyEvictionPolicy(clusterClient),
@@ -655,7 +677,7 @@ async function commitClusterConnection(
     getDatabasesCount(clusterClient, ["cluster-databases", "databases"]),
   ])
 
-  clients.set(connectionId, { client: clusterClient, clusterId, clientName, collectorName, valkeyUser, db })
+  clients.set(connectionId, { client: clusterClient, clusterId, clientName, collectorName, valkeyUser, db, tls, verifyTlsCertificate })
 
   subscribe(scopedId(ctx.ownerKey, connectionId), ws)
 
@@ -691,7 +713,7 @@ async function bindAgain(
   const current = { clusterId: entry.clusterId!, collectorName: entry.collectorName }
   if (entry.collectorName || !entry.clientName) return current
   const resolved = await resolveClusterId({
-    identity: ctx.identity, valkeyUser, seed, topology, nonce: entry.clientName,
+    identity: clusterRecordIdentity(ctx), valkeyUser, seed, topology, nonce: entry.clientName,
   }, getCollectorDeps())
   if (!resolved.collectorName || ctx.clients.get(connectionId) !== entry) return current
   leaveRecord(ctx, connectionId, current.clusterId)
@@ -813,12 +835,26 @@ function sendClusterConnectFulfilled(ws: WebSocket, payload: ClusterConnectFulfi
  * only; the caller proved the credentials with a fresh AUTH first.
  */
 export function getExistingConnection(
-  payload: { connectionId: string, isRetry?: boolean },
+  payload: {
+    connectionId: string
+    isRetry?: boolean
+    connectionDetails?: Pick<ConnectionDetails, "tls" | "verifyTlsCertificate">
+  },
   clients: OwnerState["clients"],
 ): ReturnType<OwnerState["clients"]["get"]> {
   // If the frontend is retrying a broken connection, it's not a duplicate
   if (payload.isRetry) return undefined
-  return clients.get(payload.connectionId)
+  const existing = clients.get(payload.connectionId)
+  if (!existing) return undefined
+  if (
+    payload.connectionDetails
+    && (existing.tls !== undefined || existing.verifyTlsCertificate !== undefined)
+    && (existing.tls !== payload.connectionDetails.tls
+      || existing.verifyTlsCertificate !== payload.connectionDetails.verifyTlsCertificate)
+  ) {
+    return undefined
+  }
+  return existing
 }
 
 /**
@@ -849,7 +885,7 @@ export function teardownConnection(
 
   if (connection?.clusterId) {
     const { clusterId } = connection
-    const topology = clusterRecordOf(ctx.identity, clusterId)?.topology
+    const topology = clusterRecordOf(clusterRecordIdentity(ctx), clusterId)?.topology
     if (leaveRecord(ctx, connectionId, clusterId)) {
       Object.keys(topology ?? {}).forEach((nodeId) => clearCpuSamples(scopedId(ownerKey, nodeId)))
     }
