@@ -27,7 +27,8 @@ export function encodeRawString(value: string): string {
  * includes an unpaired backslash at the end of `before`.
  */
 export function escapeRawInsertion(before: string, text: string): string {
-  let run = before.length - before.replace(/\\+$/, "").length
+  let run = 0
+  while (run < before.length && before[before.length - 1 - run] === "\\") run++
   let out = ""
   for (const c of text) {
     if (c === "\\") {
