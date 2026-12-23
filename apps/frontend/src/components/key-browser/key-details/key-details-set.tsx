@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { Trash, Plus, X } from "lucide-react"
 import { CustomTooltip } from "../../ui/tooltip"
 import { Button } from "../../ui/button"
@@ -26,6 +26,7 @@ interface KeyDetailsSetProps {
   };
   connectionId: string;
   readOnly: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 interface NewItem {
@@ -37,7 +38,7 @@ interface NewItem {
  * Shows and edits a set's members; binary members are badged and read-only.
  */
 export default function KeyDetailsSet(
-  { selectedKey, selectedKeyInfo, connectionId, readOnly = false }: KeyDetailsSetProps,
+  { selectedKey, selectedKeyInfo, connectionId, readOnly = false, onDirtyChange }: KeyDetailsSetProps,
 ) {
   const dispatch = useAppDispatch()
   const [isEditable, setIsEditable] = useState(false)
@@ -46,6 +47,16 @@ export default function KeyDetailsSet(
   const [pendingDeleteValue, setPendingDeleteValue] = useState<string | null>(null)
   const [newItems, setNewItems] = useState<NewItem[]>([])
   const binaryIndexes = new Set(selectedKeyInfo.binaryIndexes)
+  const isDirty = isEditable && (
+    deletedValues.size > 0 ||
+    newItems.length > 0 ||
+    editedSetValues.some((val, idx) => val !== selectedKeyInfo.elements[idx])
+  )
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty)
+    return () => onDirtyChange?.(false)
+  }, [isDirty, onDirtyChange])
 
   const handleEdit = () => {
     if (isEditable) {

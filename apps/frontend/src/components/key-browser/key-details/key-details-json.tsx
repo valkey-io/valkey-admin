@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { TriangleAlert } from "lucide-react"
 import { KEY_TYPES } from "@common/src/constants"
 import { useSelector } from "react-redux"
@@ -21,10 +21,11 @@ interface KeyDetailsJsonProps {
   };
   connectionId: string;
   readOnly: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 export default function KeyDetailsJson(
-  { selectedKey, selectedKeyInfo, connectionId, readOnly = false }: KeyDetailsJsonProps,
+  { selectedKey, selectedKeyInfo, connectionId, readOnly = false, onDirtyChange }: KeyDetailsJsonProps,
 ) {
   const dispatch = useAppDispatch()
   const [isEditable, setIsEditable] = useState(false)
@@ -42,6 +43,13 @@ export default function KeyDetailsJson(
     // display as is if not valid JSON
     formattedJson = selectedKeyInfo.elements
   }
+
+  const isDirty = isEditable && editedValue !== formattedJson
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty)
+    return () => onDirtyChange?.(false)
+  }, [isDirty, onDirtyChange])
 
   const handleEdit = () => {
     if (isEditable) {

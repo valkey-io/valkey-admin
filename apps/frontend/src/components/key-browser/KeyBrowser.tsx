@@ -17,6 +17,7 @@ import { AppHeader } from "../ui/app-header"
 import { ChartModal } from "../ui/chart-modal"
 import DonutChart from "../ui/donut-chart"
 import AddNewKey from "./add-key"
+import { DiscardChangesDialog } from "./DiscardChangesDialog"
 import KeyDetails from "./key-details/key-details"
 import { KeyTree } from "./key-tree"
 import { Button } from "../ui/button"
@@ -55,6 +56,8 @@ export function KeyBrowser() {
   const { id, clusterId } = useParams()
   const dispatch = useAppDispatch()
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
+  const [pendingKey, setPendingKey] = useState<string | null>(null)
   const [isAddKeyOpen, setIsAddKeyOpen] = useState(false)
   const [isDistributionOpen, setIsDistributionOpen] = useState(false)
   const [searchPattern, setSearchPattern] = useState("")
@@ -106,18 +109,47 @@ export function KeyBrowser() {
     }
   }, [id, dispatch])
 
+  useEffect(() => {
+    if (!hasUnsavedChanges) return
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+    }
+    window.addEventListener("beforeunload", handleBeforeUnload)
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload)
+  }, [hasUnsavedChanges])
+
   const handleRefresh = () => {
     dispatch(getKeysRequested({ connectionId: id! }))
   }
 
-  const handleKeyClick = (keyName: string) => {
-    if (loading) return
+  const selectKey = (keyName: string) => {
     setSelectedKey(keyName)
 
     const keyInfo = keys.find((k) => k.name === keyName)
     if (R.isNotEmpty(keyInfo) && !keyInfo!.type) {
       dispatch(getKeyTypeRequested({ connectionId: id!, key: keyName }))
     }
+  }
+
+  const handleKeyClick = (keyName: string) => {
+    if (loading || keyName === selectedKey) return
+    if (hasUnsavedChanges) {
+      setPendingKey(keyName)
+      return
+    }
+    selectKey(keyName)
+  }
+
+  const handleDiscardPendingKey = () => {
+    if (pendingKey === null) return
+    const nextKey = pendingKey
+    setPendingKey(null)
+    setHasUnsavedChanges(false)
+    selectKey(nextKey)
+  }
+
+  const handleKeepEditing = () => {
+    setPendingKey(null)
   }
 
   // Get selected key info from the keys data
@@ -264,12 +296,26 @@ export function KeyBrowser() {
             </Panel>
           }
           right={
-            <KeyDetails connectionId={id!} readOnly={false}
-              selectedKey={selectedKey} selectedKeyInfo={selectedKeyInfo} setSelectedKey={setSelectedKey} />
+            <KeyDetails
+              connectionId={id!}
+              onDirtyChange={setHasUnsavedChanges}
+              readOnly={false}
+              selectedKey={selectedKey}
+              selectedKeyInfo={selectedKeyInfo}
+              setSelectedKey={setSelectedKey}
+            />
           }
           rightClassName=""
         />
       </TooltipProvider>
+
+      {pendingKey !== null && selectedKey && (
+        <DiscardChangesDialog
+          keyName={selectedKey}
+          onDiscard={handleDiscardPendingKey}
+          onKeepEditing={handleKeepEditing}
+        />
+      )}
     </RouteContainer>
   )
 }

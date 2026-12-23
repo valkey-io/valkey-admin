@@ -82,12 +82,15 @@ interface keyDetailsProps {
   selectedKeyInfo: KeyInfo | null;
   connectionId: string;
   readOnly: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 /**
  * Details panel for the selected key: header, TTL and size, and the type-specific value view.
  */
-export default function KeyDetails({ selectedKey, selectedKeyInfo, connectionId, setSelectedKey, readOnly = false }: keyDetailsProps) {
+export default function KeyDetails({
+  selectedKey, selectedKeyInfo, connectionId, setSelectedKey, readOnly = false, onDirtyChange,
+}: keyDetailsProps) {
   const dispatch = useAppDispatch()
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false)
 
@@ -179,6 +182,8 @@ export default function KeyDetails({ selectedKey, selectedKeyInfo, connectionId,
                   {selectedKeyInfo.type === "string" && (
                     <KeyDetailsString
                       connectionId={connectionId}
+                      key={`${connectionId}:${selectedKey}`}
+                      onDirtyChange={onDirtyChange}
                       readOnly={readOnly}
                       selectedKey={selectedKey}
                       selectedKeyInfo={selectedKeyInfo}
@@ -188,6 +193,8 @@ export default function KeyDetails({ selectedKey, selectedKeyInfo, connectionId,
                   {selectedKeyInfo.type === "hash" && (
                     <KeyDetailsHash
                       connectionId={connectionId}
+                      key={`${connectionId}:${selectedKey}`}
+                      onDirtyChange={onDirtyChange}
                       readOnly={readOnly}
                       selectedKey={selectedKey}
                       selectedKeyInfo={selectedKeyInfo}
@@ -197,6 +204,8 @@ export default function KeyDetails({ selectedKey, selectedKeyInfo, connectionId,
                   {selectedKeyInfo.type === "list" && (
                     <KeyDetailsList
                       connectionId={connectionId}
+                      key={`${connectionId}:${selectedKey}`}
+                      onDirtyChange={onDirtyChange}
                       readOnly={readOnly}
                       selectedKey={selectedKey}
                       selectedKeyInfo={selectedKeyInfo}
@@ -206,6 +215,8 @@ export default function KeyDetails({ selectedKey, selectedKeyInfo, connectionId,
                   {selectedKeyInfo.type === "set" && (
                     <KeyDetailsSet
                       connectionId={connectionId}
+                      key={`${connectionId}:${selectedKey}`}
+                      onDirtyChange={onDirtyChange}
                       readOnly={readOnly}
                       selectedKey={selectedKey}
                       selectedKeyInfo={selectedKeyInfo}
@@ -215,6 +226,8 @@ export default function KeyDetails({ selectedKey, selectedKeyInfo, connectionId,
                   {selectedKeyInfo.type === "zset" && (
                     <KeyDetailsZSet
                       connectionId={connectionId}
+                      key={`${connectionId}:${selectedKey}`}
+                      onDirtyChange={onDirtyChange}
                       readOnly={readOnly}
                       selectedKey={selectedKey}
                       selectedKeyInfo={selectedKeyInfo}
@@ -224,6 +237,7 @@ export default function KeyDetails({ selectedKey, selectedKeyInfo, connectionId,
                   {selectedKeyInfo.type === "stream" && (
                     <KeyDetailsStream
                       connectionId={connectionId}
+                      key={`${connectionId}:${selectedKey}`}
                       readOnly={readOnly}
                       selectedKey={selectedKey}
                       selectedKeyInfo={selectedKeyInfo}
@@ -233,6 +247,8 @@ export default function KeyDetails({ selectedKey, selectedKeyInfo, connectionId,
                   {selectedKeyInfo.type === "ReJSON-RL" && (
                     <KeyDetailsJson
                       connectionId={connectionId}
+                      key={`${connectionId}:${selectedKey}`}
+                      onDirtyChange={onDirtyChange}
                       readOnly={readOnly}
                       selectedKey={selectedKey}
                       selectedKeyInfo={selectedKeyInfo}

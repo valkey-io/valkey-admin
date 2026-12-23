@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { EditActionButtons } from "../../ui/edit-action-buttons"
 import { Textarea } from "../../ui/textarea"
 import { Typography } from "../../ui/typography"
@@ -19,14 +19,21 @@ interface KeyDetailsStringProps {
   };
   connectionId: string;
   readOnly: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 export default function KeyDetailsString(
-  { selectedKey, selectedKeyInfo, connectionId, readOnly = false }: KeyDetailsStringProps,
+  { selectedKey, selectedKeyInfo, connectionId, readOnly = false, onDirtyChange }: KeyDetailsStringProps,
 ) {
   const dispatch = useAppDispatch()
   const [isEditable, setIsEditable] = useState(false)
   const [editedValue, setEditedValue] = useState("")
+  const isDirty = isEditable && editedValue !== selectedKeyInfo.elements
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty)
+    return () => onDirtyChange?.(false)
+  }, [isDirty, onDirtyChange])
 
   const handleEdit = () => {
     if (isEditable) {
