@@ -21,9 +21,9 @@ const isSpace = (c: string | undefined) =>
   c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\v" || c === "\f"
 // Characters that end an unquoted argument in sdssplitargs (no \v or \f).
 const endsUnquoted = (c: string) => c === " " || c === "\t" || c === "\n" || c === "\r"
-const isHexDigit = (c: string | undefined) => c !== undefined && /^[0-9a-fA-F]$/.test(c)
+export const isHexDigit = (c: string | undefined) => c !== undefined && /^[0-9a-fA-F]$/.test(c)
 
-const DOUBLE_QUOTE_ESCAPES: Record<string, number> = { n: 0x0a, r: 0x0d, t: 0x09, b: 0x08, a: 0x07 }
+export const DOUBLE_QUOTE_ESCAPES: Record<string, number> = { n: 0x0a, r: 0x0d, t: 0x09, b: 0x08, a: 0x07 }
 
 /**
  * Splits a command string into raw argument bytes exactly like valkey-cli 9+ (sdssplitargs):
