@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { Trash, Plus, X } from "lucide-react"
 import { CustomTooltip } from "../../ui/tooltip"
 import { Button } from "../../ui/button"
@@ -32,6 +32,7 @@ interface KeyDetailsHashProps {
   };
   connectionId: string;
   readOnly:boolean;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 interface NewField {
@@ -45,7 +46,7 @@ interface NewField {
  * a text field holding a binary value can still be deleted by name.
  */
 export default function KeyDetailsHash(
-  { selectedKey, selectedKeyInfo, connectionId, readOnly = false }: KeyDetailsHashProps,
+  { selectedKey, selectedKeyInfo, connectionId, readOnly = false, onDirtyChange }: KeyDetailsHashProps,
 ) {
   const dispatch = useAppDispatch()
   const [isEditable, setIsEditable] = useState(false)
@@ -57,6 +58,16 @@ export default function KeyDetailsHash(
   const binaryValueIndexes = new Set(selectedKeyInfo.binaryValueIndexes)
   const binaryFieldCount = new Set([...binaryKeyIndexes, ...binaryValueIndexes]).size
   const isTextField = (index: number) => !binaryKeyIndexes.has(index) && !binaryValueIndexes.has(index)
+  const isDirty = isEditable && (
+    deletedHashFields.size > 0 ||
+    newFields.length > 0 ||
+    selectedKeyInfo.elements.some((el, idx) => isTextField(idx) && editedHashValue[el.key] !== el.value)
+  )
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty)
+    return () => onDirtyChange?.(false)
+  }, [isDirty, onDirtyChange])
 
   const handleEdit = () => {
     if (isEditable) {

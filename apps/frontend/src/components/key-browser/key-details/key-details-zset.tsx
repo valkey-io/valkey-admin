@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { Input } from "../../ui/input"
 import { EditActionButtons } from "../../ui/edit-action-buttons"
 import { Typography } from "../../ui/typography"
@@ -27,18 +27,27 @@ interface KeyDetailsZSetProps {
   };
   connectionId: string;
   readOnly: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 /**
  * Shows and edits a sorted set's members and scores; binary members are badged and read-only.
  */
 export default function KeyDetailsZSet(
-  { selectedKey, selectedKeyInfo, connectionId, readOnly = false }: KeyDetailsZSetProps,
+  { selectedKey, selectedKeyInfo, connectionId, readOnly = false, onDirtyChange }: KeyDetailsZSetProps,
 ) {
   const dispatch = useAppDispatch()
   const [isEditable, setIsEditable] = useState(false)
   const [editedValues, setEditedValues] = useState<number[]>([])
   const binaryIndexes = new Set(selectedKeyInfo.binaryIndexes)
+  const isDirty = isEditable && editedValues.some(
+    (val, idx) => !binaryIndexes.has(idx) && val !== selectedKeyInfo.elements[idx]?.value,
+  )
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty)
+    return () => onDirtyChange?.(false)
+  }, [isDirty, onDirtyChange])
 
   console.debug("selectedKeyInfo:::", selectedKeyInfo)
 
