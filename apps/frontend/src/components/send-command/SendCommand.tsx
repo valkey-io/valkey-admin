@@ -62,7 +62,7 @@ export function SendCommand() {
 
   const dispatchCommand = (command: string) => {
     dispatch(sendRequested({ command, connectionId: id, ...(nodeId && { clusterId, nodeId }) }))
-    setCommandIndex(length)
+    setCommandIndex(0)
     setText("")
     setSuggestionsDismissed(false)
   }
