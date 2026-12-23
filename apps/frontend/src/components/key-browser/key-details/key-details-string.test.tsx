@@ -42,13 +42,16 @@ describe("KeyDetailsString", () => {
     })
   }
 
-  it("saves the original bytes when nothing was changed", async () => {
-    const user = userEvent.setup()
-    renderString("a\r\nb\nc")
-    await user.click(screen.getByRole("button", { name: "Edit" }))
-    await user.click(screen.getByRole("button", { name: "Save changes" }))
-    expect(savedValue()).toBe("a\r\nb\nc")
-  })
+  for (const [label, value] of [["a CRLF", "a\r\nb"], ["a mixed", "a\r\nb\nc"], ["an empty", ""]]) {
+    it(`doesn't write ${label} value when nothing was changed`, async () => {
+      const user = userEvent.setup()
+      renderString(value)
+      await user.click(screen.getByRole("button", { name: "Edit" }))
+      await user.click(screen.getByRole("button", { name: "Save changes" }))
+      expect(dispatch).not.toHaveBeenCalled()
+      expect(screen.getByRole("button", { name: "Edit" })).toBeInTheDocument()
+    })
+  }
 
   it("opens values with mixed line breaks in raw mode", async () => {
     const user = userEvent.setup()

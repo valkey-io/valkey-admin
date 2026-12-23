@@ -78,7 +78,7 @@ To change binary data, use a client that can send raw bytes, such as `valkey-cli
 
 #### Line Breaks and Raw Mode in String Values
 
-Saving a string value keeps its line breaks. If you save without changing anything, the original bytes are written back unchanged. In normal editing, line breaks you type or paste use the value's line break style; Raw editing keeps pasted line breaks as they are (see below).
+Saving a string value keeps its line breaks. If you save without changing anything, nothing is written to the key. In normal editing, line breaks you type or paste use the value's line break style; Raw editing keeps pasted line breaks as they are (see below).
 
 When a value uses CRLF (`\r\n`) or CR (`\r`) line breaks, the header shows **Line breaks: CRLF** or **Line breaks: CR**, and new lines you add use the same style. A value that uses more than one style shows **Line breaks: mixed**.
 

@@ -45,7 +45,6 @@ export default function KeyDetailsString(
   const [editedValue, setEditedValue] = useState("")
   const [isRawView, setIsRawView] = useState(false)
   const [isRawEdit, setIsRawEdit] = useState(false)
-  const originalElements = useRef("")
   const originalLineBreak = useRef<LineBreakStyle | "mixed" | undefined>(undefined)
   const isDirty = useRef(false)
 
@@ -74,7 +73,6 @@ export default function KeyDetailsString(
     const style = detectLineBreakStyle(elements)
     // Normal mode can only restore one line break style, so mixed values are edited in raw mode.
     const raw = isRawView || style === "mixed"
-    originalElements.current = elements
     originalLineBreak.current = style
     isDirty.current = false
     setIsRawEdit(raw)
@@ -88,17 +86,17 @@ export default function KeyDetailsString(
   }
 
   const handleSave = () => {
-    const style = originalLineBreak.current
-    let value = originalElements.current
     if (isDirty.current) {
+      let value: string
       if (rawResult) {
         if (!rawResult.ok) return
         value = rawResult.value
       } else {
+        const style = originalLineBreak.current
         value = style === "\r\n" || style === "\r" ? editedValue.replace(/\n/g, style) : editedValue
       }
+      dispatch(updateKeyRequested({ connectionId, key: selectedKey, keyType: "string", value }))
     }
-    dispatch(updateKeyRequested({ connectionId, key: selectedKey, keyType: "string", value }))
     setIsEditable(false)
     setEditedValue("")
   }
