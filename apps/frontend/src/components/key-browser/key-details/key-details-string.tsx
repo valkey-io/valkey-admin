@@ -1,6 +1,8 @@
-import { useState } from "react"
+import { useId, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react"
+import { decodeRawString, detectLineBreakStyle, encodeRawString, type LineBreakStyle } from "@common/src/raw-string"
 import { EditActionButtons } from "../../ui/edit-action-buttons"
 import { Textarea } from "../../ui/textarea"
+import { CustomTooltip } from "../../ui/tooltip"
 import { Typography } from "../../ui/typography"
 import { BinaryNotice } from "./binary-value"
 import { useAppDispatch } from "@/hooks/hooks"
@@ -21,35 +23,99 @@ interface KeyDetailsStringProps {
   readOnly: boolean;
 }
 
+const LINE_BREAK_NAMES: Record<LineBreakStyle | "mixed", string> = { "\n": "LF", "\r\n": "CRLF", "\r": "CR", mixed: "mixed" }
+
+// execCommand keeps the browser's undo history; it's deprecated but still supported by every major browser.
+function insertText(textarea: HTMLTextAreaElement, text: string, fallback: (value: string) => void) {
+  if (document.execCommand?.("insertText", false, text)) return
+  const { selectionStart, selectionEnd, value } = textarea
+  fallback(value.slice(0, selectionStart) + text + value.slice(selectionEnd))
+  const caret = selectionStart + text.length
+  requestAnimationFrame(() => textarea.setSelectionRange(caret, caret))
+}
+
 export default function KeyDetailsString(
   { selectedKey, selectedKeyInfo, connectionId, readOnly = false }: KeyDetailsStringProps,
 ) {
   const dispatch = useAppDispatch()
+  const rawHintId = useId()
   const [isEditable, setIsEditable] = useState(false)
   const [editedValue, setEditedValue] = useState("")
+  const [isRawView, setIsRawView] = useState(false)
+  const [isRawEdit, setIsRawEdit] = useState(false)
+  const originalElements = useRef("")
+  const originalLineBreak = useRef<LineBreakStyle | "mixed" | undefined>(undefined)
+  const isDirty = useRef(false)
+
+  const elements = selectedKeyInfo.elements ?? ""
+  const lineBreak = isEditable ? originalLineBreak.current : detectLineBreakStyle(elements)
+  const showRaw = isEditable ? isRawEdit : isRawView && !selectedKeyInfo.isBinary
+  const rawResult = isEditable && isRawEdit ? decodeRawString(editedValue) : undefined
+  const rawError = rawResult && !rawResult.ok ? rawResult.error : undefined
+  // New lines in raw mode follow the value's own style; mixed values fall back to LF.
+  const rawNewline = encodeRawString(lineBreak === "\r\n" || lineBreak === "\r" ? lineBreak : "\n")
+  const lineBreakHint = lineBreak === "mixed"
+    ? "This value uses more than one line break style. Turn on Raw to see them."
+    : `New lines you add will also use ${LINE_BREAK_NAMES[lineBreak ?? "\n"]}.`
+  const rawHint = !isEditable
+    ? "Show escaped line breaks and control characters"
+    : lineBreak === "mixed"
+      ? "Raw editing mode required for mixed line breaks."
+      : "Raw and normal editing show the text differently. Save or cancel to switch."
 
   const handleEdit = () => {
     if (isEditable) {
-      // Cancel edit
       setIsEditable(false)
       setEditedValue("")
-    } else {
-      // Start editing
-      setEditedValue(selectedKeyInfo.elements)
-      setIsEditable(true)
+      return
     }
+    const style = detectLineBreakStyle(elements)
+    // Normal mode can only restore one line break style, so mixed values are edited in raw mode.
+    const raw = isRawView || style === "mixed"
+    originalElements.current = elements
+    originalLineBreak.current = style
+    isDirty.current = false
+    setIsRawEdit(raw)
+    setEditedValue(raw ? encodeRawString(elements) : elements.replace(/\r\n|\r/g, "\n"))
+    setIsEditable(true)
+  }
+
+  const changeValue = (value: string) => {
+    isDirty.current = true
+    setEditedValue(value)
   }
 
   const handleSave = () => {
-    dispatch(updateKeyRequested({
-      connectionId: connectionId,
-      key: selectedKey,
-      keyType: "string",
-      value: editedValue,
-    }))
+    const style = originalLineBreak.current
+    let value = originalElements.current
+    if (isDirty.current) {
+      if (rawResult) {
+        if (!rawResult.ok) return
+        value = rawResult.value
+      } else {
+        value = style === "\r\n" || style === "\r" ? editedValue.replace(/\n/g, style) : editedValue
+      }
+    }
+    dispatch(updateKeyRequested({ connectionId, key: selectedKey, keyType: "string", value }))
     setIsEditable(false)
     setEditedValue("")
   }
+
+  const handleRawKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key !== "Enter" || e.nativeEvent.isComposing) return
+    e.preventDefault()
+    insertText(e.currentTarget, rawNewline, changeValue)
+  }
+
+  const handleRawPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const text = e.clipboardData.getData("text/plain")
+    // Pasted backslashes stay as typed escapes; line breaks and other control characters are escaped as pasted.
+    const escaped = Array.from(text, (c) => c === "\\" ? c : encodeRawString(c)).join("")
+    if (escaped === text) return
+    e.preventDefault()
+    insertText(e.currentTarget, escaped, changeValue)
+  }
+
   return (
     <div className="flex items-center justify-center w-full p-4">
       <table className="table-auto w-full overflow-hidden">
@@ -59,14 +125,48 @@ export default function KeyDetailsString(
               <Typography variant="label">Value</Typography>
             </th>
             <th className="">
-              <EditActionButtons
-                disabled={selectedKeyInfo.isBinary}
-                disabledTooltip="Binary values can't be edited as text"
-                isEditable={isEditable}
-                onEdit={handleEdit}
-                onSave={handleSave}
-                readOnly={readOnly}
-              />
+              <div className="flex items-center justify-end gap-2">
+                {lineBreak && lineBreak !== "\n" && (
+                  <CustomTooltip content={lineBreakHint}>
+                    <span className="text-xs text-muted-foreground whitespace-nowrap" tabIndex={0}>
+                      Line breaks: {LINE_BREAK_NAMES[lineBreak]}
+                      <span className="sr-only">. {lineBreakHint}</span>
+                    </span>
+                  </CustomTooltip>
+                )}
+                {!selectedKeyInfo.isBinary && (
+                  <CustomTooltip content={rawHint}>
+                    <label
+                      className={cn(
+                        "inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-sm font-medium select-none",
+                        "focus-within:ring-[3px] focus-within:ring-ring/50",
+                        showRaw ? "border-primary bg-primary/15 text-primary" : "border-input text-muted-foreground",
+                        isEditable ? "cursor-not-allowed opacity-50" : "cursor-pointer hover:bg-accent/50",
+                      )}
+                    >
+                      <input
+                        aria-describedby={rawHintId}
+                        aria-disabled={isEditable}
+                        checked={showRaw}
+                        className="size-3.5 accent-primary cursor-[inherit]"
+                        onChange={(e) => { if (!isEditable) setIsRawView(e.target.checked) }}
+                        type="checkbox"
+                      />
+                      Raw
+                    </label>
+                  </CustomTooltip>
+                )}
+                {!selectedKeyInfo.isBinary && <span className="sr-only" id={rawHintId}>{rawHint}</span>}
+                <EditActionButtons
+                  disabled={selectedKeyInfo.isBinary}
+                  disabledTooltip="Binary values can't be edited as text"
+                  isEditable={isEditable}
+                  onEdit={handleEdit}
+                  onSave={handleSave}
+                  readOnly={readOnly}
+                  saveDisabled={!!rawError}
+                />
+              </div>
             </th>
           </tr>
         </thead>
@@ -81,16 +181,29 @@ export default function KeyDetailsString(
           <tr>
             <td className={cn("py-3 px-4 text-foreground")} colSpan={2}>
               {isEditable ? (
-                <Textarea
-                  aria-label="Edit string value"
-                  autoFocus
-                  className="min-h-[100px]"
-                  onChange={(e) => setEditedValue(e.target.value)}
-                  value={editedValue}
-                />
+                <>
+                  <Textarea
+                    aria-describedby={rawError ? "string-raw-error" : undefined}
+                    aria-invalid={!!rawError}
+                    aria-label={isRawEdit ? "Edit raw string value" : "Edit string value"}
+                    autoFocus
+                    className={cn("min-h-[100px]", isRawEdit && "font-mono break-all")}
+                    onChange={(e) => changeValue(e.target.value)}
+                    onKeyDown={isRawEdit ? handleRawKeyDown : undefined}
+                    onPaste={isRawEdit ? handleRawPaste : undefined}
+                    spellCheck={!isRawEdit}
+                    value={editedValue}
+                  />
+                  {rawError && (
+                    <p className="mt-2 text-xs text-destructive" id="string-raw-error" role="alert">{rawError}</p>
+                  )}
+                </>
               ) : (
-                <Typography className={cn("whitespace-pre-wrap", selectedKeyInfo.isBinary ? "break-all" : "break-words")} variant="code">
-                  {selectedKeyInfo.elements}
+                <Typography
+                  className={cn("whitespace-pre-wrap", selectedKeyInfo.isBinary || showRaw ? "break-all" : "break-words")}
+                  variant="code"
+                >
+                  {showRaw ? encodeRawString(elements) : elements}
                 </Typography>
               )}
             </td>
@@ -100,4 +213,3 @@ export default function KeyDetailsString(
     </div>
   )
 }
-

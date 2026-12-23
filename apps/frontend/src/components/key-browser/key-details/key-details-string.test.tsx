@@ -1,0 +1,173 @@
+import { describe, it, expect, vi, beforeEach } from "vitest"
+import { render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import KeyDetailsString from "./key-details-string"
+
+const dispatch = vi.fn()
+vi.mock("@/hooks/hooks", () => ({ useAppDispatch: () => dispatch }))
+
+const renderString = (elements: string, extra: { isBinary?: boolean } = {}) =>
+  render(
+    <KeyDetailsString
+      connectionId="conn"
+      readOnly={false}
+      selectedKey="k"
+      selectedKeyInfo={{ name: "k", type: "string", ttl: -1, size: elements.length, elements, ...extra }}
+    />,
+  )
+
+const savedValue = () => dispatch.mock.calls.at(-1)![0].payload.value
+
+beforeEach(() => dispatch.mockClear())
+
+describe("KeyDetailsString", () => {
+  it("keeps CRLF line breaks when editing in normal mode", async () => {
+    const user = userEvent.setup()
+    renderString("a\r\nb\r\nc")
+    expect(screen.getByText("Line breaks: CRLF")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Edit" }))
+    await user.type(screen.getByRole("textbox", { name: "Edit string value" }), "!")
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    expect(savedValue()).toBe("a\r\nb\r\nc!")
+  })
+
+  for (const [label, original, edited] of [["a single-line", "abc", "abcd"], ["an LF-only", "a\nb", "a\nbd"]]) {
+    it(`saves edits to ${label} value`, async () => {
+      const user = userEvent.setup()
+      renderString(original)
+      await user.click(screen.getByRole("button", { name: "Edit" }))
+      await user.type(screen.getByRole("textbox", { name: "Edit string value" }), "d")
+      await user.click(screen.getByRole("button", { name: "Save changes" }))
+      expect(savedValue()).toBe(edited)
+    })
+  }
+
+  it("saves the original bytes when nothing was changed", async () => {
+    const user = userEvent.setup()
+    renderString("a\r\nb\nc")
+    await user.click(screen.getByRole("button", { name: "Edit" }))
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    expect(savedValue()).toBe("a\r\nb\nc")
+  })
+
+  it("opens values with mixed line breaks in raw mode", async () => {
+    const user = userEvent.setup()
+    renderString("a\r\nb\nc")
+    expect(screen.getByText("Line breaks: mixed")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Edit" }))
+    expect(screen.getByRole("textbox", { name: "Edit raw string value" })).toHaveValue("a\\r\\nb\\nc")
+    expect(screen.getByRole("checkbox", { name: "Raw" })).toBeChecked()
+  })
+
+  it("returns to the previous view after editing a mixed value", async () => {
+    const user = userEvent.setup()
+    renderString("a\r\nb\nc")
+    await user.click(screen.getByRole("button", { name: "Edit" }))
+    await user.click(screen.getByRole("button", { name: "Cancel editing" }))
+    expect(screen.getByRole("checkbox", { name: "Raw" })).not.toBeChecked()
+
+    await user.click(screen.getByRole("checkbox", { name: "Raw" }))
+    await user.click(screen.getByRole("button", { name: "Edit" }))
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    expect(screen.getByRole("checkbox", { name: "Raw" })).toBeChecked()
+  })
+
+  it("keeps every line break of a mixed value when editing in raw mode", async () => {
+    const user = userEvent.setup()
+    renderString("a\r\nb\nc")
+    await user.click(screen.getByRole("button", { name: "Edit" }))
+    await user.type(screen.getByRole("textbox", { name: "Edit raw string value" }), "!")
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    expect(savedValue()).toBe("a\r\nb\nc!")
+  })
+
+  it("inserts the value's line break style when Enter is pressed in raw mode", async () => {
+    const user = userEvent.setup()
+    renderString("a\r\nb")
+    await user.click(screen.getByRole("checkbox", { name: "Raw" }))
+    await user.click(screen.getByRole("button", { name: "Edit" }))
+    const textbox = screen.getByRole("textbox", { name: "Edit raw string value" })
+    await user.type(textbox, "{End}{Enter}c")
+    expect(textbox).toHaveValue("a\\r\\nb\\r\\nc")
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    expect(savedValue()).toBe("a\r\nb\r\nc")
+  })
+
+  it("keeps pasted line breaks as pasted in raw mode", async () => {
+    const user = userEvent.setup()
+    renderString("a\rb")
+    await user.click(screen.getByRole("checkbox", { name: "Raw" }))
+    await user.click(screen.getByRole("button", { name: "Edit" }))
+    const textbox = screen.getByRole("textbox", { name: "Edit raw string value" })
+    await user.click(textbox)
+    await user.keyboard("{End}")
+    await user.paste("x\r\ny\nz")
+    expect(textbox).toHaveValue("a\\rbx\\r\\ny\\nz")
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    expect(savedValue()).toBe("a\rbx\r\ny\nz")
+  })
+
+  it("escapes pasted tabs and control characters in raw mode but keeps pasted escapes", async () => {
+    const user = userEvent.setup()
+    renderString("a")
+    await user.click(screen.getByRole("checkbox", { name: "Raw" }))
+    await user.click(screen.getByRole("button", { name: "Edit" }))
+    const textbox = screen.getByRole("textbox", { name: "Edit raw string value" })
+    await user.click(textbox)
+    await user.keyboard("{End}")
+    await user.paste("\tx\x1by\\nz")
+    expect(textbox).toHaveValue("a\\tx\\x1by\\nz")
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    expect(savedValue()).toBe("a\tx\x1by\nz")
+  })
+
+  it("shows the value escaped when Raw is on", async () => {
+    const user = userEvent.setup()
+    renderString("tab\there\0")
+    await user.click(screen.getByRole("checkbox", { name: "Raw" }))
+    expect(screen.getByText("tab\\there\\x00")).toBeInTheDocument()
+  })
+
+  it("blocks saving an invalid escape", async () => {
+    const user = userEvent.setup()
+    renderString("plain")
+    await user.click(screen.getByRole("checkbox", { name: "Raw" }))
+    await user.click(screen.getByRole("button", { name: "Edit" }))
+    await user.type(screen.getByRole("textbox", { name: "Edit raw string value" }), "\\q")
+    expect(screen.getByRole("alert")).toHaveTextContent("Invalid escape")
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled()
+  })
+
+  it("blocks saving bytes that aren't valid UTF-8", async () => {
+    const user = userEvent.setup()
+    renderString("plain")
+    await user.click(screen.getByRole("checkbox", { name: "Raw" }))
+    await user.click(screen.getByRole("button", { name: "Edit" }))
+    await user.type(screen.getByRole("textbox", { name: "Edit raw string value" }), "\\xff")
+    expect(screen.getByRole("alert")).toHaveTextContent("Binary bytes aren't supported yet")
+  })
+
+  it("keeps Raw focusable but unchangeable while editing, and explains why", async () => {
+    const user = userEvent.setup()
+    renderString("a\r\nb\nc")
+    await user.click(screen.getByRole("button", { name: "Edit" }))
+    const raw = screen.getByRole("checkbox", { name: "Raw" })
+    expect(raw).toHaveAttribute("aria-disabled", "true")
+    expect(raw).not.toBeDisabled()
+    expect(raw).toHaveAccessibleDescription("Raw editing mode required for mixed line breaks.")
+    await user.click(raw)
+    expect(raw).toBeChecked()
+    expect(screen.getByRole("textbox", { name: "Edit raw string value" })).toBeInTheDocument()
+  })
+
+  it("announces the line break hint to screen readers", () => {
+    renderString("a\r\nb\nc")
+    expect(screen.getByText("Line breaks: mixed", { exact: false }))
+      .toHaveTextContent("Line breaks: mixed. This value uses more than one line break style. Turn on Raw to see them.")
+  })
+
+  it("hides Raw for binary values", () => {
+    renderString("\\x80", { isBinary: true })
+    expect(screen.queryByRole("checkbox", { name: "Raw" })).not.toBeInTheDocument()
+  })
+})

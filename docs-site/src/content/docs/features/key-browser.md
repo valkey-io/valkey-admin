@@ -76,6 +76,23 @@ To change binary data, use a client that can send raw bytes, such as `valkey-cli
 - **Update Value**: Modify existing key values
 - **Add Fields**: Insert new hash fields or list elements
 
+#### Line Breaks and Raw Mode in String Values
+
+Saving a string value keeps its line breaks. If you save without changing anything, the original bytes are written back unchanged. In normal editing, line breaks you type or paste use the value's line break style; Raw editing keeps pasted line breaks as they are (see below).
+
+When a value uses CRLF (`\r\n`) or CR (`\r`) line breaks, the header shows **Line breaks: CRLF** or **Line breaks: CR**, and new lines you add use the same style. A value that uses more than one style shows **Line breaks: mixed**.
+
+Turn on **Raw** to see the value with `valkey-cli` style escapes: `\n`, `\r\n` and `\r` for line breaks, `\t` for tabs, `\\` for a backslash, and `\xHH` for other control characters such as NUL (`\x00`). Other text, including non-ASCII characters, is shown as-is.
+
+Editing in Raw mode works on the escaped text:
+
+- Pressing **Enter** inserts the value's line break style as an escape, for example `\r\n`. Values with mixed line breaks use `\n`. To add a different line break, type its escape.
+- Pasted text is read as Raw text, so escapes such as `\r\n` in it are kept as escapes. Line breaks in pasted text are kept as pasted, so pasting LF text into a CRLF value inserts `\n`, not `\r\n`. Tabs and other control characters are converted to their escapes, such as `\t`. A pasted backslash starts an escape, so pasting `C:\temp` inserts a tab; paste `C:\\temp` to keep the backslash.
+- `\n`, `\r`, `\t`, `\a`, `\b`, `\\`, `\"` and `\xHH` are the supported escapes. Any other escape, or `\x` without two hex digits, is an error and **Save** is disabled until you fix it.
+- Escapes that produce bytes that aren't valid UTF-8 (for example `\xff`) can't be saved yet.
+
+Values with mixed line breaks always open in Raw mode, so every line break is saved exactly as stored. Turn Raw on or off before you start editing; it can't be switched while editing.
+
 ## Key Details Panel
 
 Click any key to view detailed information:
@@ -87,7 +104,7 @@ Click any key to view detailed information:
 
 ### Value Viewer
 
-- **Raw View**: Display raw value for String types
+- **Raw View**: Display raw value for String types, with **Raw** showing line breaks and control characters as escapes
 - **Table View**: Hash, List, Set, Stream, and Zset types
 - **Json View**: JSON data
 
