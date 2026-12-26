@@ -7,7 +7,7 @@ import { DISCONNECTED, LOCAL_STORAGE, NOT_CONNECTED, RETRY_CONFIG, retryDelay,
   CLUSTER_DATA_POLL_INTERVAL_MS, MILLISECONDS_IN_AN_HOUR, VALKEY } from "@common/src/constants.ts"
 import { toast } from "sonner"
 import { buildNormalizedConnectionId } from "@common/src/connection-id"
-import { getSocket } from "./wsEpics"
+import { sendSocketAction } from "./sendSocketAction"
 import {
   standaloneConnectFulfilled,
   clusterConnectFulfilled,
@@ -26,6 +26,7 @@ import {
 import {
   discoveryEndpointPending,
   discoveryEndpointFulfilled,
+  discoveryEndpointRejected,
   discoveryNodeConnecting
 } from "../valkey-features/topology/topologySlice"
 import { sendRequested, sendFulfilled, sendFailed, setCommandHistoryLimit, type CommandState } from "../valkey-features/command/commandSlice"
@@ -78,8 +79,9 @@ export const connectionEpic = (store: Store) =>
         )
       }),
       tap((action) => {
-        const socket = getSocket()
-        socket.next(action)
+        sendSocketAction(action, (errorMessage) => {
+          store.dispatch(connectRejected({ connectionId: action.payload.connectionId, errorMessage }))
+        })
       }),
       ignoreElements(),
     ),
@@ -135,7 +137,11 @@ export const connectionEpic = (store: Store) =>
     // send discovery action to server
     action$.pipe(
       select(discoveryEndpointPending),
-      tap((action) => { getSocket().next(action) }),
+      tap((action) => {
+        sendSocketAction(action, (errorMessage) => {
+          store.dispatch(discoveryEndpointRejected({ discoveryId: action.payload.discoveryId, errorMessage }))
+        })
+      }),
       ignoreElements(),
     ),
 
@@ -364,8 +370,7 @@ export const deleteConnectionEpic = () =>
           }
           console.error(e)
         }
-        const socket = getSocket()
-        socket.next({ type: closeConnection.type, payload: action.payload })
+        sendSocketAction({ type: closeConnection.type, payload: action.payload })
       }),
     ),
     action$.pipe(
@@ -382,8 +387,7 @@ export const deleteConnectionEpic = () =>
         } catch (e) {
           console.error(e)
         }
-        const socket = getSocket()
-        socket.next(action)
+        sendSocketAction(action)
       }),
     ),
     action$.pipe(
@@ -434,8 +438,7 @@ export const sendRequestEpic = () =>
   action$.pipe(
     select(sendRequested),
     tap((action) => {
-      const socket = getSocket()
-      socket.next(action)
+      sendSocketAction(action)
     }),
   )
 
@@ -472,12 +475,12 @@ export const setDataEpic = (store: Store) =>
     tap((action) => {
       if (action.type === updateClusterData.type) {
         const { connectionId, clusterId } = action.payload as unknown as {connectionId: string, clusterId: string}
-        getSocket().next({ type: setClusterData.type, payload: { clusterId, connectionId } })
+        sendSocketAction({ type: setClusterData.type, payload: { clusterId, connectionId } })
         return
       }
 
       if (action.type === updateData.type) {
-        getSocket().next({ type: setData.type, payload: action.payload })
+        sendSocketAction({ type: setData.type, payload: action.payload })
         return
       }
 
@@ -488,15 +491,14 @@ export const setDataEpic = (store: Store) =>
 
       const connection = store.getState().valkeyConnection?.connections?.[connectionId]
       if (!connection) return
-      const socket = getSocket()
 
       store.dispatch(setConfig(action.payload))
 
       // A cluster connect asks for the topology data. Its node dashboards ask for their own node data.
       if (action.type === clusterConnectFulfilled.type) {
-        socket.next({ type: setClusterData.type, payload: { clusterId, connectionId } })
+        sendSocketAction({ type: setClusterData.type, payload: { clusterId, connectionId } })
       } else {
-        socket.next({ type: setData.type, payload: action.payload })
+        sendSocketAction({ type: setData.type, payload: action.payload })
       }
 
       if (connection.autoConnect) {
@@ -524,10 +526,9 @@ export const getHotKeysEpic = () =>
     select(hotKeysRequested),
     tap((action) => {
       const { connectionId, clusterId, count } = action.payload
-      const socket = getSocket()
       // The server picks hot slots or MONITOR from the collector.
       const payload: HotKeysRequestPayload = { connectionId, clusterId, count }
-      socket.next({
+      sendSocketAction({
         type: action.type,
         payload,
       })
@@ -573,7 +574,7 @@ export const getBigKeysEpic = () =>
 
 /** Send one action with a payload. The socket subject is typed with no payload. */
 const sendToServer = (type: string, payload: Record<string, unknown>) =>
-  getSocket().next({ type, payload } as unknown as PayloadAction)
+  sendSocketAction({ type, payload } as unknown as PayloadAction)
 
 /** The access check of a page that shows collector data: the request when the page opens, and the release when it closes. */
 export const collectorAccessEpic = () =>
@@ -680,7 +681,7 @@ export const clusterDataPollingEpic = () =>
         exhaustMap(({ payload: { connectionId, clusterId } }) =>
           timer(CLUSTER_DATA_POLL_INTERVAL_MS, CLUSTER_DATA_POLL_INTERVAL_MS).pipe(
             tap(() => {
-              getSocket().next({ type: setClusterData.type, payload: { clusterId, connectionId } })
+              sendSocketAction({ type: setClusterData.type, payload: { clusterId, connectionId } })
             }),
             takeUntil(
               merge(

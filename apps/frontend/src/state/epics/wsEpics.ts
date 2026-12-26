@@ -1,5 +1,5 @@
 import { webSocket, WebSocketSubject } from "rxjs/webSocket"
-import { of, EMPTY, merge, timer } from "rxjs"
+import { defer, EMPTY, merge, timer } from "rxjs"
 import {
   catchError,
   mergeMap,
@@ -9,12 +9,21 @@ import {
   filter,
   switchMap,
   retry,
-  take
+  take,
+  finalize
 } from "rxjs/operators"
 import { CONNECTED, CONNECTING, VALKEY, RETRY_CONFIG, retryDelay } from "@common/src/constants.ts"
 import { action$ } from "../middleware/rxjsMiddleware/rxjsMiddleware"
 import type { PayloadAction, Store } from "@reduxjs/toolkit"
-import { connectionBroken } from "@/state/valkey-features/connection/connectionSlice"
+import {
+  connectPending as valkeyConnectPending,
+  connectRejected as valkeyConnectRejected,
+  connectionBroken
+} from "@/state/valkey-features/connection/connectionSlice"
+import {
+  discoveryEndpointPending,
+  discoveryEndpointRejected
+} from "@/state/valkey-features/topology/topologySlice"
 import {
   connectFulfilled,
   connectPending,
@@ -25,21 +34,33 @@ import {
 } from "@/state/wsconnection/wsConnectionSlice"
 
 let socket$: WebSocketSubject<PayloadAction> | null = null
+let isConnectingSocket = false
+const pendingSocketActions: PayloadAction[] = []
 
-const getWebsocketURL = () => {
+const rejectPendingSocketActions = (store: Store, errorMessage: string) => {
+  for (const action of pendingSocketActions.splice(0)) {
+    if (valkeyConnectPending.match(action)) {
+      store.dispatch(valkeyConnectRejected({ connectionId: action.payload.connectionId, errorMessage }))
+    } else if (discoveryEndpointPending.match(action)) {
+      store.dispatch(discoveryEndpointRejected({ discoveryId: action.payload.discoveryId, errorMessage }))
+    }
+  }
+}
+
+export const getWebsocketURL = async (): Promise<string> => {
+  if (import.meta.env.VITE_VALKEY_ADMIN_WS_URL) {
+    return import.meta.env.VITE_VALKEY_ADMIN_WS_URL
+  }
+
   // If it's an Electron deployment
   if (window.location.protocol === "file:") {
-    const token = window.valkeyAdminRuntime?.wsToken
+    const token = await window.valkeyAdminRuntime?.getWsToken?.()
     return token ? `ws://localhost:8080?token=${encodeURIComponent(token)}` : "ws://localhost:8080"
   }
-  
+
   const protocol = window.location.protocol === "https:" ? "wss" : "ws"
   return `${protocol}://${window.location.host}${window.location.pathname}`
 }
-
-const url =
-  import.meta.env.VITE_VALKEY_ADMIN_WS_URL ||
-  getWebsocketURL()
 
 const connect = (store: Store) =>
   action$.pipe(
@@ -49,7 +70,8 @@ const connect = (store: Store) =>
       if (socket$) {
         return EMPTY
       }
-      const createSocket = () => {
+      isConnectingSocket = true
+      const createSocket = (url: string) => {
         socket$ = webSocket({
           url,
           deserializer: (message) => JSON.parse(message.data),
@@ -80,12 +102,16 @@ const connect = (store: Store) =>
             },
           },
         })
+        isConnectingSocket = false
+        for (const queuedAction of pendingSocketActions.splice(0)) {
+          socket$.next(queuedAction)
+        }
         return socket$
       }
 
-      return of(null).pipe(
-        mergeMap(() => {
-          const socket = createSocket()
+      return defer(() => getWebsocketURL()).pipe(
+        mergeMap((url) => {
+          const socket = createSocket(url)
           return socket.pipe(ignoreElements())
         }),
         retry({
@@ -110,9 +136,16 @@ const connect = (store: Store) =>
         }),
         catchError((err) => {
           console.error("WebSocket connection error:", err)
+          isConnectingSocket = false
+          const errorMessage = err instanceof Error && err.message ? err.message : "WebSocket connection failed"
+          rejectPendingSocketActions(store, errorMessage)
           store.dispatch(reconnectExhausted())
           store.dispatch(connectRejected(err))
           return EMPTY
+        }),
+        finalize(() => {
+          isConnectingSocket = false
+          rejectPendingSocketActions(store, "WebSocket connection closed before sending queued request")
         }),
       )
     }),
@@ -153,10 +186,17 @@ const emitActions = (store: Store) =>
   )
 
 export function getSocket(): WebSocketSubject<PayloadAction> {
-  if (!socket$) {
-    throw new Error("WebSocket is not connected")
+  if (socket$) {
+    return socket$
   }
-  return socket$
+  if (isConnectingSocket) {
+    return {
+      next: (action: PayloadAction) => {
+        pendingSocketActions.push(action)
+      },
+    } as unknown as WebSocketSubject<PayloadAction>
+  }
+  throw new Error("WebSocket is not connected")
 }
 
 export const wsConnectionEpic = (store: Store) => merge(

@@ -1,0 +1,300 @@
+import { describe, it, expect, afterEach, vi } from "vitest"
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
+import { configureStore } from "@reduxjs/toolkit"
+import { EMPTY, merge } from "rxjs"
+import { ERROR, LOCAL_STORAGE, VALKEY } from "@common/src/constants"
+import { getSocket, getWebsocketURL, wsConnectionEpic } from "./wsEpics"
+import { connectionEpic, deleteConnectionEpic, sendRequestEpic } from "./valkeyEpics"
+import { keyBrowserEpic } from "./keyBrowserEpic"
+import { rxjsMiddleware } from "@/state/middleware/rxjsMiddleware/rxjsMiddleware"
+import wsConnectionReducer, { connectPending as wsConnectPending } from "@/state/wsconnection/wsConnectionSlice"
+import connectionReducer, { connectPending, deleteConnection } from "@/state/valkey-features/connection/connectionSlice"
+import topologyReducer, { discoveryEndpointPending } from "@/state/valkey-features/topology/topologySlice"
+import { sendRequested } from "@/state/valkey-features/command/commandSlice"
+import { getKeysRequested } from "@/state/valkey-features/keys/keyBrowserSlice"
+
+const mockedSocketInstances: Array<{
+  next: ReturnType<typeof vi.fn>;
+  pipe: () => typeof EMPTY;
+  closeObserver?: { next: (event: unknown) => void };
+}> = []
+
+vi.mock("rxjs/webSocket", () => ({
+  webSocket: vi.fn((config: { closeObserver?: { next: (event: unknown) => void } }) => {
+    const socket = {
+      next: vi.fn(),
+      pipe: () => EMPTY,
+      closeObserver: config?.closeObserver,
+    }
+    mockedSocketInstances.push(socket)
+    return socket
+  }),
+}))
+
+describe("getWebsocketURL (Electron IPC wsToken)", () => {
+  const originalRuntime = window.valkeyAdminRuntime
+  const originalLocation = window.location
+
+  afterEach(() => {
+    window.valkeyAdminRuntime = originalRuntime
+    Object.defineProperty(window, "location", {
+      value: originalLocation,
+      configurable: true,
+      writable: true,
+    })
+    mockedSocketInstances.length = 0
+    vi.unstubAllEnvs()
+  })
+
+  it("fetches wsToken asynchronously via window.valkeyAdminRuntime.getWsToken() in file: Electron mode", async () => {
+    vi.stubEnv("VITE_VALKEY_ADMIN_WS_URL", "")
+    Object.defineProperty(window, "location", {
+      value: new URL("file:///app/dist/index.html"),
+      configurable: true,
+      writable: true,
+    })
+    const getWsToken = vi.fn().mockResolvedValue("secret/token+123")
+    window.valkeyAdminRuntime = { getWsToken }
+
+    const url = await getWebsocketURL()
+
+    expect(getWsToken).toHaveBeenCalledTimes(1)
+    expect(url).toBe("ws://localhost:8080?token=secret%2Ftoken%2B123")
+  })
+
+  it("falls back to ws://localhost:8080 in file: mode when getWsToken is unavailable or returns empty", async () => {
+    vi.stubEnv("VITE_VALKEY_ADMIN_WS_URL", "")
+    Object.defineProperty(window, "location", {
+      value: new URL("file:///app/dist/index.html"),
+      configurable: true,
+      writable: true,
+    })
+    window.valkeyAdminRuntime = undefined
+
+    await expect(getWebsocketURL()).resolves.toBe("ws://localhost:8080")
+  })
+
+  it("uses current host and protocol in browser mode without calling getWsToken", async () => {
+    vi.stubEnv("VITE_VALKEY_ADMIN_WS_URL", "")
+    Object.defineProperty(window, "location", {
+      value: new URL("https://valkey.example.com/admin"),
+      configurable: true,
+      writable: true,
+    })
+    const getWsToken = vi.fn()
+    window.valkeyAdminRuntime = { getWsToken }
+
+    await expect(getWebsocketURL()).resolves.toBe("wss://valkey.example.com/admin")
+    expect(getWsToken).not.toHaveBeenCalled()
+  })
+
+  it("does not pass --valkey-admin-ws-token in electron.main.js or read process.argv in preload.js", () => {
+    const mainSource = readFileSync(resolve(process.cwd(), "electron.main.js"), "utf8")
+    const preloadSource = readFileSync(resolve(process.cwd(), "preload.js"), "utf8")
+
+    expect(mainSource).not.toContain("--valkey-admin-ws-token")
+    expect(mainSource).not.toContain("additionalArguments")
+    expect(mainSource).toContain("ipcMain.handle(\"valkey-admin:get-ws-token\"")
+    expect(preloadSource).not.toContain("process.argv")
+    expect(preloadSource).toContain("ipcRenderer.invoke(\"valkey-admin:get-ws-token\")")
+  })
+})
+
+const makeStore = () =>
+  configureStore({
+    reducer: {
+      websocket: wsConnectionReducer,
+      [VALKEY.CONNECTION.name]: connectionReducer,
+      [VALKEY.TOPOLOGY.name]: topologyReducer,
+    },
+    middleware: (getDefault) => getDefault({ thunk: false, serializableCheck: false }).concat(rxjsMiddleware),
+  })
+
+describe("wsEpics & connectionEpic socket availability", () => {
+  const originalRuntime = window.valkeyAdminRuntime
+  const originalLocation = window.location
+  const subscriptions: Array<{ unsubscribe: () => void }> = []
+
+  afterEach(() => {
+    while (subscriptions.length > 0) {
+      subscriptions.pop()?.unsubscribe()
+    }
+    for (const sock of mockedSocketInstances) {
+      sock.closeObserver?.next({})
+    }
+    mockedSocketInstances.length = 0
+    window.valkeyAdminRuntime = originalRuntime
+    Object.defineProperty(window, "location", {
+      value: originalLocation,
+      configurable: true,
+      writable: true,
+    })
+    vi.unstubAllEnvs()
+  })
+
+  it("queues getSocket().next() actions while getWsToken() IPC is pending and flushes on connect", async () => {
+    vi.stubEnv("VITE_VALKEY_ADMIN_WS_URL", "")
+    Object.defineProperty(window, "location", {
+      value: new URL("file:///app/dist/index.html"),
+      configurable: true,
+      writable: true,
+    })
+
+    let resolveToken!: (token: string) => void
+    const tokenPromise = new Promise<string>((resolve) => {
+      resolveToken = resolve
+    })
+    window.valkeyAdminRuntime = { getWsToken: vi.fn(() => tokenPromise) }
+
+    const store = makeStore()
+    subscriptions.push(wsConnectionEpic(store).subscribe())
+    subscriptions.push(connectionEpic(store).subscribe())
+
+    store.dispatch(wsConnectPending())
+
+    const discoveryAction = discoveryEndpointPending({
+      discoveryId: "disc-1",
+      connectionDetails: {
+        host: "127.0.0.1",
+        port: "6379",
+        tls: false,
+        verifyTlsCertificate: false,
+        endpointType: "node",
+        db: 0,
+      },
+    })
+    store.dispatch(discoveryAction)
+
+    // Still waiting on IPC token: socket is not constructed yet, but no error was thrown.
+    expect(mockedSocketInstances).toHaveLength(0)
+    expect(store.getState()[VALKEY.TOPOLOGY.name].discoveries["disc-1"].status).toBe("pending")
+
+    resolveToken("ipc-secret")
+    await vi.waitFor(() => {
+      expect(mockedSocketInstances).toHaveLength(1)
+    })
+
+    expect(mockedSocketInstances[0].next).toHaveBeenCalledWith(discoveryAction)
+  })
+
+  it("rejects connection and discovery actions cleanly without terminating connectionEpic when socket is unavailable", async () => {
+    const store = makeStore()
+    const streamError = vi.fn()
+    subscriptions.push(connectionEpic(store).subscribe({ error: streamError }))
+
+    expect(() => getSocket()).toThrow("WebSocket is not connected")
+
+    store.dispatch(
+      connectPending({
+        connectionId: "conn-1",
+        connectionDetails: {
+          host: "127.0.0.1",
+          port: "6379",
+          tls: false,
+          verifyTlsCertificate: false,
+          endpointType: "node",
+          db: 0,
+        },
+      }),
+    )
+
+    await vi.waitFor(() => {
+      expect(store.getState()[VALKEY.CONNECTION.name].connections["conn-1"].status).toBe(ERROR)
+    })
+    expect(store.getState()[VALKEY.CONNECTION.name].connections["conn-1"].errorMessage).toBe("WebSocket is not connected")
+
+    // Epic subscription remains alive for subsequent actions
+    store.dispatch(
+      discoveryEndpointPending({
+        discoveryId: "disc-2",
+        connectionDetails: {
+          host: "127.0.0.1",
+          port: "6379",
+          tls: false,
+          verifyTlsCertificate: false,
+          endpointType: "node",
+          db: 0,
+        },
+      }),
+    )
+    expect(store.getState()[VALKEY.TOPOLOGY.name].discoveries["disc-2"].status).toBe("rejected")
+    expect(store.getState()[VALKEY.TOPOLOGY.name].discoveries["disc-2"].errorMessage).toBe("WebSocket is not connected")
+    expect(streamError).not.toHaveBeenCalled()
+  })
+
+  it("rejects queued connection and discovery requests when wsConnectionEpic cleans up before connect", async () => {
+    vi.stubEnv("VITE_VALKEY_ADMIN_WS_URL", "")
+    Object.defineProperty(window, "location", {
+      value: new URL("file:///app/dist/index.html"),
+      configurable: true,
+      writable: true,
+    })
+
+    window.valkeyAdminRuntime = { getWsToken: vi.fn(() => new Promise<string>(() => {})) }
+
+    const store = makeStore()
+    const wsSub = wsConnectionEpic(store).subscribe()
+    subscriptions.push(connectionEpic(store).subscribe())
+
+    store.dispatch(wsConnectPending())
+
+    store.dispatch(
+      connectPending({
+        connectionId: "queued-conn",
+        connectionDetails: {
+          host: "127.0.0.1",
+          port: "6379",
+          tls: false,
+          verifyTlsCertificate: false,
+          endpointType: "node",
+          db: 0,
+        },
+      }),
+    )
+    store.dispatch(
+      discoveryEndpointPending({
+        discoveryId: "queued-disc",
+        connectionDetails: {
+          host: "127.0.0.1",
+          port: "6380",
+          tls: false,
+          verifyTlsCertificate: false,
+          endpointType: "node",
+          db: 0,
+        },
+      }),
+    )
+
+    await vi.waitFor(() => {
+      expect(window.valkeyAdminRuntime?.getWsToken).toHaveBeenCalledTimes(1)
+    })
+
+    // Unsubscribe while IPC is pending; finalize settles queued requests instead of leaving them pending
+    wsSub.unsubscribe()
+
+    expect(store.getState()[VALKEY.CONNECTION.name].connections["queued-conn"].status).toBe(ERROR)
+    expect(store.getState()[VALKEY.TOPOLOGY.name].discoveries["queued-disc"].status).toBe("rejected")
+  })
+
+  it("does not terminate merged epics or lose local deleteConnection state when socket is unavailable", () => {
+    const store = makeStore()
+    const streamError = vi.fn()
+    localStorage.setItem(LOCAL_STORAGE.VALKEY_CONNECTIONS, JSON.stringify({ "saved-conn": { status: "Connected" } }))
+
+    subscriptions.push(
+      merge(
+        deleteConnectionEpic(),
+        sendRequestEpic(),
+        keyBrowserEpic(),
+      ).subscribe({ error: streamError }),
+    )
+
+    store.dispatch(deleteConnection({ connectionId: "saved-conn", silent: true }))
+    store.dispatch(sendRequested({ command: "PING", connectionId: "saved-conn" }))
+    store.dispatch(getKeysRequested({ connectionId: "saved-conn" }))
+
+    expect(JSON.parse(localStorage.getItem(LOCAL_STORAGE.VALKEY_CONNECTIONS) || "{}")).toEqual({})
+    expect(streamError).not.toHaveBeenCalled()
+  })
+})
