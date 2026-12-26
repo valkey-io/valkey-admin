@@ -15,7 +15,15 @@ import {
 import { CONNECTED, CONNECTING, VALKEY, RETRY_CONFIG, retryDelay } from "@common/src/constants.ts"
 import { action$ } from "../middleware/rxjsMiddleware/rxjsMiddleware"
 import type { PayloadAction, Store } from "@reduxjs/toolkit"
-import { connectionBroken } from "@/state/valkey-features/connection/connectionSlice"
+import {
+  connectPending as valkeyConnectPending,
+  connectRejected as valkeyConnectRejected,
+  connectionBroken
+} from "@/state/valkey-features/connection/connectionSlice"
+import {
+  discoveryEndpointPending,
+  discoveryEndpointRejected
+} from "@/state/valkey-features/topology/topologySlice"
 import {
   connectFulfilled,
   connectPending,
@@ -28,6 +36,16 @@ import {
 let socket$: WebSocketSubject<PayloadAction> | null = null
 let isConnectingSocket = false
 const pendingSocketActions: PayloadAction[] = []
+
+const rejectPendingSocketActions = (store: Store, errorMessage: string) => {
+  for (const action of pendingSocketActions.splice(0)) {
+    if (valkeyConnectPending.match(action)) {
+      store.dispatch(valkeyConnectRejected({ connectionId: action.payload.connectionId, errorMessage }))
+    } else if (discoveryEndpointPending.match(action)) {
+      store.dispatch(discoveryEndpointRejected({ discoveryId: action.payload.discoveryId, errorMessage }))
+    }
+  }
+}
 
 export const getWebsocketURL = async (): Promise<string> => {
   if (import.meta.env.VITE_VALKEY_ADMIN_WS_URL) {
@@ -119,14 +137,15 @@ const connect = (store: Store) =>
         catchError((err) => {
           console.error("WebSocket connection error:", err)
           isConnectingSocket = false
-          pendingSocketActions.length = 0
+          const errorMessage = err instanceof Error && err.message ? err.message : "WebSocket connection failed"
+          rejectPendingSocketActions(store, errorMessage)
           store.dispatch(reconnectExhausted())
           store.dispatch(connectRejected(err))
           return EMPTY
         }),
         finalize(() => {
           isConnectingSocket = false
-          pendingSocketActions.length = 0
+          rejectPendingSocketActions(store, "WebSocket connection closed before sending queued request")
         }),
       )
     }),

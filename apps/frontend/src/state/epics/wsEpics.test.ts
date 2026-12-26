@@ -2,14 +2,17 @@ import { describe, it, expect, afterEach, vi } from "vitest"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { configureStore } from "@reduxjs/toolkit"
-import { EMPTY } from "rxjs"
-import { ERROR, VALKEY } from "@common/src/constants"
+import { EMPTY, merge } from "rxjs"
+import { ERROR, LOCAL_STORAGE, VALKEY } from "@common/src/constants"
 import { getSocket, getWebsocketURL, wsConnectionEpic } from "./wsEpics"
-import { connectionEpic } from "./valkeyEpics"
+import { connectionEpic, deleteConnectionEpic, sendRequestEpic } from "./valkeyEpics"
+import { keyBrowserEpic } from "./keyBrowserEpic"
 import { rxjsMiddleware } from "@/state/middleware/rxjsMiddleware/rxjsMiddleware"
 import wsConnectionReducer, { connectPending as wsConnectPending } from "@/state/wsconnection/wsConnectionSlice"
-import connectionReducer, { connectPending } from "@/state/valkey-features/connection/connectionSlice"
+import connectionReducer, { connectPending, deleteConnection } from "@/state/valkey-features/connection/connectionSlice"
 import topologyReducer, { discoveryEndpointPending } from "@/state/valkey-features/topology/topologySlice"
+import { sendRequested } from "@/state/valkey-features/command/commandSlice"
+import { getKeysRequested } from "@/state/valkey-features/keys/keyBrowserSlice"
 
 const mockedSocketInstances: Array<{
   next: ReturnType<typeof vi.fn>;
@@ -217,6 +220,81 @@ describe("wsEpics & connectionEpic socket availability", () => {
     )
     expect(store.getState()[VALKEY.TOPOLOGY.name].discoveries["disc-2"].status).toBe("rejected")
     expect(store.getState()[VALKEY.TOPOLOGY.name].discoveries["disc-2"].errorMessage).toBe("WebSocket is not connected")
+    expect(streamError).not.toHaveBeenCalled()
+  })
+
+  it("rejects queued connection and discovery requests when wsConnectionEpic cleans up before connect", async () => {
+    vi.stubEnv("VITE_VALKEY_ADMIN_WS_URL", "")
+    Object.defineProperty(window, "location", {
+      value: new URL("file:///app/dist/index.html"),
+      configurable: true,
+      writable: true,
+    })
+
+    window.valkeyAdminRuntime = { getWsToken: vi.fn(() => new Promise<string>(() => {})) }
+
+    const store = makeStore()
+    const wsSub = wsConnectionEpic(store).subscribe()
+    subscriptions.push(connectionEpic(store).subscribe())
+
+    store.dispatch(wsConnectPending())
+
+    store.dispatch(
+      connectPending({
+        connectionId: "queued-conn",
+        connectionDetails: {
+          host: "127.0.0.1",
+          port: "6379",
+          tls: false,
+          verifyTlsCertificate: false,
+          endpointType: "node",
+          db: 0,
+        },
+      }),
+    )
+    store.dispatch(
+      discoveryEndpointPending({
+        discoveryId: "queued-disc",
+        connectionDetails: {
+          host: "127.0.0.1",
+          port: "6380",
+          tls: false,
+          verifyTlsCertificate: false,
+          endpointType: "node",
+          db: 0,
+        },
+      }),
+    )
+
+    await vi.waitFor(() => {
+      expect(window.valkeyAdminRuntime?.getWsToken).toHaveBeenCalledTimes(1)
+    })
+
+    // Unsubscribe while IPC is pending; finalize settles queued requests instead of leaving them pending
+    wsSub.unsubscribe()
+
+    expect(store.getState()[VALKEY.CONNECTION.name].connections["queued-conn"].status).toBe(ERROR)
+    expect(store.getState()[VALKEY.TOPOLOGY.name].discoveries["queued-disc"].status).toBe("rejected")
+  })
+
+  it("does not terminate merged epics or lose local deleteConnection state when socket is unavailable", () => {
+    const store = makeStore()
+    const streamError = vi.fn()
+    localStorage.setItem(LOCAL_STORAGE.VALKEY_CONNECTIONS, JSON.stringify({ "saved-conn": { status: "Connected" } }))
+
+    subscriptions.push(
+      merge(
+        deleteConnectionEpic(),
+        sendRequestEpic(),
+        keyBrowserEpic(),
+      ).subscribe({ error: streamError }),
+    )
+
+    store.dispatch(deleteConnection({ connectionId: "saved-conn", silent: true }))
+    store.dispatch(sendRequested({ command: "PING", connectionId: "saved-conn" }))
+    store.dispatch(getKeysRequested({ connectionId: "saved-conn" }))
+
+    expect(JSON.parse(localStorage.getItem(LOCAL_STORAGE.VALKEY_CONNECTIONS) || "{}")).toEqual({})
     expect(streamError).not.toHaveBeenCalled()
   })
 })

@@ -1,7 +1,7 @@
 import { tap, ignoreElements } from "rxjs/operators"
 import { merge } from "rxjs"
 import { toast } from "sonner"
-import { getSocket } from "./wsEpics"
+import { sendSocketAction } from "./sendSocketAction"
 import {
   getKeysRequested,
   getKeyTypeRequested,
@@ -20,9 +20,8 @@ export const keyBrowserEpic = () =>
     action$.pipe(
       select(getKeysRequested),
       tap((action) => {
-        const socket = getSocket()
         console.debug("Sending getKeys request to server...")
-        socket.next(action)
+        sendSocketAction(action)
       }),
     ),
 
@@ -30,9 +29,8 @@ export const keyBrowserEpic = () =>
     action$.pipe(
       select(getKeyTypeRequested),
       tap((action) => {
-        const socket = getSocket()
         console.debug("Sending getKeyType request to server...")
-        socket.next(action)
+        sendSocketAction(action)
       }),
     ),
 
@@ -40,9 +38,8 @@ export const keyBrowserEpic = () =>
     action$.pipe(
       select(deleteKeyRequested),
       tap((action) => {
-        const socket = getSocket()
         console.debug("Sending deleteKey request to server...")
-        socket.next(action)
+        sendSocketAction(action)
       }),
     ),
 
@@ -50,9 +47,8 @@ export const keyBrowserEpic = () =>
     action$.pipe(
       select(addKeyRequested),
       tap((action) => {
-        const socket = getSocket()
         console.debug("Sending addKey request to server...")
-        socket.next(action)
+        sendSocketAction(action)
       }),
     ),
 
@@ -67,15 +63,16 @@ export const keyBrowserEpic = () =>
     action$.pipe(
       select(updateKeyRequested),
       tap((action) => {
-        const socket = getSocket()
         console.debug("Sending updateKey request to server...")
-        socket.next(action)
+        sendSocketAction(action)
       }),
     ),
 
     action$.pipe(
       select(getKeyElementsRequested),
-      tap((action) => getSocket().next(action)),
+      tap((action) => {
+        sendSocketAction(action)
+      }),
     ),
 
     action$.pipe(
