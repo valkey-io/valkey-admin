@@ -6,6 +6,7 @@ const crypto = require("crypto")
 const { createApplicationMenu } = require("./menu")
 
 let serverProcess
+let mainWindow = null
 const ELECTRON = "Electron"
 // Per-launch secret shared with the backend so only this app's renderer can open
 // the WebSocket. Regenerated every launch; never persisted.
@@ -36,6 +37,27 @@ function startServer() {
   }
 }
 
+function isTrustedWsTokenEvent(event) {
+  const sender = event?.sender
+  const senderFrame = event?.senderFrame
+  if (!sender || !senderFrame) return false
+  if (!mainWindow || mainWindow.isDestroyed() || sender !== mainWindow.webContents) {
+    return false
+  }
+  if (sender.mainFrame && senderFrame !== sender.mainFrame) {
+    return false
+  }
+  const frameUrl = senderFrame.url || ""
+  if (app.isPackaged) {
+    return frameUrl.startsWith("file://")
+  }
+  try {
+    return new URL(frameUrl).origin === "http://localhost:5173"
+  } catch {
+    return false
+  }
+}
+
 function createWindow() {
   const win = new BrowserWindow({
     width: 1200,
@@ -47,9 +69,14 @@ function createWindow() {
       nodeIntegration: false,
       contextIsolation: true,
       preload: path.join(__dirname, "preload.js"),
-      // Hand the per-launch token to the preload (readable via process.argv).
-      additionalArguments: [`--valkey-admin-ws-token=${wsToken}`],
     },
+  })
+
+  mainWindow = win
+  win.on("closed", () => {
+    if (mainWindow === win) {
+      mainWindow = null
+    }
   })
 
   // Open external links in default browser
@@ -134,6 +161,13 @@ powerMonitor.on("resume", () => {
   serverProcess.send({
     type: "system-resumed",
   })
+})
+
+ipcMain.handle("valkey-admin:get-ws-token", async (event) => {
+  if (!isTrustedWsTokenEvent(event)) {
+    throw new Error("Unauthorized WebSocket token request")
+  }
+  return wsToken
 })
 
 ipcMain.handle("secure-storage:is-encryption-available", async () => safeStorage.isEncryptionAvailable())

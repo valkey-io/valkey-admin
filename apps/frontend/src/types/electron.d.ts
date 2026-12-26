@@ -3,7 +3,7 @@ export interface ElectronNavigation {
 }
 
 export interface ValkeyAdminRuntime {
-  wsToken: string
+  getWsToken: () => Promise<string>
 }
 
 declare global {

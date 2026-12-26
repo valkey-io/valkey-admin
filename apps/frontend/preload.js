@@ -1,12 +1,8 @@
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { contextBridge, ipcRenderer } = require("electron")
 
-// The main process passes the per-launch WebSocket token via additionalArguments.
-const wsTokenArg = process.argv.find((arg) => arg.startsWith("--valkey-admin-ws-token="))
-const wsToken = wsTokenArg ? wsTokenArg.slice("--valkey-admin-ws-token=".length) : ""
-
 contextBridge.exposeInMainWorld("valkeyAdminRuntime", {
-  wsToken,
+  getWsToken: () => ipcRenderer.invoke("valkey-admin:get-ws-token"),
 })
 
 contextBridge.exposeInMainWorld("secureStorage", {

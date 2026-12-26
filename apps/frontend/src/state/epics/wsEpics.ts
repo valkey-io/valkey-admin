@@ -1,5 +1,5 @@
 import { webSocket, WebSocketSubject } from "rxjs/webSocket"
-import { of, EMPTY, merge, timer } from "rxjs"
+import { defer, EMPTY, merge, timer } from "rxjs"
 import {
   catchError,
   mergeMap,
@@ -26,20 +26,20 @@ import {
 
 let socket$: WebSocketSubject<PayloadAction> | null = null
 
-const getWebsocketURL = () => {
+export const getWebsocketURL = async (): Promise<string> => {
+  if (import.meta.env.VITE_VALKEY_ADMIN_WS_URL) {
+    return import.meta.env.VITE_VALKEY_ADMIN_WS_URL
+  }
+
   // If it's an Electron deployment
   if (window.location.protocol === "file:") {
-    const token = window.valkeyAdminRuntime?.wsToken
+    const token = await window.valkeyAdminRuntime?.getWsToken?.()
     return token ? `ws://localhost:8080?token=${encodeURIComponent(token)}` : "ws://localhost:8080"
   }
-  
+
   const protocol = window.location.protocol === "https:" ? "wss" : "ws"
   return `${protocol}://${window.location.host}${window.location.pathname}`
 }
-
-const url =
-  import.meta.env.VITE_VALKEY_ADMIN_WS_URL ||
-  getWebsocketURL()
 
 const connect = (store: Store) =>
   action$.pipe(
@@ -49,7 +49,7 @@ const connect = (store: Store) =>
       if (socket$) {
         return EMPTY
       }
-      const createSocket = () => {
+      const createSocket = (url: string) => {
         socket$ = webSocket({
           url,
           deserializer: (message) => JSON.parse(message.data),
@@ -83,9 +83,9 @@ const connect = (store: Store) =>
         return socket$
       }
 
-      return of(null).pipe(
-        mergeMap(() => {
-          const socket = createSocket()
+      return defer(() => getWebsocketURL()).pipe(
+        mergeMap((url) => {
+          const socket = createSocket(url)
           return socket.pipe(ignoreElements())
         }),
         retry({
