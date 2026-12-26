@@ -26,6 +26,7 @@ import {
 import {
   discoveryEndpointPending,
   discoveryEndpointFulfilled,
+  discoveryEndpointRejected,
   discoveryNodeConnecting
 } from "../valkey-features/topology/topologySlice"
 import { sendRequested, sendFulfilled, sendFailed, setCommandHistoryLimit, type CommandState } from "../valkey-features/command/commandSlice"
@@ -59,6 +60,18 @@ const getCurrentConnections = () => R.pipe(
 // The single write path to localStorage lives in `../persistConnections`.
 export { persistConnections }
 
+const sendActionThroughSocket = (
+  action: PayloadAction<unknown>,
+  onUnavailable: (errorMessage: string) => void,
+) => {
+  try {
+    const socket = getSocket()
+    socket.next(action)
+  } catch (err) {
+    onUnavailable(err instanceof Error ? err.message : "WebSocket is not connected")
+  }
+}
+
 export const connectionEpic = (store: Store) =>
   merge(
     action$.pipe(
@@ -78,8 +91,9 @@ export const connectionEpic = (store: Store) =>
         )
       }),
       tap((action) => {
-        const socket = getSocket()
-        socket.next(action)
+        sendActionThroughSocket(action, (errorMessage) => {
+          store.dispatch(connectRejected({ connectionId: action.payload.connectionId, errorMessage }))
+        })
       }),
       ignoreElements(),
     ),
@@ -135,7 +149,11 @@ export const connectionEpic = (store: Store) =>
     // send discovery action to server
     action$.pipe(
       select(discoveryEndpointPending),
-      tap((action) => { getSocket().next(action) }),
+      tap((action) => {
+        sendActionThroughSocket(action, (errorMessage) => {
+          store.dispatch(discoveryEndpointRejected({ discoveryId: action.payload.discoveryId, errorMessage }))
+        })
+      }),
       ignoreElements(),
     ),
 

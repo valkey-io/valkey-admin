@@ -9,7 +9,8 @@ import {
   filter,
   switchMap,
   retry,
-  take
+  take,
+  finalize
 } from "rxjs/operators"
 import { CONNECTED, CONNECTING, VALKEY, RETRY_CONFIG, retryDelay } from "@common/src/constants.ts"
 import { action$ } from "../middleware/rxjsMiddleware/rxjsMiddleware"
@@ -25,6 +26,8 @@ import {
 } from "@/state/wsconnection/wsConnectionSlice"
 
 let socket$: WebSocketSubject<PayloadAction> | null = null
+let isConnectingSocket = false
+const pendingSocketActions: PayloadAction[] = []
 
 export const getWebsocketURL = async (): Promise<string> => {
   if (import.meta.env.VITE_VALKEY_ADMIN_WS_URL) {
@@ -49,6 +52,7 @@ const connect = (store: Store) =>
       if (socket$) {
         return EMPTY
       }
+      isConnectingSocket = true
       const createSocket = (url: string) => {
         socket$ = webSocket({
           url,
@@ -80,6 +84,10 @@ const connect = (store: Store) =>
             },
           },
         })
+        isConnectingSocket = false
+        for (const queuedAction of pendingSocketActions.splice(0)) {
+          socket$.next(queuedAction)
+        }
         return socket$
       }
 
@@ -110,9 +118,15 @@ const connect = (store: Store) =>
         }),
         catchError((err) => {
           console.error("WebSocket connection error:", err)
+          isConnectingSocket = false
+          pendingSocketActions.length = 0
           store.dispatch(reconnectExhausted())
           store.dispatch(connectRejected(err))
           return EMPTY
+        }),
+        finalize(() => {
+          isConnectingSocket = false
+          pendingSocketActions.length = 0
         }),
       )
     }),
@@ -153,10 +167,17 @@ const emitActions = (store: Store) =>
   )
 
 export function getSocket(): WebSocketSubject<PayloadAction> {
-  if (!socket$) {
-    throw new Error("WebSocket is not connected")
+  if (socket$) {
+    return socket$
   }
-  return socket$
+  if (isConnectingSocket) {
+    return {
+      next: (action: PayloadAction) => {
+        pendingSocketActions.push(action)
+      },
+    } as unknown as WebSocketSubject<PayloadAction>
+  }
+  throw new Error("WebSocket is not connected")
 }
 
 export const wsConnectionEpic = (store: Store) => merge(
