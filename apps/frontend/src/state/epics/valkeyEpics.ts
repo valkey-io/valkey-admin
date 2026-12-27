@@ -434,11 +434,21 @@ export const updateConnectionDetailsEpic = (store: Store) =>
     ignoreElements(),
   )
 
-export const sendRequestEpic = () =>
+export const sendRequestEpic = (store?: Store) =>
   action$.pipe(
     select(sendRequested),
     tap((action) => {
-      sendSocketAction(action)
+      sendSocketAction(action, (errorMessage) => {
+        store?.dispatch({
+          type: sendFailed.type,
+          payload: errorMessage,
+          meta: {
+            command: action.payload.command,
+            connectionId: action.payload.connectionId,
+            nodeId: action.payload.nodeId,
+          },
+        } as unknown as PayloadAction)
+      })
     }),
   )
 

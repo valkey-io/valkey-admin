@@ -35,7 +35,7 @@ export const registerEpics = (store: Store) => {
     valkeyRetryEpic(store),
     deleteConnectionEpic(),
     updateConnectionDetailsEpic(store),
-    sendRequestEpic(),
+    sendRequestEpic(store),
     persistCommandsEpic(store),
     setDataEpic(store),
     getHotKeysEpic(),

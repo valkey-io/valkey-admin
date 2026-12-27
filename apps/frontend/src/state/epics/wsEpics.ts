@@ -1,5 +1,5 @@
 import { webSocket, WebSocketSubject } from "rxjs/webSocket"
-import { defer, EMPTY, merge, timer } from "rxjs"
+import { defer, EMPTY, merge, throwError, timer } from "rxjs"
 import {
   catchError,
   mergeMap,
@@ -24,12 +24,14 @@ import {
   discoveryEndpointPending,
   discoveryEndpointRejected
 } from "@/state/valkey-features/topology/topologySlice"
+import { sendFailed, sendRequested } from "@/state/valkey-features/command/commandSlice"
 import {
   connectFulfilled,
   connectPending,
   connectRejected,
   reconnectAttempt,
   reconnectExhausted,
+  resumeRetries,
   selectRetriesPaused
 } from "@/state/wsconnection/wsConnectionSlice"
 
@@ -42,14 +44,24 @@ let socket$: WebSocketSubject<PayloadAction> | null = null
 let isConnectingSocket = false
 const pendingSocketActions: QueuedSocketAction[] = []
 
-const rejectPendingSocketActions = (store: Store, errorMessage: string) => {
-  for (const { action, onUnavailable } of pendingSocketActions.splice(0)) {
+const rejectQueuedEntries = (entries: QueuedSocketAction[], store: Store, errorMessage: string) => {
+  for (const { action, onUnavailable } of entries.splice(0)) {
     if (onUnavailable) {
       onUnavailable(errorMessage)
     } else if (valkeyConnectPending.match(action)) {
       store.dispatch(valkeyConnectRejected({ connectionId: action.payload.connectionId, errorMessage }))
     } else if (discoveryEndpointPending.match(action)) {
       store.dispatch(discoveryEndpointRejected({ discoveryId: action.payload.discoveryId, errorMessage }))
+    } else if (sendRequested.match(action)) {
+      store.dispatch({
+        type: sendFailed.type,
+        payload: errorMessage,
+        meta: {
+          command: action.payload.command,
+          connectionId: action.payload.connectionId,
+          nodeId: action.payload.nodeId,
+        },
+      } as unknown as PayloadAction)
     }
   }
 }
@@ -78,7 +90,10 @@ const connect = (store: Store) =>
         return EMPTY
       }
       isConnectingSocket = true
+      let socketOpened = false
+      const unopenedQueuedActions: QueuedSocketAction[] = []
       const createSocket = (url: string) => {
+        socketOpened = false
         socket$ = webSocket({
           url,
           deserializer: (message) => JSON.parse(message.data),
@@ -86,12 +101,21 @@ const connect = (store: Store) =>
           openObserver: {
             next: () => {
               console.log("Socket Connection opened")
+              socketOpened = true
+              unopenedQueuedActions.length = 0
               store.dispatch(connectFulfilled())
             },
           },
           closeObserver: {
             next: (event) => {
               console.log("Socket Connection closed", event)
+              if (!socketOpened) {
+                rejectQueuedEntries(
+                  unopenedQueuedActions,
+                  store,
+                  "WebSocket connection closed before opening",
+                )
+              }
               const state = store.getState()
               const connections = state[VALKEY.CONNECTION.name]?.connections || {}
 
@@ -110,7 +134,9 @@ const connect = (store: Store) =>
           },
         })
         isConnectingSocket = false
-        for (const { action: queuedAction } of pendingSocketActions.splice(0)) {
+        const batch = pendingSocketActions.splice(0)
+        unopenedQueuedActions.push(...batch)
+        for (const { action: queuedAction } of batch) {
           socket$.next(queuedAction as PayloadAction)
         }
         return socket$
@@ -119,7 +145,16 @@ const connect = (store: Store) =>
       return defer(() => getWebsocketURL()).pipe(
         mergeMap((url) => {
           const socket = createSocket(url)
-          return socket.pipe(ignoreElements())
+          return socket.pipe(
+            catchError((err) => {
+              if (!socketOpened) {
+                const msg = err instanceof Error && err.message ? err.message : "WebSocket connection failed"
+                rejectQueuedEntries(unopenedQueuedActions, store, msg)
+              }
+              return throwError(() => err)
+            }),
+            ignoreElements(),
+          )
         }),
         retry({
           count: RETRY_CONFIG.MAX_RETRIES,
@@ -135,7 +170,7 @@ const connect = (store: Store) =>
               return timer(delay)
             }
             return action$.pipe(
-              filter((action) => action.type === "websocket/resumeRetries"),
+              filter((action) => resumeRetries.match(action) || action.type === "websocket/resumeRetries"),
               take(1),
               switchMap(() => timer(delay)),
             )
@@ -146,14 +181,17 @@ const connect = (store: Store) =>
           console.error("WebSocket connection error:", err)
           isConnectingSocket = false
           const errorMessage = err instanceof Error && err.message ? err.message : "WebSocket connection failed"
-          rejectPendingSocketActions(store, errorMessage)
+          rejectQueuedEntries(pendingSocketActions, store, errorMessage)
+          rejectQueuedEntries(unopenedQueuedActions, store, errorMessage)
           store.dispatch(reconnectExhausted())
           store.dispatch(connectRejected(err))
           return EMPTY
         }),
         finalize(() => {
           isConnectingSocket = false
-          rejectPendingSocketActions(store, "WebSocket connection closed before sending queued request")
+          const closeMessage = "WebSocket connection closed before sending queued request"
+          rejectQueuedEntries(pendingSocketActions, store, closeMessage)
+          rejectQueuedEntries(unopenedQueuedActions, store, closeMessage)
         }),
       )
     }),

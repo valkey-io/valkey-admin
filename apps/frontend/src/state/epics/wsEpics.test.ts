@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach, vi } from "vitest"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { configureStore } from "@reduxjs/toolkit"
-import { EMPTY, merge } from "rxjs"
+import { Subject, EMPTY, merge, throwError } from "rxjs"
 import { ERROR, LOCAL_STORAGE, RETRY_CONFIG, VALKEY } from "@common/src/constants"
 import { getSocket, getWebsocketURL, wsConnectionEpic } from "./wsEpics"
 import {
@@ -17,10 +17,14 @@ import {
 } from "./valkeyEpics"
 import { keyBrowserEpic } from "./keyBrowserEpic"
 import { rxjsMiddleware } from "@/state/middleware/rxjsMiddleware/rxjsMiddleware"
-import wsConnectionReducer, { connectPending as wsConnectPending } from "@/state/wsconnection/wsConnectionSlice"
+import wsConnectionReducer, {
+  connectPending as wsConnectPending,
+  pauseRetries,
+  resumeRetries
+} from "@/state/wsconnection/wsConnectionSlice"
 import connectionReducer, { connectPending, deleteConnection } from "@/state/valkey-features/connection/connectionSlice"
 import topologyReducer, { discoveryEndpointPending } from "@/state/valkey-features/topology/topologySlice"
-import { sendRequested } from "@/state/valkey-features/command/commandSlice"
+import commandReducer, { sendRequested } from "@/state/valkey-features/command/commandSlice"
 import keyBrowserReducer, { getKeysRequested } from "@/state/valkey-features/keys/keyBrowserSlice"
 import { commandLogsRequested } from "@/state/valkey-features/commandlogs/commandLogsSlice"
 import { bigKeysRequested } from "@/state/valkey-features/bigkeys/bigKeysSlice"
@@ -28,17 +32,21 @@ import { cpuUsageRequested } from "@/state/valkey-features/cpu/cpuSlice"
 import { memoryUsageRequested } from "@/state/valkey-features/memory/memorySlice"
 import { monitorRequested } from "@/state/valkey-features/monitor/monitorSlice"
 
+let nextSocketObservable: (() => typeof EMPTY) | null = null
+
 const mockedSocketInstances: Array<{
   next: ReturnType<typeof vi.fn>;
-  pipe: () => typeof EMPTY;
+  pipe: (...ops: unknown[]) => unknown;
   closeObserver?: { next: (event: unknown) => void };
 }> = []
 
 vi.mock("rxjs/webSocket", () => ({
   webSocket: vi.fn((config: { closeObserver?: { next: (event: unknown) => void } }) => {
+    const source$ = nextSocketObservable ? nextSocketObservable() : EMPTY
+    nextSocketObservable = null
     const socket = {
       next: vi.fn(),
-      pipe: () => EMPTY,
+      pipe: (...ops: unknown[]) => (source$ as Subject<unknown>).pipe(...(ops as [])),
       closeObserver: config?.closeObserver,
     }
     mockedSocketInstances.push(socket)
@@ -121,6 +129,7 @@ const makeStore = () =>
       websocket: wsConnectionReducer,
       [VALKEY.CONNECTION.name]: connectionReducer,
       [VALKEY.TOPOLOGY.name]: topologyReducer,
+      [VALKEY.COMMAND.name]: commandReducer,
       keyBrowser: keyBrowserReducer,
     },
     middleware: (getDefault) => getDefault({ thunk: false, serializableCheck: false }).concat(rxjsMiddleware),
@@ -139,6 +148,7 @@ describe("wsEpics & connectionEpic socket availability", () => {
       sock.closeObserver?.next({})
     }
     mockedSocketInstances.length = 0
+    nextSocketObservable = null
     vi.useRealTimers()
     window.valkeyAdminRuntime = originalRuntime
     Object.defineProperty(window, "location", {
@@ -301,7 +311,7 @@ describe("wsEpics & connectionEpic socket availability", () => {
     subscriptions.push(
       merge(
         deleteConnectionEpic(),
-        sendRequestEpic(),
+        sendRequestEpic(store),
         keyBrowserEpic(store),
       ).subscribe({ error: streamError }),
     )
@@ -313,6 +323,12 @@ describe("wsEpics & connectionEpic socket availability", () => {
     expect(JSON.parse(localStorage.getItem(LOCAL_STORAGE.VALKEY_CONNECTIONS) || "{}")).toEqual({})
     expect(store.getState().keyBrowser["saved-conn"].loading).toBe(false)
     expect(store.getState().keyBrowser["saved-conn"].error).toBe("WebSocket is not connected")
+    expect(store.getState()[VALKEY.COMMAND.name].connections["saved-conn"].pending).toBe(false)
+    expect(store.getState()[VALKEY.COMMAND.name].connections["saved-conn"].commands[0]).toMatchObject({
+      command: "PING",
+      isFulfilled: false,
+      error: "WebSocket is not connected",
+    })
     expect(streamError).not.toHaveBeenCalled()
   })
 
@@ -388,5 +404,69 @@ describe("wsEpics & connectionEpic socket availability", () => {
     store.dispatch(monitorRequested({ connectionId: "c1", monitorAction: "start" }))
 
     expect(mockedSocketInstances[0].next).toHaveBeenCalledTimes(5)
+  })
+
+  it("settles queued sendRequested and keyBrowser requests when socket fails before opening", async () => {
+    vi.stubEnv("VITE_VALKEY_ADMIN_WS_URL", "")
+    Object.defineProperty(window, "location", {
+      value: new URL("file:///app/dist/index.html"),
+      configurable: true,
+      writable: true,
+    })
+
+    let resolveToken!: (token: string) => void
+    window.valkeyAdminRuntime = {
+      getWsToken: vi.fn(() => new Promise<string>((resolve) => { resolveToken = resolve })),
+    }
+
+    nextSocketObservable = () => throwError(() => new Error("handshake failed"))
+
+    const store = makeStore()
+    subscriptions.push(wsConnectionEpic(store).subscribe())
+    subscriptions.push(sendRequestEpic(store).subscribe())
+    subscriptions.push(keyBrowserEpic(store).subscribe())
+
+    store.dispatch(wsConnectPending())
+    store.dispatch(getKeysRequested({ connectionId: "preopen-conn" }))
+    store.dispatch(sendRequested({ command: "INFO", connectionId: "preopen-conn" }))
+
+    resolveToken("tok")
+    await vi.waitFor(() => {
+      expect(store.getState().keyBrowser["preopen-conn"].loading).toBe(false)
+    })
+
+    expect(store.getState().keyBrowser["preopen-conn"].error).toBe("handshake failed")
+    expect(store.getState()[VALKEY.COMMAND.name].connections["preopen-conn"].pending).toBe(false)
+    expect(store.getState()[VALKEY.COMMAND.name].connections["preopen-conn"].commands[0]).toMatchObject({
+      command: "INFO",
+      isFulfilled: false,
+      error: "handshake failed",
+    })
+  })
+
+  it("resumes paused retries when the exported wsconnection/resumeRetries action is dispatched", async () => {
+    vi.useFakeTimers()
+    vi.stubEnv("VITE_VALKEY_ADMIN_WS_URL", "")
+    Object.defineProperty(window, "location", {
+      value: new URL("file:///app/dist/index.html"),
+      configurable: true,
+      writable: true,
+    })
+
+    const getWsToken = vi.fn().mockRejectedValueOnce(new Error("transient")).mockResolvedValue("ok-token")
+    window.valkeyAdminRuntime = { getWsToken }
+
+    const store = makeStore()
+    subscriptions.push(wsConnectionEpic(store).subscribe())
+
+    store.dispatch(pauseRetries())
+    store.dispatch(wsConnectPending())
+
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(getWsToken).toHaveBeenCalledTimes(1)
+
+    store.dispatch(resumeRetries())
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getWsToken).toHaveBeenCalledTimes(2)
   })
 })
