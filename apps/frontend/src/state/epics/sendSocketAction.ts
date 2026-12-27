@@ -10,7 +10,14 @@ export const sendSocketAction = (
   onUnavailable?: (errorMessage: string) => void,
 ): boolean => {
   try {
-    getSocket().next(action)
+    const socket = getSocket() as ReturnType<typeof getSocket> & {
+      enqueueWithFallback?: (queuedAction: PayloadAction<unknown>, handler?: (errorMessage: string) => void) => void;
+    }
+    if (socket.enqueueWithFallback) {
+      socket.enqueueWithFallback(action, onUnavailable)
+    } else {
+      socket.next(action)
+    }
     return true
   } catch (err) {
     const message = err instanceof Error ? err.message : "WebSocket is not connected"

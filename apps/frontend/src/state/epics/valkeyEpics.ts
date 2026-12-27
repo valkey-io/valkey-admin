@@ -542,8 +542,7 @@ export const getCommandLogsEpic = () =>
     tap((action) => {
       try {
         const { commandLogType, connectionId, clusterId, count } = action.payload
-        const socket = getSocket()
-        socket.next({
+        sendSocketAction({
           type: action.type,
           payload: { connectionId, clusterId, commandLogType, count },
         })
@@ -560,8 +559,7 @@ export const getBigKeysEpic = () =>
     tap((action) => {
       try {
         const { connectionId, clusterId, topN } = action.payload
-        const socket = getSocket()
-        socket.next({
+        sendSocketAction({
           type: action.type,
           payload: { connectionId, clusterId, topN },
         })
@@ -614,9 +612,7 @@ export const getCpuUsageEpic = () =>
     tap((action) => {
       try {
         const { timeRange, connectionId, clusterId, nodeId, requestId } = action.payload
-        const socket = getSocket()
-
-        socket.next({
+        sendSocketAction({
           type: action.type,
           payload: { connectionId, ...(nodeId && { clusterId, nodeId }), timeRange, requestId },
         })
@@ -633,9 +629,7 @@ export const getMemoryUsageEpic = () =>
     tap((action) => {
       try {
         const { timeRange, connectionId, clusterId, nodeId, requestId } = action.payload
-        const socket = getSocket()
-
-        socket.next({
+        sendSocketAction({
           type: action.type,
           payload: { connectionId, ...(nodeId && { clusterId, nodeId }), timeRange, requestId },
         })
@@ -652,9 +646,7 @@ export const monitorEpic = () =>
     tap((action) => {
       try {
         const { connectionId, clusterId, monitorAction } = action.payload
-        const socket = getSocket()
-
-        socket.next({
+        sendSocketAction({
           type: action.type,
           payload: { connectionId, ...(clusterId && { clusterId }), monitorAction },
         })

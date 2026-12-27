@@ -33,13 +33,20 @@ import {
   selectRetriesPaused
 } from "@/state/wsconnection/wsConnectionSlice"
 
+interface QueuedSocketAction {
+  action: PayloadAction<unknown>;
+  onUnavailable?: (errorMessage: string) => void;
+}
+
 let socket$: WebSocketSubject<PayloadAction> | null = null
 let isConnectingSocket = false
-const pendingSocketActions: PayloadAction[] = []
+const pendingSocketActions: QueuedSocketAction[] = []
 
 const rejectPendingSocketActions = (store: Store, errorMessage: string) => {
-  for (const action of pendingSocketActions.splice(0)) {
-    if (valkeyConnectPending.match(action)) {
+  for (const { action, onUnavailable } of pendingSocketActions.splice(0)) {
+    if (onUnavailable) {
+      onUnavailable(errorMessage)
+    } else if (valkeyConnectPending.match(action)) {
       store.dispatch(valkeyConnectRejected({ connectionId: action.payload.connectionId, errorMessage }))
     } else if (discoveryEndpointPending.match(action)) {
       store.dispatch(discoveryEndpointRejected({ discoveryId: action.payload.discoveryId, errorMessage }))
@@ -103,8 +110,8 @@ const connect = (store: Store) =>
           },
         })
         isConnectingSocket = false
-        for (const queuedAction of pendingSocketActions.splice(0)) {
-          socket$.next(queuedAction)
+        for (const { action: queuedAction } of pendingSocketActions.splice(0)) {
+          socket$.next(queuedAction as PayloadAction)
         }
         return socket$
       }
@@ -124,10 +131,11 @@ const connect = (store: Store) =>
               maxRetries: RETRY_CONFIG.MAX_RETRIES,
               nextRetryDelay: delay,
             }))
+            if (!selectRetriesPaused()(store.getState())) {
+              return timer(delay)
+            }
             return action$.pipe(
-              filter((action) =>
-                !selectRetriesPaused()(store.getState()) || action.type === "websocket/resumeRetries",
-              ),
+              filter((action) => action.type === "websocket/resumeRetries"),
               take(1),
               switchMap(() => timer(delay)),
             )
@@ -191,8 +199,11 @@ export function getSocket(): WebSocketSubject<PayloadAction> {
   }
   if (isConnectingSocket) {
     return {
-      next: (action: PayloadAction) => {
-        pendingSocketActions.push(action)
+      next: (action: PayloadAction<unknown>) => {
+        pendingSocketActions.push({ action })
+      },
+      enqueueWithFallback: (action: PayloadAction<unknown>, onUnavailable?: (errorMessage: string) => void) => {
+        pendingSocketActions.push({ action, onUnavailable })
       },
     } as unknown as WebSocketSubject<PayloadAction>
   }

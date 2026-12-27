@@ -3,16 +3,30 @@ import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { configureStore } from "@reduxjs/toolkit"
 import { EMPTY, merge } from "rxjs"
-import { ERROR, LOCAL_STORAGE, VALKEY } from "@common/src/constants"
+import { ERROR, LOCAL_STORAGE, RETRY_CONFIG, VALKEY } from "@common/src/constants"
 import { getSocket, getWebsocketURL, wsConnectionEpic } from "./wsEpics"
-import { connectionEpic, deleteConnectionEpic, sendRequestEpic } from "./valkeyEpics"
+import {
+  connectionEpic,
+  deleteConnectionEpic,
+  getBigKeysEpic,
+  getCommandLogsEpic,
+  getCpuUsageEpic,
+  getMemoryUsageEpic,
+  monitorEpic,
+  sendRequestEpic
+} from "./valkeyEpics"
 import { keyBrowserEpic } from "./keyBrowserEpic"
 import { rxjsMiddleware } from "@/state/middleware/rxjsMiddleware/rxjsMiddleware"
 import wsConnectionReducer, { connectPending as wsConnectPending } from "@/state/wsconnection/wsConnectionSlice"
 import connectionReducer, { connectPending, deleteConnection } from "@/state/valkey-features/connection/connectionSlice"
 import topologyReducer, { discoveryEndpointPending } from "@/state/valkey-features/topology/topologySlice"
 import { sendRequested } from "@/state/valkey-features/command/commandSlice"
-import { getKeysRequested } from "@/state/valkey-features/keys/keyBrowserSlice"
+import keyBrowserReducer, { getKeysRequested } from "@/state/valkey-features/keys/keyBrowserSlice"
+import { commandLogsRequested } from "@/state/valkey-features/commandlogs/commandLogsSlice"
+import { bigKeysRequested } from "@/state/valkey-features/bigkeys/bigKeysSlice"
+import { cpuUsageRequested } from "@/state/valkey-features/cpu/cpuSlice"
+import { memoryUsageRequested } from "@/state/valkey-features/memory/memorySlice"
+import { monitorRequested } from "@/state/valkey-features/monitor/monitorSlice"
 
 const mockedSocketInstances: Array<{
   next: ReturnType<typeof vi.fn>;
@@ -107,6 +121,7 @@ const makeStore = () =>
       websocket: wsConnectionReducer,
       [VALKEY.CONNECTION.name]: connectionReducer,
       [VALKEY.TOPOLOGY.name]: topologyReducer,
+      keyBrowser: keyBrowserReducer,
     },
     middleware: (getDefault) => getDefault({ thunk: false, serializableCheck: false }).concat(rxjsMiddleware),
   })
@@ -124,6 +139,7 @@ describe("wsEpics & connectionEpic socket availability", () => {
       sock.closeObserver?.next({})
     }
     mockedSocketInstances.length = 0
+    vi.useRealTimers()
     window.valkeyAdminRuntime = originalRuntime
     Object.defineProperty(window, "location", {
       value: originalLocation,
@@ -286,7 +302,7 @@ describe("wsEpics & connectionEpic socket availability", () => {
       merge(
         deleteConnectionEpic(),
         sendRequestEpic(),
-        keyBrowserEpic(),
+        keyBrowserEpic(store),
       ).subscribe({ error: streamError }),
     )
 
@@ -295,6 +311,82 @@ describe("wsEpics & connectionEpic socket availability", () => {
     store.dispatch(getKeysRequested({ connectionId: "saved-conn" }))
 
     expect(JSON.parse(localStorage.getItem(LOCAL_STORAGE.VALKEY_CONNECTIONS) || "{}")).toEqual({})
+    expect(store.getState().keyBrowser["saved-conn"].loading).toBe(false)
+    expect(store.getState().keyBrowser["saved-conn"].error).toBe("WebSocket is not connected")
     expect(streamError).not.toHaveBeenCalled()
+  })
+
+  it("retries token IPC without waiting for extra UI actions and settles all queued requests on exhaustion", async () => {
+    vi.useFakeTimers()
+    vi.stubEnv("VITE_VALKEY_ADMIN_WS_URL", "")
+    Object.defineProperty(window, "location", {
+      value: new URL("file:///app/dist/index.html"),
+      configurable: true,
+      writable: true,
+    })
+
+    const getWsToken = vi.fn().mockRejectedValue(new Error("token IPC down"))
+    window.valkeyAdminRuntime = { getWsToken }
+
+    const store = makeStore()
+    subscriptions.push(wsConnectionEpic(store).subscribe())
+    subscriptions.push(connectionEpic(store).subscribe())
+    subscriptions.push(keyBrowserEpic(store).subscribe())
+
+    store.dispatch(wsConnectPending())
+    store.dispatch(getKeysRequested({ connectionId: "ipc-fail-conn" }))
+    store.dispatch(
+      connectPending({
+        connectionId: "ipc-fail-conn",
+        connectionDetails: {
+          host: "127.0.0.1",
+          port: "6379",
+          tls: false,
+          verifyTlsCertificate: false,
+          endpointType: "node",
+          db: 0,
+        },
+      }),
+    )
+
+    // Allow retry backoff timers to fire without dispatching any resume/UI action
+    for (let i = 0; i <= RETRY_CONFIG.MAX_RETRIES; i += 1) {
+      await vi.advanceTimersByTimeAsync(120_000)
+    }
+
+    expect(getWsToken).toHaveBeenCalledTimes(RETRY_CONFIG.MAX_RETRIES + 1)
+    expect(store.getState().websocket.reconnect.isRetrying).toBe(false)
+    expect(store.getState().keyBrowser["ipc-fail-conn"].loading).toBe(false)
+    expect(store.getState().keyBrowser["ipc-fail-conn"].error).toBe("token IPC down")
+    expect(store.getState()[VALKEY.CONNECTION.name].connections["ipc-fail-conn"].status).toBe(ERROR)
+    expect(store.getState()[VALKEY.CONNECTION.name].connections["ipc-fail-conn"].errorMessage).toBe("token IPC down")
+  })
+
+  it("routes commandLogs, bigKeys, cpuUsage, memoryUsage, and monitor epics through sendSocketAction", async () => {
+    vi.stubEnv("VITE_VALKEY_ADMIN_WS_URL", "ws://localhost:8080")
+    const store = makeStore()
+    subscriptions.push(
+      merge(
+        wsConnectionEpic(store),
+        getCommandLogsEpic(),
+        getBigKeysEpic(),
+        getCpuUsageEpic(),
+        getMemoryUsageEpic(),
+        monitorEpic(),
+      ).subscribe(),
+    )
+
+    store.dispatch(wsConnectPending())
+    await vi.waitFor(() => {
+      expect(mockedSocketInstances).toHaveLength(1)
+    })
+
+    store.dispatch(commandLogsRequested({ connectionId: "c1", commandLogType: "slow" }))
+    store.dispatch(bigKeysRequested({ connectionId: "c1" }))
+    store.dispatch(cpuUsageRequested({ connectionId: "c1", timeRange: "1h" }))
+    store.dispatch(memoryUsageRequested({ connectionId: "c1", timeRange: "1h" }))
+    store.dispatch(monitorRequested({ connectionId: "c1", monitorAction: "start" }))
+
+    expect(mockedSocketInstances[0].next).toHaveBeenCalledTimes(5)
   })
 })

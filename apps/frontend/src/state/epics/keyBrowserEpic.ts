@@ -4,24 +4,35 @@ import { toast } from "sonner"
 import { sendSocketAction } from "./sendSocketAction"
 import {
   getKeysRequested,
+  getKeysFailed,
   getKeyTypeRequested,
+  getKeyTypeFailed,
   deleteKeyRequested,
+  deleteKeyFailed,
   addKeyRequested,
   addKeyFailed,
   updateKeyRequested,
+  updateKeyFailed,
   getKeyElementsRequested,
   getKeyElementsFailed
 } from "../valkey-features/keys/keyBrowserSlice"
 import { action$, select } from "../middleware/rxjsMiddleware/rxjsMiddleware"
+import type { PayloadAction, Store } from "@reduxjs/toolkit"
 
-export const keyBrowserEpic = () =>
+const dispatchKeyFailure = (store: Store | undefined, failureAction: PayloadAction<unknown>) => {
+  store?.dispatch(failureAction)
+}
+
+export const keyBrowserEpic = (store?: Store) =>
   merge(
     // for getting all keys (getKeys)
     action$.pipe(
       select(getKeysRequested),
       tap((action) => {
         console.debug("Sending getKeys request to server...")
-        sendSocketAction(action)
+        sendSocketAction(action, (error) => {
+          dispatchKeyFailure(store, getKeysFailed({ connectionId: action.payload.connectionId, error }))
+        })
       }),
     ),
 
@@ -30,7 +41,9 @@ export const keyBrowserEpic = () =>
       select(getKeyTypeRequested),
       tap((action) => {
         console.debug("Sending getKeyType request to server...")
-        sendSocketAction(action)
+        sendSocketAction(action, (error) => {
+          dispatchKeyFailure(store, getKeyTypeFailed({ connectionId: action.payload.connectionId, key: action.payload.key, error }))
+        })
       }),
     ),
 
@@ -39,7 +52,9 @@ export const keyBrowserEpic = () =>
       select(deleteKeyRequested),
       tap((action) => {
         console.debug("Sending deleteKey request to server...")
-        sendSocketAction(action)
+        sendSocketAction(action, (error) => {
+          dispatchKeyFailure(store, deleteKeyFailed({ connectionId: action.payload.connectionId, key: action.payload.key, error }))
+        })
       }),
     ),
 
@@ -48,7 +63,9 @@ export const keyBrowserEpic = () =>
       select(addKeyRequested),
       tap((action) => {
         console.debug("Sending addKey request to server...")
-        sendSocketAction(action)
+        sendSocketAction(action, (error) => {
+          dispatchKeyFailure(store, addKeyFailed({ connectionId: action.payload.connectionId, error }))
+        })
       }),
     ),
 
@@ -64,14 +81,18 @@ export const keyBrowserEpic = () =>
       select(updateKeyRequested),
       tap((action) => {
         console.debug("Sending updateKey request to server...")
-        sendSocketAction(action)
+        sendSocketAction(action, (error) => {
+          dispatchKeyFailure(store, updateKeyFailed({ connectionId: action.payload.connectionId, error }))
+        })
       }),
     ),
 
     action$.pipe(
       select(getKeyElementsRequested),
       tap((action) => {
-        sendSocketAction(action)
+        sendSocketAction(action, (error) => {
+          dispatchKeyFailure(store, getKeyElementsFailed({ connectionId: action.payload.connectionId, key: action.payload.key, error }))
+        })
       }),
     ),
 

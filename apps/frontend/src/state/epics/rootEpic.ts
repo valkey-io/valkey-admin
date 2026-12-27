@@ -43,7 +43,7 @@ export const registerEpics = (store: Store) => {
     getCommandLogsEpic(),
     collectorAccessEpic(),
     collectorSettingsEpic(),
-    keyBrowserEpic(),
+    keyBrowserEpic(store),
     getCpuUsageEpic(),
     getMemoryUsageEpic(),
     monitorEpic(),
