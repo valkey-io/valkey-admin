@@ -66,9 +66,23 @@ export function restoreLineEndings(original: string, editedNormalized: string): 
             resultEols[nj] = origEols[oi]
           }
         }
-      } else if (origGap > 0 && newGap > 0 && p + i < origLines.length && p + j < newLines.length) {
-        // Preserve the separator directly preceding the surviving line after an edited/split block.
-        resultEols[p + j - 1] = origEols[p + i - 1]
+      } else if (origGap > 0 && newGap > 0) {
+        if (p + i < origLines.length && p + j < newLines.length) {
+          // Preserve the separator directly preceding the surviving line after an edited/split block.
+          resultEols[p + j - 1] = origEols[p + i - 1]
+        }
+        if (origGap >= 2 && newGap >= 2) {
+          restoreUnmatchedBlockEols(
+            origLines,
+            origEols,
+            p + prevI + 1,
+            origGap,
+            newLines,
+            resultEols,
+            p + prevJ + 1,
+            newGap,
+          )
+        }
       }
 
       if (i < m && j < n) {
@@ -89,6 +103,72 @@ export function restoreLineEndings(original: string, editedNormalized: string): 
     out += resultEols[i] + newLines[i + 1]
   }
   return out
+}
+
+const MAX_BLOCK_PARTITION_PRODUCT = 10_000
+
+/**
+ * Aligns internal separators inside an unmatched block by partitioning `newLines` into `origGap`
+ * contiguous groups matching `origLines` when a line was split or edited without surviving intact.
+ */
+function restoreUnmatchedBlockEols(
+  origLines: string[],
+  origEols: string[],
+  origStart: number,
+  origGap: number,
+  newLines: string[],
+  resultEols: string[],
+  newStart: number,
+  newGap: number,
+): void {
+  if (origGap > newGap || origGap * newGap > MAX_BLOCK_PARTITION_PRODUCT) {
+    return
+  }
+
+  // dp[o][n] = minimum edit distance between origLines[origStart..origStart+o) and
+  // merged groups from newLines[newStart..newStart+n).
+  const INF = 1e9
+  const dp: number[][] = Array.from({ length: origGap + 1 }, () => new Array(newGap + 1).fill(INF))
+  const splitFrom: number[][] = Array.from({ length: origGap + 1 }, () => new Array(newGap + 1).fill(-1))
+  dp[0][0] = 0
+
+  for (let o = 1; o <= origGap; o++) {
+    const target = origLines[origStart + o - 1]
+    for (let end = o; end <= newGap - (origGap - o); end++) {
+      let merged = ""
+      for (let start = end - 1; start >= o - 1; start--) {
+        merged = start === end - 1 ? newLines[newStart + start] : `${newLines[newStart + start]}${merged}`
+        if (dp[o - 1][start] >= INF) continue
+        const cost = dp[o - 1][start] + stringDistance(target, merged)
+        if (cost < dp[o][end]) {
+          dp[o][end] = cost
+          splitFrom[o][end] = start
+        }
+      }
+    }
+  }
+
+  let cur = newGap
+  for (let o = origGap; o >= 2; o--) {
+    const boundary = splitFrom[o][cur]
+    if (boundary <= 0) return
+    const oi = origStart + o - 2
+    const nj = newStart + boundary - 1
+    if (oi < origEols.length && nj < resultEols.length) {
+      resultEols[nj] = origEols[oi]
+    }
+    cur = boundary
+  }
+}
+
+function stringDistance(a: string, b: string): number {
+  if (a === b) return 0
+  let prefix = 0
+  const minLen = Math.min(a.length, b.length)
+  while (prefix < minLen && a[prefix] === b[prefix]) prefix++
+  let suffix = 0
+  while (suffix < minLen - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++
+  return Math.max(a.length, b.length) - prefix - suffix
 }
 
 const MAX_LCS_CELLS = 1_000_000

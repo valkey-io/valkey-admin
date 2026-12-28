@@ -44,4 +44,10 @@ describe("restoreLineEndings", () => {
   it("does not misalign separators when line counts match after deletion and append", () => {
     expect(restoreLineEndings("a\r\nb\nc\r\nd", "a\nc\nd\nx")).toBe("a\r\nc\r\nd\nx")
   })
+
+  it("preserves original CRLF when breaking a line without an unchanged neighbor", () => {
+    expect(restoreLineEndings("ab\r\nc", "a\nb\nc")).toBe("a\nb\r\nc")
+    expect(restoreLineEndings("ab\r\nc", "a\nb\nC")).toBe("a\nb\r\nC")
+    expect(restoreLineEndings("c\r\nab", "C\na\nb")).toBe("C\r\na\nb")
+  })
 })
