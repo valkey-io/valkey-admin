@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach, vi } from "vitest"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { configureStore } from "@reduxjs/toolkit"
-import { Subject, EMPTY, merge, throwError } from "rxjs"
+import { Subject, EMPTY, merge, throwError, type Observable } from "rxjs"
 import { ERROR, LOCAL_STORAGE, RETRY_CONFIG, VALKEY } from "@common/src/constants"
 import { getSocket, getWebsocketURL, wsConnectionEpic } from "./wsEpics"
 import {
@@ -32,21 +32,26 @@ import { cpuUsageRequested } from "@/state/valkey-features/cpu/cpuSlice"
 import { memoryUsageRequested } from "@/state/valkey-features/memory/memorySlice"
 import { monitorRequested } from "@/state/valkey-features/monitor/monitorSlice"
 
-let nextSocketObservable: (() => typeof EMPTY) | null = null
+let nextSocketObservable: (() => Observable<unknown>) | null = null
 
 const mockedSocketInstances: Array<{
   next: ReturnType<typeof vi.fn>;
   pipe: (...ops: unknown[]) => unknown;
+  openObserver?: { next: (event: unknown) => void };
   closeObserver?: { next: (event: unknown) => void };
 }> = []
 
 vi.mock("rxjs/webSocket", () => ({
-  webSocket: vi.fn((config: { closeObserver?: { next: (event: unknown) => void } }) => {
+  webSocket: vi.fn((config: {
+    openObserver?: { next: (event: unknown) => void };
+    closeObserver?: { next: (event: unknown) => void };
+  }) => {
     const source$ = nextSocketObservable ? nextSocketObservable() : EMPTY
     nextSocketObservable = null
     const socket = {
       next: vi.fn(),
       pipe: (...ops: unknown[]) => (source$ as Subject<unknown>).pipe(...(ops as [])),
+      openObserver: config?.openObserver,
       closeObserver: config?.closeObserver,
     }
     mockedSocketInstances.push(socket)
@@ -468,5 +473,80 @@ describe("wsEpics & connectionEpic socket availability", () => {
     store.dispatch(resumeRetries())
     await vi.advanceTimersByTimeAsync(5_000)
     expect(getWsToken).toHaveBeenCalledTimes(2)
+  })
+
+  it("tracks and rejects requests sent while WebSocket handshake is pending if handshake fails", async () => {
+    vi.stubEnv("VITE_VALKEY_ADMIN_WS_URL", "ws://localhost:8080")
+    const handshake$ = new Subject<unknown>()
+    nextSocketObservable = () => handshake$
+
+    const store = makeStore()
+    subscriptions.push(wsConnectionEpic(store).subscribe())
+    subscriptions.push(connectionEpic(store).subscribe())
+    subscriptions.push(sendRequestEpic(store).subscribe())
+    subscriptions.push(keyBrowserEpic(store).subscribe())
+
+    store.dispatch(wsConnectPending())
+    await vi.waitFor(() => {
+      expect(mockedSocketInstances).toHaveLength(1)
+    })
+
+    // Socket instance exists, but openObserver has not fired yet (handshake pending).
+    store.dispatch(getKeysRequested({ connectionId: "handshake-conn" }))
+    store.dispatch(sendRequested({ command: "PING", connectionId: "handshake-conn" }))
+    const discoveryAction = discoveryEndpointPending({
+      discoveryId: "handshake-disc",
+      connectionDetails: {
+        host: "127.0.0.1",
+        port: "6379",
+        tls: false,
+        verifyTlsCertificate: false,
+        endpointType: "node",
+        db: 0,
+      },
+    })
+    store.dispatch(discoveryAction)
+
+    expect(mockedSocketInstances[0].next).toHaveBeenCalledTimes(3)
+    expect(store.getState().keyBrowser["handshake-conn"].loading).toBe(true)
+    expect(store.getState()[VALKEY.COMMAND.name].connections["handshake-conn"].pending).toBe(true)
+    expect(store.getState()[VALKEY.TOPOLOGY.name].discoveries["handshake-disc"].status).toBe("pending")
+
+    handshake$.error(new Error("handshake rejected"))
+
+    expect(store.getState().keyBrowser["handshake-conn"].loading).toBe(false)
+    expect(store.getState().keyBrowser["handshake-conn"].error).toBe("handshake rejected")
+    expect(store.getState()[VALKEY.COMMAND.name].connections["handshake-conn"].pending).toBe(false)
+    expect(store.getState()[VALKEY.COMMAND.name].connections["handshake-conn"].commands[0]).toMatchObject({
+      command: "PING",
+      isFulfilled: false,
+      error: "handshake rejected",
+    })
+    expect(store.getState()[VALKEY.TOPOLOGY.name].discoveries["handshake-disc"].status).toBe("rejected")
+    expect(store.getState()[VALKEY.TOPOLOGY.name].discoveries["handshake-disc"].errorMessage).toBe("handshake rejected")
+  })
+
+  it("clears pre-open tracked requests on open so a later socket close does not reject them", async () => {
+    vi.stubEnv("VITE_VALKEY_ADMIN_WS_URL", "ws://localhost:8080")
+    const socketStream$ = new Subject<unknown>()
+    nextSocketObservable = () => socketStream$
+
+    const store = makeStore()
+    subscriptions.push(wsConnectionEpic(store).subscribe())
+    subscriptions.push(keyBrowserEpic(store).subscribe())
+
+    store.dispatch(wsConnectPending())
+    await vi.waitFor(() => {
+      expect(mockedSocketInstances).toHaveLength(1)
+    })
+
+    store.dispatch(getKeysRequested({ connectionId: "open-then-close-conn" }))
+    expect(mockedSocketInstances[0].next).toHaveBeenCalledTimes(1)
+
+    mockedSocketInstances[0].openObserver?.next({})
+    mockedSocketInstances[0].closeObserver?.next({})
+
+    expect(store.getState().keyBrowser["open-then-close-conn"].loading).toBe(true)
+    expect(store.getState().keyBrowser["open-then-close-conn"].error).toBeNull()
   })
 })

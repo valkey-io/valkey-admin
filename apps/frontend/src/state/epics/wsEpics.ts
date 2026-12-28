@@ -42,7 +42,20 @@ interface QueuedSocketAction {
 
 let socket$: WebSocketSubject<PayloadAction> | null = null
 let isConnectingSocket = false
+let socketOpened = false
 const pendingSocketActions: QueuedSocketAction[] = []
+let currentUnopenedActions: QueuedSocketAction[] | null = null
+
+const createSocketProxy = (
+  enqueue: (entry: QueuedSocketAction) => void,
+): WebSocketSubject<PayloadAction> => ({
+  next: (action: PayloadAction<unknown>) => {
+    enqueue({ action })
+  },
+  enqueueWithFallback: (action: PayloadAction<unknown>, onUnavailable?: (errorMessage: string) => void) => {
+    enqueue({ action, onUnavailable })
+  },
+} as unknown as WebSocketSubject<PayloadAction>)
 
 const rejectQueuedEntries = (entries: QueuedSocketAction[], store: Store, errorMessage: string) => {
   for (const { action, onUnavailable } of entries.splice(0)) {
@@ -90,10 +103,12 @@ const connect = (store: Store) =>
         return EMPTY
       }
       isConnectingSocket = true
-      let socketOpened = false
+      socketOpened = false
       const unopenedQueuedActions: QueuedSocketAction[] = []
+      currentUnopenedActions = unopenedQueuedActions
       const createSocket = (url: string) => {
         socketOpened = false
+        currentUnopenedActions = unopenedQueuedActions
         socket$ = webSocket({
           url,
           deserializer: (message) => JSON.parse(message.data),
@@ -103,6 +118,7 @@ const connect = (store: Store) =>
               console.log("Socket Connection opened")
               socketOpened = true
               unopenedQueuedActions.length = 0
+              currentUnopenedActions = null
               store.dispatch(connectFulfilled())
             },
           },
@@ -129,7 +145,8 @@ const connect = (store: Store) =>
                 }
               })
               socket$ = null
-              
+              socketOpened = false
+              currentUnopenedActions = null
             },
           },
         })
@@ -150,6 +167,8 @@ const connect = (store: Store) =>
               if (!socketOpened) {
                 const msg = err instanceof Error && err.message ? err.message : "WebSocket connection failed"
                 rejectQueuedEntries(unopenedQueuedActions, store, msg)
+                socket$ = null
+                currentUnopenedActions = null
               }
               return throwError(() => err)
             }),
@@ -180,6 +199,9 @@ const connect = (store: Store) =>
         catchError((err) => {
           console.error("WebSocket connection error:", err)
           isConnectingSocket = false
+          socketOpened = false
+          currentUnopenedActions = null
+          socket$ = null
           const errorMessage = err instanceof Error && err.message ? err.message : "WebSocket connection failed"
           rejectQueuedEntries(pendingSocketActions, store, errorMessage)
           rejectQueuedEntries(unopenedQueuedActions, store, errorMessage)
@@ -189,6 +211,8 @@ const connect = (store: Store) =>
         }),
         finalize(() => {
           isConnectingSocket = false
+          socketOpened = false
+          currentUnopenedActions = null
           const closeMessage = "WebSocket connection closed before sending queued request"
           rejectQueuedEntries(pendingSocketActions, store, closeMessage)
           rejectQueuedEntries(unopenedQueuedActions, store, closeMessage)
@@ -233,17 +257,20 @@ const emitActions = (store: Store) =>
 
 export function getSocket(): WebSocketSubject<PayloadAction> {
   if (socket$) {
+    if (!socketOpened) {
+      return createSocketProxy((entry) => {
+        if (!socketOpened) {
+          currentUnopenedActions?.push(entry)
+        }
+        socket$?.next(entry.action as PayloadAction)
+      })
+    }
     return socket$
   }
   if (isConnectingSocket) {
-    return {
-      next: (action: PayloadAction<unknown>) => {
-        pendingSocketActions.push({ action })
-      },
-      enqueueWithFallback: (action: PayloadAction<unknown>, onUnavailable?: (errorMessage: string) => void) => {
-        pendingSocketActions.push({ action, onUnavailable })
-      },
-    } as unknown as WebSocketSubject<PayloadAction>
+    return createSocketProxy((entry) => {
+      pendingSocketActions.push(entry)
+    })
   }
   throw new Error("WebSocket is not connected")
 }
