@@ -1106,8 +1106,12 @@ describe("updateKey", () => {
         const deletes: number[] = []
         for (let i = 0; i < deleteCount; i++) {
           const idx = Number(argv[pos++])
+          const expectedVal = argv[pos++]
           if (!Number.isInteger(idx) || idx < 0 || idx >= list.length) {
             throw new Error("ERR index out of range")
+          }
+          if (list[idx] !== expectedVal) {
+            throw new Error("ERR stale list item at delete index")
           }
           deletes.push(idx)
         }

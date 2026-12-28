@@ -39,8 +39,12 @@ function createInMemoryListEvalClient(initial: string[]) {
       const deletes: number[] = []
       for (let i = 0; i < deleteCount; i++) {
         const idx = Number(argv[pos++])
+        const expectedVal = argv[pos++]
         if (!Number.isInteger(idx) || idx < 0 || idx >= list.length) {
           throw new Error("ERR index out of range")
+        }
+        if (list[idx] !== expectedVal) {
+          throw new Error("ERR stale list item at delete index")
         }
         deletes.push(idx)
       }
@@ -95,11 +99,11 @@ describe("list-update-commands", () => {
     assert.equal(cmd[1], LIST_UPDATE_SCRIPT)
     assert.equal(cmd[2], "1")
     assert.equal(cmd[3], "mylist")
-    // 1 update: (2, "z"), 1 delete: (0), placeholder, 1 append: ("appended"), ttl: 120
+    // 1 update: (2, "z"), 1 delete: (0, "a"), placeholder, 1 append: ("appended"), ttl: 120
     assert.deepEqual(cmd.slice(4, 7), ["1", "2", "z"])
-    assert.deepEqual(cmd.slice(7, 9), ["1", "0"])
-    assert.match(cmd[9], /^__valkey-admin-deleted-/)
-    assert.deepEqual(cmd.slice(10), ["1", "appended", "120"])
+    assert.deepEqual(cmd.slice(7, 10), ["1", "0", "a"])
+    assert.match(cmd[10], /^__valkey-admin-deleted-/)
+    assert.deepEqual(cmd.slice(11), ["1", "appended", "120"])
   })
 
   it("runs LSET updates before deletions so original indexes remain valid", async () => {
@@ -182,5 +186,40 @@ describe("list-update-commands", () => {
     )
 
     assert.deepEqual(list, ["a", "b"])
+  })
+
+  it("rejects stale delete values atomically without modifying the list", async () => {
+    const { client, list } = createInMemoryListEvalClient(["b", "c"])
+
+    await assert.rejects(
+      executeListUpdate(
+        client,
+        "mylist",
+        [{ index: 0, value: "B" }],
+        undefined,
+        [{ index: 1, value: "b" }],
+      ),
+      /ERR stale list item at delete index/,
+    )
+
+    assert.deepEqual(list, ["b", "c"])
+  })
+
+  it("rejects fractional or non-finite TTL before building or running the script", () => {
+    assert.throws(
+      () => buildListUpdateEvalCommand("mylist", [], 1.5, undefined, ["x"]),
+      /Invalid TTL/,
+    )
+    assert.throws(
+      () => buildListUpdateEvalCommand("mylist", [], Number.NaN, undefined, ["x"]),
+      /Invalid TTL/,
+    )
+  })
+
+  it("builds eval arguments for 200,000 appended items without exceeding call stack", () => {
+    const many = Array.from({ length: 200_000 }, (_, i) => `v-${i}`)
+    const cmd = buildListUpdateEvalCommand("mylist", [], undefined, undefined, many)
+    assert.equal(cmd[cmd.length - 1], "0")
+    assert.equal(cmd[cmd.length - 2], "v-199999")
   })
 })

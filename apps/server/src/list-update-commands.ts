@@ -15,8 +15,8 @@ export interface ListCommandClient {
 }
 
 /**
- * Atomic Lua script that validates every update and deletion index against the current list length
- * before performing any write, so an out-of-range index never leaves partial edits behind.
+ * Atomic Lua script that validates ACL permissions, update/delete indexes, expected deleted
+ * values, and TTL before performing any write, so invalid or stale saves leave the list unchanged.
  */
 export const LIST_UPDATE_SCRIPT = `
 local key = KEYS[1]
@@ -41,9 +41,13 @@ pos = pos + 1
 local deletes = {}
 for i = 1, deleteCount do
   local idx = tonumber(ARGV[pos])
-  pos = pos + 1
+  local expectedVal = ARGV[pos + 1]
+  pos = pos + 2
   if not idx or idx ~= idx or idx == math.huge or idx == -math.huge or math.floor(idx) ~= idx or idx < 0 or idx >= len then
     return redis.error_reply('ERR index out of range')
+  end
+  if redis.call('LINDEX', key, idx) ~= expectedVal then
+    return redis.error_reply('ERR stale list item at delete index')
   end
   deletes[i] = idx
 end
@@ -60,6 +64,24 @@ for i = 1, newCount do
 end
 
 local ttl = tonumber(ARGV[pos])
+if not ttl or ttl ~= ttl or ttl == math.huge or ttl == -math.huge or math.floor(ttl) ~= ttl or ttl < 0 then
+  return redis.error_reply('ERR value is not an integer or out of range')
+end
+
+if type(redis.acl_check_cmd) == 'function' then
+  if (updateCount > 0 or deleteCount > 0) and not redis.acl_check_cmd('LSET', key, '0', '') then
+    return redis.error_reply("NOPERM this user has no permissions to run the 'lset' command")
+  end
+  if deleteCount > 0 and not redis.acl_check_cmd('LREM', key, '0', '') then
+    return redis.error_reply("NOPERM this user has no permissions to run the 'lrem' command")
+  end
+  if newCount > 0 and not redis.acl_check_cmd('RPUSH', key, '') then
+    return redis.error_reply("NOPERM this user has no permissions to run the 'rpush' command")
+  end
+  if ttl > 0 and not redis.acl_check_cmd('EXPIRE', key, '1') then
+    return redis.error_reply("NOPERM this user has no permissions to run the 'expire' command")
+  end
+end
 
 for i = 1, updateCount do
   redis.call('LSET', key, updates[i][1], updates[i][2])
@@ -97,7 +119,13 @@ export function buildListUpdateEvalCommand(
   const listUpdates = updates ?? []
   const deletes = deletedListItems ?? []
   const appends = newListItems ?? []
-  const ttlArg = ttl && ttl > 0 ? ttl.toString() : "0"
+  let ttlArg = "0"
+  if (ttl !== undefined && ttl !== 0 && ttl !== -1) {
+    if (!Number.isFinite(ttl) || !Number.isInteger(ttl) || ttl < 0) {
+      throw new Error("Invalid TTL: must be a positive integer")
+    }
+    ttlArg = ttl.toString()
+  }
 
   const args: string[] = [
     "EVAL",
@@ -111,11 +139,15 @@ export function buildListUpdateEvalCommand(
   }
 
   args.push(deletes.length.toString())
-  for (const { index } of deletes) {
-    args.push(index.toString())
+  for (const { index, value } of deletes) {
+    args.push(index.toString(), value)
   }
 
-  args.push(placeholder, appends.length.toString(), ...appends, ttlArg)
+  args.push(placeholder, appends.length.toString())
+  for (const item of appends) {
+    args.push(item)
+  }
+  args.push(ttlArg)
   return args
 }
 

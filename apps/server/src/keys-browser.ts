@@ -1110,10 +1110,10 @@ async function updateHashKey(
 }
 
 /**
- * Sets, removes and appends list elements atomically via a server-side Lua script, then applies a new TTL if given.
+ * Sets, removes and appends list elements atomically via a server-side Lua script (`EVAL`), then applies a new TTL if given.
  * Refuses updates to elements that currently hold binary data, since saving the escaped text would corrupt them.
- * All update and delete indexes are validated before any write, and deletes use a unique placeholder so
- * duplicate values are never removed from the wrong row and failed saves leave the list unchanged.
+ * ACL permissions (`LSET`, `LREM`, `RPUSH`, `EXPIRE`), update/delete indexes, expected deleted values, and TTL are
+ * validated before any write, so duplicate values are never removed from the wrong row and failed saves leave the list unchanged.
  */
 async function updateListKey(
   client: GlideClient | GlideClusterClient,
