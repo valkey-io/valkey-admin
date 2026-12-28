@@ -13,6 +13,7 @@ import {
 } from "rxjs/operators"
 import { CONNECTED, CONNECTING, VALKEY, RETRY_CONFIG, retryDelay } from "@common/src/constants.ts"
 import { action$ } from "../middleware/rxjsMiddleware/rxjsMiddleware"
+import { buildDesktopWebsocketURL } from "./desktopWebsocketUrl"
 import type { PayloadAction, Store } from "@reduxjs/toolkit"
 import { connectionBroken } from "@/state/valkey-features/connection/connectionSlice"
 import {
@@ -29,8 +30,7 @@ let socket$: WebSocketSubject<PayloadAction> | null = null
 const getWebsocketURL = () => {
   // If it's an Electron deployment
   if (window.location.protocol === "file:") {
-    const token = window.valkeyAdminRuntime?.wsToken
-    return token ? `ws://localhost:8080?token=${encodeURIComponent(token)}` : "ws://localhost:8080"
+    return buildDesktopWebsocketURL(window.valkeyAdminRuntime)
   }
   
   const protocol = window.location.protocol === "https:" ? "wss" : "ws"

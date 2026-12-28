@@ -366,7 +366,7 @@ export const runCollector = async (collector) => {
       key: orchestratorKey,
       subject: `collector:${collector.name}`,
       metricsServerUri: `http://${advertiseHost}:${Number(process.env.METRICS_ADVERTISE_PORT || assignedPort)}`,
-      serverBase: `http://${process.env.SERVER_HOST || "localhost"}:${process.env.SERVER_PORT || "8080"}`,
+      serverBase: `http://${process.env.SERVER_HOST || "127.0.0.1"}:${process.env.SERVER_PORT || "8080"}`,
       onGiveUp: shutdown,
       log: console,
     })

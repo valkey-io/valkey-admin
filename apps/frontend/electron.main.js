@@ -6,6 +6,9 @@ const crypto = require("crypto")
 const { createApplicationMenu } = require("./menu")
 
 let serverProcess
+let wsReady = false
+let wsHost = "127.0.0.1"
+let wsPort = Number(process.env.PORT) || 8080
 const ELECTRON = "Electron"
 // Per-launch secret shared with the backend so only this app's renderer can open
 // the WebSocket. Regenerated every launch; never persisted.
@@ -18,6 +21,8 @@ function startServer() {
       env: {
         ...process.env,
         DEPLOYMENT_MODE: ELECTRON,
+        PORT: process.env.PORT ?? "0",
+        SERVER_BIND_HOST: process.env.SERVER_BIND_HOST ?? "127.0.0.1",
         ELECTRON_WS_TOKEN: wsToken,
         PROCESS_RESOURCES_PATH: process.resourcesPath,
         DATA_DIR: path.join(app.getPath("userData"), "metrics-data"),
@@ -27,6 +32,12 @@ function startServer() {
       },
     })
 
+    serverProcess.on("exit", (code) => {
+      if (!wsReady) {
+        console.error(`Backend server exited before WebSocket became ready (code ${code}); refusing to open window.`)
+        app.quit()
+      }
+    })
     serverProcess.on("close", (code) => {
       console.log(`Backend server exited with code ${code}`)
     })
@@ -47,8 +58,12 @@ function createWindow() {
       nodeIntegration: false,
       contextIsolation: true,
       preload: path.join(__dirname, "preload.js"),
-      // Hand the per-launch token to the preload (readable via process.argv).
-      additionalArguments: [`--valkey-admin-ws-token=${wsToken}`],
+      // Hand the per-launch token and bound loopback endpoint to the preload.
+      additionalArguments: [
+        `--valkey-admin-ws-token=${wsToken}`,
+        `--valkey-admin-ws-host=${wsHost}`,
+        `--valkey-admin-ws-port=${wsPort}`,
+      ],
     },
   })
 
@@ -69,13 +84,16 @@ function createWindow() {
 app.whenReady().then(() => {
   // Enforce Content Security Policy for the renderer
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    const connectSrc = app.isPackaged
+      ? `'self' ws://${wsHost}:${wsPort} http://${wsHost}:${wsPort}`
+      : "'self' ws://127.0.0.1:* http://127.0.0.1:* ws://localhost:* http://localhost:*"
     callback({
       responseHeaders: {
         ...details.responseHeaders,
         "Content-Security-Policy": [
           "default-src 'self'; script-src 'self'; " +
           "style-src 'self' 'unsafe-inline'; " +
-          "connect-src 'self' ws://localhost:* http://localhost:*; " +
+          `connect-src ${connectSrc}; ` +
           "img-src 'self' data:; font-src 'self'; " +
           "object-src 'none'; base-uri 'self'; form-action 'self';",
         ],
@@ -89,6 +107,13 @@ app.whenReady().then(() => {
     serverProcess.on("message", (message) => {
       switch (message.type) {
         case "websocket-ready":
+          wsReady = true
+          if (typeof message.host === "string" && message.host) {
+            wsHost = message.host
+          }
+          if (Number.isInteger(message.port) && message.port > 0 && message.port <= 65535) {
+            wsPort = message.port
+          }
           createWindow()
           break
         default:

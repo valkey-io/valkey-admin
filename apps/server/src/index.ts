@@ -37,6 +37,7 @@ import { unsubscribeAll } from "./node-watchers"
 import { replyToRejectedAction } from "./action-rejected"
 import { Handler, ReduxAction, safeSend, unknownHandler, type WsActionMessage } from "./actions/utils"
 import { createMetricsOrchestratorRouter } from "./metrics-orchestrator"
+import { bindHttpServer, resolveLoopbackConnectHost, resolveServerPort } from "./server-listen"
 import { ALLOW_ANY_HOST_ENV, isAllowAnyHost, isAllowedWebSocketOrigin } from "./websocket-origin"
 import { MCP_PATHS, proxyMcpRequest, startMcpServer, stopMcpServer } from "./mcp-process"
 import { CollectorFileError, loadConfiguredCollectors, startConfiguredCollectors, stopConfiguredCollectors } from "./collectors"
@@ -90,7 +91,7 @@ const orchestratorLimiter = rateLimit({
   legacyHeaders: false,
 })
 const app = express()
-const port = Number(process.env.PORT) || 8080
+const port = resolveServerPort(process.env.PORT, process.env.DEPLOYMENT_MODE)
 const server = http.createServer(app)
 // --- Serve frontend static files ---
 
@@ -221,20 +222,29 @@ try {
   throw err
 }
 
-server.listen(port, bindHost, () => {
-  console.log(`Server running at http://${bindHost}:${port}`)
-  if (isAllowAnyHost()) {
-    console.warn(
-      `WARNING: ${ALLOW_ANY_HOST_ENV} is set. The server accepts WebSocket upgrades from any Host header, `
-        + "which leaves it open to DNS rebinding. Use VALKEY_ADMIN_ALLOWED_WS_ORIGINS instead where possible.",
-    )
-  }
-  if (process.send) { // Check if process.send is available (i.e., if forked)
-    process.send({ type: "websocket-ready" }) // Send a ready message to the parent process
-  }
-  startConfiguredCollectors(port, { loaded: collectorFile })
-  refreshAllClusterRegistriesLoop()
-  startMcpServer(bindHost, port)
+bindHttpServer(server, {
+  port,
+  bindHost,
+  onListening: (actualPort) => {
+    const connectHost = resolveLoopbackConnectHost(bindHost)
+    console.log(`Server running at http://${bindHost}:${actualPort}`)
+    if (isAllowAnyHost()) {
+      console.warn(
+        `WARNING: ${ALLOW_ANY_HOST_ENV} is set. The server accepts WebSocket upgrades from any Host header, `
+          + "which leaves it open to DNS rebinding. Use VALKEY_ADMIN_ALLOWED_WS_ORIGINS instead where possible.",
+      )
+    }
+    if (process.send) { // Check if process.send is available (i.e., if forked)
+      process.send({ type: "websocket-ready", host: connectHost, port: actualPort })
+    }
+    startConfiguredCollectors(actualPort, { loaded: collectorFile })
+    refreshAllClusterRegistriesLoop()
+    startMcpServer(bindHost, actualPort)
+  },
+  onError: (err) => {
+    console.error(`Failed to bind server on ${bindHost}:${port} (${err.code ?? err.message})`)
+    process.exit(1)
+  },
 })
 
 const interval = setInterval(() => {

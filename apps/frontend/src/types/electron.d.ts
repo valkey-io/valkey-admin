@@ -4,6 +4,8 @@ export interface ElectronNavigation {
 
 export interface ValkeyAdminRuntime {
   wsToken: string
+  wsHost?: string
+  wsPort?: number
 }
 
 declare global {
