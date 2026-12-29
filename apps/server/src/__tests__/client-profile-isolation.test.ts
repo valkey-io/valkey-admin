@@ -306,7 +306,7 @@ describe("a connect whose profile does not match the owner key", () => {
       ownerOf(
         { username: "frank", password: "secret" },
         { host: "127.0.0.1", port: 6379 },
-        clientProfileOf({ tls: true, verifyTlsCertificate: true }),
+        clientProfileOf({ tls: true, verifyTlsCertificate: true }, undefined),
       ),
     )
     const s = socket()
@@ -321,17 +321,6 @@ describe("a connect whose profile does not match the owner key", () => {
     assert.match(rejected?.payload.errorMessage ?? "", /does not match the owner key/)
   })
 })
-
-/** Run `fn` with no `VALKEY_CA_CERT_PATH`, then restore the value it had before. */
-const withoutServerCa = async <T>(fn: () => T | Promise<T>): Promise<T> => {
-  const prior = process.env.VALKEY_CA_CERT_PATH
-  delete process.env.VALKEY_CA_CERT_PATH
-  try {
-    return await fn()
-  } finally {
-    if (prior !== undefined) process.env.VALKEY_CA_CERT_PATH = prior
-  }
-}
 
 describe("the client factory takes its transport settings only from the profile", () => {
   let original: typeof GlideClient.createClient
@@ -348,11 +337,10 @@ describe("the client factory takes its transport settings only from the profile"
     const configs: any[] = []
     GlideClient.createClient = (async (config: any) => { configs.push(config); return {} }) as any
     const addresses = [{ host: "h", port: 6379 }]
-    await createStandaloneValkeyClient({ addresses, profile: clientProfileOf({ tls: false, verifyTlsCertificate: true }) })
-    await createStandaloneValkeyClient({ addresses, profile: clientProfileOf({ tls: true, verifyTlsCertificate: false }) })
+    await createStandaloneValkeyClient({ addresses, profile: clientProfileOf({ tls: false, verifyTlsCertificate: true }, undefined) })
+    await createStandaloneValkeyClient({ addresses, profile: clientProfileOf({ tls: true, verifyTlsCertificate: false }, undefined) })
     // No CA file, so the client uses the OS trust store.
-    const verified = await withoutServerCa(() => clientProfileOf({ tls: true, verifyTlsCertificate: true }))
-    await createStandaloneValkeyClient({ addresses, profile: verified })
+    await createStandaloneValkeyClient({ addresses, profile: clientProfileOf({ tls: true, verifyTlsCertificate: true }, undefined) })
 
     assert.strictEqual(configs[0].useTLS, false)
     assert.strictEqual(configs[0].advancedConfiguration.tlsAdvancedConfiguration, undefined)

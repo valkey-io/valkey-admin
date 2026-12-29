@@ -58,7 +58,7 @@ describe("identityOf", () => {
 
 describe("ownerOf", () => {
   const ep = { host: "cache.internal", port: 6379 }
-  const plain = clientProfileOf({ tls: false, verifyTlsCertificate: false })
+  const plain = clientProfileOf({ tls: false, verifyTlsCertificate: false }, undefined)
   const plainKey = profileKeyOf(plain)
 
   it("is the identity on one endpoint with one client profile", () => {
@@ -91,27 +91,16 @@ describe("ownerOf", () => {
   it("separates plaintext, verified TLS and unverified TLS on the same identity and endpoint", () => {
     const details = { ...base, username: "alice", password: "pw" }
     const keys = [
-      clientProfileOf({ tls: false, verifyTlsCertificate: false }),
-      clientProfileOf({ tls: true, verifyTlsCertificate: true }),
-      clientProfileOf({ tls: true, verifyTlsCertificate: false }),
+      clientProfileOf({ tls: false, verifyTlsCertificate: false }, undefined),
+      clientProfileOf({ tls: true, verifyTlsCertificate: true }, undefined),
+      clientProfileOf({ tls: true, verifyTlsCertificate: false }, undefined),
     ].map((profile) => ownerOf(details, ep, profile))
     assert.strictEqual(new Set(keys).size, 3)
   })
 })
 
-/** Run `fn` with no `VALKEY_CA_CERT_PATH`, then restore the value it had before. */
-const withoutServerCa = async <T>(fn: () => T | Promise<T>): Promise<T> => {
-  const prior = process.env.VALKEY_CA_CERT_PATH
-  delete process.env.VALKEY_CA_CERT_PATH
-  try {
-    return await fn()
-  } finally {
-    if (prior !== undefined) process.env.VALKEY_CA_CERT_PATH = prior
-  }
-}
-
 describe("clientProfileOf", () => {
-  it("drops the settings that have no effect, so equal clients get one profile", async () => {
+  it("drops the settings that have no effect, so equal clients get one profile", () => {
     const plain = clientProfileOf({ tls: false, verifyTlsCertificate: false }, "/ca.pem")
     assert.deepStrictEqual(plain, { useTLS: false, verifyTlsCertificate: false })
     assert.deepStrictEqual(clientProfileOf({ tls: false, verifyTlsCertificate: true }, "/ca.pem"), plain)
@@ -123,18 +112,15 @@ describe("clientProfileOf", () => {
       clientProfileOf({ tls: true, verifyTlsCertificate: true }, "/ca.pem"),
       { useTLS: true, verifyTlsCertificate: true, caCertPath: "/ca.pem" },
     )
-    // No CA file: the default parameter reads VALKEY_CA_CERT_PATH, so clear it.
-    await withoutServerCa(() => assert.deepStrictEqual(
-      clientProfileOf({ tls: true, verifyTlsCertificate: true }),
-      { useTLS: true, verifyTlsCertificate: true },
-    ))
+    assert.deepStrictEqual(clientProfileOf({ tls: true, verifyTlsCertificate: true }, undefined), { useTLS: true, verifyTlsCertificate: true })
   })
 
-  it("takes the CA file from VALKEY_CA_CERT_PATH by default", () => {
+  // The function reads no environment, so a set VALKEY_CA_CERT_PATH changes nothing.
+  it("does not read VALKEY_CA_CERT_PATH", () => {
     const prior = process.env.VALKEY_CA_CERT_PATH
     process.env.VALKEY_CA_CERT_PATH = "/env-ca.pem"
     try {
-      assert.strictEqual(clientProfileOf({ tls: true, verifyTlsCertificate: true }).caCertPath, "/env-ca.pem")
+      assert.strictEqual(clientProfileOf({ tls: true, verifyTlsCertificate: true }, undefined).caCertPath, undefined)
     } finally {
       if (prior === undefined) delete process.env.VALKEY_CA_CERT_PATH
       else process.env.VALKEY_CA_CERT_PATH = prior
@@ -178,8 +164,8 @@ describe("getOwnerState", () => {
   it("gives another client profile another owner and another record scope", () => {
     const ep = { host: "10.0.0.6", port: 7001 }
     const details = { ...base, username: "alice", password: "pw" }
-    const verified = getOwnerState(details, ep, clientProfileOf({ tls: true, verifyTlsCertificate: true }))
-    const unverified = getOwnerState(details, ep, clientProfileOf({ tls: true, verifyTlsCertificate: false }))
+    const verified = getOwnerState(details, ep, clientProfileOf({ tls: true, verifyTlsCertificate: true }, undefined))
+    const unverified = getOwnerState(details, ep, clientProfileOf({ tls: true, verifyTlsCertificate: false }, undefined))
     assert.notStrictEqual(verified, unverified)
     assert.notStrictEqual(verified.clients, unverified.clients)
     assert.strictEqual(verified.identity, unverified.identity)

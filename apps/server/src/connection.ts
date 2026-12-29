@@ -124,11 +124,11 @@ class ConnectionRejectedError extends Error {
  * passes the check, but the profile turns it into no TLS.
  */
 const assertProfileIamTransport = (authType: ConnectionDetails["authType"], profile: ClientProfile): void =>
-  assertIamTransport({ authType, tls: profile.useTLS, verifyTlsCertificate: profile.verifyTlsCertificate }, serverCaCertPath())
+  assertIamTransport({ authType, tls: profile.useTLS, verifyTlsCertificate: profile.verifyTlsCertificate }, profile.caCertPath)
 
 /** A GCP access token, minted only for the transport of `profile`. */
 const mintGcpTokenFor = (profile: ClientProfile): Promise<string> =>
-  mintGcpAccessToken(profile.useTLS, profile.verifyTlsCertificate, serverCaCertPath())
+  mintGcpAccessToken(profile.useTLS, profile.verifyTlsCertificate, profile.caCertPath)
 
 /**
  * Glide credentials for `details`. Mints a token for GCP IAM. IAM credentials
@@ -188,7 +188,7 @@ export type ProbedTopology =
 export async function proveCredentials(
   details: ConnectionDetails,
   endpoint: Endpoint,
-  profile: ClientProfile = clientProfileOf(details),
+  profile: ClientProfile = clientProfileOf(details, serverCaCertPath()),
 ): Promise<ProbedTopology> {
   const credentials = await buildProbeCredentials(details, profile)
   return verifyCredentials(details, {
@@ -269,7 +269,8 @@ type ConnectOptions = {
   endpoint?: Endpoint
   /**
    * The client profile that the owner key was built from (`connectPending`
-   * passes it). Defaults to `clientProfileOf` of the details.
+   * passes it). Defaults to `clientProfileOf` of the details, with the CA
+   * file from `serverCaCertPath`.
    */
   profile?: ClientProfile
 }
@@ -290,7 +291,7 @@ async function connectToValkeyLocked(
   const { authType } = payload.connectionDetails
   // The client settings come only from the profile of the owner key, so a
   // client of this owner never has other settings than the key says.
-  const profile = options.profile ?? clientProfileOf(payload.connectionDetails)
+  const profile = options.profile ?? clientProfileOf(payload.connectionDetails, serverCaCertPath())
   const { useTLS, verifyTlsCertificate, caCertPath } = profile
 
   const db = payload.connectionDetails.db

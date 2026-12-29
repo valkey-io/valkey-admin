@@ -5,7 +5,7 @@ import { connectToValkey, proveCredentials, teardownConnection, type ProbedTopol
 import { unsubscribe, getWatcherCount, scopedId } from "../node-watchers"
 import { bindConnection, scheduleRelease, unbindConnection } from "../socket-binding"
 import { findOwnerState, getOwnerState, removeOwnerStateIfUnused } from "../owner"
-import { clientProfileOf } from "../client-profile"
+import { clientProfileOf, serverCaCertPath } from "../client-profile"
 import { type Deps, withDeps } from "./utils"
 import { setClusterDashboardData } from "../set-dashboard-data"
 
@@ -78,7 +78,7 @@ export const connectPending = withDeps<Deps, void>(
 
     // The client settings of this connect. The probe, the owner key and the
     // clients all use this one value.
-    const profile = clientProfileOf(connectionDetails)
+    const profile = clientProfileOf(connectionDetails, serverCaCertPath())
 
     // Prove the credentials before anything is created for the owner, so a
     // request that Valkey rejects leaves no owner state behind. The probe also

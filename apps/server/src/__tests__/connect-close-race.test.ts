@@ -20,7 +20,7 @@ import { mockAuthProbe } from "./auth-probe-mock"
 
 const CONNECTION_ID = "127-0-0-1-6379-db0"
 const ownerKeyFor = (username: string) => ownerOf(
-  { username, password: "pw" }, { host: "127.0.0.1", port: 6379 }, clientProfileOf({ tls: false, verifyTlsCertificate: false }),
+  { username, password: "pw" }, { host: "127.0.0.1", port: 6379 }, clientProfileOf({ tls: false, verifyTlsCertificate: false }, undefined),
 )
 
 const clientMock = () => ({

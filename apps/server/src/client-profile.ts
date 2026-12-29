@@ -36,10 +36,14 @@ export type ClientProfile = {
  * connects that make the same client get the same profile: without TLS the
  * verification and the CA file have no effect, and without verification the
  * CA file has no effect.
+ *
+ * `caCertPath` has no default: a production caller passes
+ * `serverCaCertPath()`, so this function never reads the environment, and a
+ * test passes the CA file it wants.
  */
 export const clientProfileOf = (
   details: Pick<ConnectionDetails, "tls" | "verifyTlsCertificate">,
-  caCertPath: string | undefined = serverCaCertPath(),
+  caCertPath: string | undefined,
 ): ClientProfile => {
   const useTLS = details.tls === true
   const verifyTlsCertificate = useTLS && details.verifyTlsCertificate !== false
