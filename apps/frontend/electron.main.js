@@ -6,6 +6,9 @@ const crypto = require("crypto")
 const { createApplicationMenu } = require("./menu")
 
 let serverProcess
+// True after the backend reports `websocket-ready`. The app opens no window before that.
+let backendReady = false
+let quitting = false
 const ELECTRON = "Electron"
 // Per-launch secret shared with the backend so only this app's renderer can open
 // the WebSocket. Regenerated every launch; never persisted.
@@ -29,6 +32,14 @@ function startServer() {
 
     serverProcess.on("close", (code) => {
       console.log(`Backend server exited with code ${code}`)
+    })
+    // Quit when the backend stops for any reason, before or after it is ready. Without
+    // the backend, the renderer retries the WebSocket on the same port, and another
+    // local process that takes the port would receive the token and the passwords (#662).
+    serverProcess.on("exit", (code, signal) => {
+      if (quitting) return
+      console.error(`Backend server stopped (code ${code}, signal ${signal}). Quitting.`)
+      app.quit()
     })
     serverProcess.on("error", (err) => {
       console.error(`Backend server error: ${err}`)
@@ -67,7 +78,11 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
-  // Enforce Content Security Policy for the renderer
+  // Enforce Content Security Policy for the renderer. The packaged renderer connects only
+  // to its own backend. The dev renderer also needs the Vite server and its WebSocket.
+  const connectSrc = app.isPackaged
+    ? "'self' ws://127.0.0.1:8080"
+    : "'self' ws://localhost:* http://localhost:*"
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     callback({
       responseHeaders: {
@@ -75,7 +90,7 @@ app.whenReady().then(() => {
         "Content-Security-Policy": [
           "default-src 'self'; script-src 'self'; " +
           "style-src 'self' 'unsafe-inline'; " +
-          "connect-src 'self' ws://localhost:* http://localhost:*; " +
+          `connect-src ${connectSrc}; ` +
           "img-src 'self' data:; font-src 'self'; " +
           "object-src 'none'; base-uri 'self'; form-action 'self';",
         ],
@@ -89,6 +104,7 @@ app.whenReady().then(() => {
     serverProcess.on("message", (message) => {
       switch (message.type) {
         case "websocket-ready":
+          backendReady = true
           createWindow()
           break
         default:
@@ -112,10 +128,13 @@ app.on("window-all-closed", () => {
 })
 
 app.on("before-quit", () => {
+  quitting = true
   cleanupAndExit()
 })
 
 app.on("activate", () => {
+  // Do not open a window before the backend is ready.
+  if (serverProcess && !backendReady) return
   if (BrowserWindow.getAllWindows().length === 0) {
     createWindow()
   }

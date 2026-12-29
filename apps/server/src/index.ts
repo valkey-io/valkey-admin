@@ -37,6 +37,7 @@ import { unsubscribeAll } from "./node-watchers"
 import { replyToRejectedAction } from "./action-rejected"
 import { Handler, ReduxAction, safeSend, unknownHandler, type WsActionMessage } from "./actions/utils"
 import { createMetricsOrchestratorRouter } from "./metrics-orchestrator"
+import { bindHttpServer } from "./server-listen"
 import { ALLOW_ANY_HOST_ENV, isAllowAnyHost, isAllowedWebSocketOrigin } from "./websocket-origin"
 import { MCP_PATHS, proxyMcpRequest, startMcpServer, stopMcpServer } from "./mcp-process"
 import { CollectorFileError, loadConfiguredCollectors, startConfiguredCollectors, stopConfiguredCollectors } from "./collectors"
@@ -221,20 +222,30 @@ try {
   throw err
 }
 
-server.listen(port, bindHost, () => {
-  console.log(`Server running at http://${bindHost}:${port}`)
-  if (isAllowAnyHost()) {
-    console.warn(
-      `WARNING: ${ALLOW_ANY_HOST_ENV} is set. The server accepts WebSocket upgrades from any Host header, `
-        + "which leaves it open to DNS rebinding. Use VALKEY_ADMIN_ALLOWED_WS_ORIGINS instead where possible.",
-    )
-  }
-  if (process.send) { // Check if process.send is available (i.e., if forked)
-    process.send({ type: "websocket-ready" }) // Send a ready message to the parent process
-  }
-  startConfiguredCollectors(port, { loaded: collectorFile })
-  refreshAllClusterRegistriesLoop()
-  startMcpServer(bindHost, port)
+bindHttpServer(server, {
+  port,
+  bindHost,
+  onListening: () => {
+    console.log(`Server running at http://${bindHost}:${port}`)
+    if (isAllowAnyHost()) {
+      console.warn(
+        `WARNING: ${ALLOW_ANY_HOST_ENV} is set. The server accepts WebSocket upgrades from any Host header, `
+          + "which leaves it open to DNS rebinding. Use VALKEY_ADMIN_ALLOWED_WS_ORIGINS instead where possible.",
+      )
+    }
+    if (process.send) { // Check if process.send is available (i.e., if forked)
+      process.send({ type: "websocket-ready" }) // Send a ready message to the parent process
+    }
+    startConfiguredCollectors(port, { loaded: collectorFile })
+    refreshAllClusterRegistriesLoop()
+    startMcpServer(bindHost, port)
+  },
+  // Exit on a bind failure. If another process holds the port, the desktop app must not
+  // open a window that connects to that process.
+  onError: (err) => {
+    console.error(`Could not listen on ${bindHost}:${port}: ${err.code ?? err.message}. Is another process using the port?`)
+    process.exit(1)
+  },
 })
 
 const interval = setInterval(() => {

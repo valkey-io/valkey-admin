@@ -47,6 +47,7 @@ The TCP port the Express + WebSocket server listens on. The same port serves the
 
 - **Default:** `8080`
 - **Read in:** `apps/server/src/index.ts`
+- **Note:** If another process holds the port, the server logs `Could not listen on …` and exits. The desktop app always uses `127.0.0.1:8080`, and it quits when its server cannot start.
 
 ```bash
 PORT=9090

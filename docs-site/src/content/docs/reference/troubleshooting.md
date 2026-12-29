@@ -3,6 +3,14 @@ title: Troubleshooting
 description: Common issues and solutions for Valkey Admin
 ---
 
+## The desktop app quits at startup, or the server log says `Could not listen on …`
+
+The desktop app runs its server on `127.0.0.1:8080`. If another process holds that port, the server cannot start, and the app quits instead of opening a window. Another program that uses port 8080 can cause this, for example a Valkey Admin Docker container started with `-p 8080:8080`. The app also quits if its server stops while the app runs, so that the window cannot connect to another process on the port.
+
+**Fix:** Find the process that holds the port, and stop it or move it to another port. On macOS and Linux, run `lsof -nP -iTCP:8080 -sTCP:LISTEN`. Then start the app again. The desktop app cannot use a port other than 8080.
+
+---
+
 ## Valkey Admin is crashing or unresponsive with a large cluster
 
 Valkey Admin runs one collector process for each entry of the collector file, in the same container as the server. A collector of a large cluster, or a long MONITOR run on a busy cluster, needs more memory. If the container does not have enough memory, the app is killed (OOM) and becomes unresponsive.
