@@ -21,6 +21,11 @@ function startServer() {
       env: {
         ...process.env,
         DEPLOYMENT_MODE: ELECTRON,
+        // The renderer dials ws://127.0.0.1:8080, so the server must listen on exactly that
+        // address. Override any inherited value: another bind host or port would let another
+        // local process hold the address that the renderer dials (#662).
+        SERVER_BIND_HOST: "127.0.0.1",
+        PORT: "8080",
         ELECTRON_WS_TOKEN: wsToken,
         PROCESS_RESOURCES_PATH: process.resourcesPath,
         DATA_DIR: path.join(app.getPath("userData"), "metrics-data"),
@@ -43,6 +48,9 @@ function startServer() {
     })
     serverProcess.on("error", (err) => {
       console.error(`Backend server error: ${err}`)
+      // A failed spawn emits 'error' and 'close' but no 'exit', and leaves `pid` unset.
+      // Quit, because the app has no backend and opens no window.
+      if (!quitting && serverProcess.pid === undefined) app.quit()
     })
   }
 }

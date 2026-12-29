@@ -47,7 +47,7 @@ The TCP port the Express + WebSocket server listens on. The same port serves the
 
 - **Default:** `8080`
 - **Read in:** `apps/server/src/index.ts`
-- **Note:** If another process holds the port, the server logs `Could not listen on …` and exits. The desktop app always uses `127.0.0.1:8080`, and it quits when its server cannot start.
+- **Note:** If another process holds the port, the server logs `Could not listen on …` and exits. The desktop app ignores this variable. Its server always listens on `127.0.0.1:8080`, and the app quits when its server cannot start.
 
 ```bash
 PORT=9090
@@ -60,6 +60,7 @@ Network interface the server binds to. Defaults to loopback (`127.0.0.1`) so an 
 - **Default:** `127.0.0.1` (loopback). `Dockerfile.app` sets `0.0.0.0`.
 - **Read in:** `apps/server/src/index.ts`
 - **Note:** The Docker image sets `SERVER_BIND_HOST=0.0.0.0` so published ports (`-p`) are reachable; bind the published port to loopback (`-p 127.0.0.1:8080:8080`) to keep it local.
+- **Note:** The desktop app ignores this variable. Its server always listens on `127.0.0.1:8080`, the address that its window connects to.
 
 ```bash
 SERVER_BIND_HOST=0.0.0.0
