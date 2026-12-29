@@ -2,6 +2,7 @@ import { GlideClient, GlideClusterClient, NodeDiscoveryMode, type ServerCredenti
 import { randomBytes } from "node:crypto"
 import { readFileSync, statSync } from "node:fs"
 import { APP_VERSION, NONCE_HEX_LENGTH, NONCE_PREFIX, deploymentSuffix } from "valkey-common"
+import type { ClientProfile } from "./client-profile"
 
 type Address = {
   host: string
@@ -11,9 +12,11 @@ type Address = {
 type ClientOptions = {
   addresses: Address[]
   credentials?: ServerCredentials
-  useTLS: boolean
-  verifyTlsCertificate: boolean
-  caCertPath?: string
+  /**
+   * The transport settings, from `clientProfileOf`. They come only from a
+   * profile, so every setting that changes the client is in the owner key.
+   */
+  profile: ClientProfile
   databaseId?: number
   /** The client name. A user client gets a nonce from `mintClientName`. */
   clientName?: string
@@ -63,14 +66,12 @@ export const warnIfTlsUnverified = (useTLS: boolean, verifyTlsCertificate: boole
 const buildSharedOptions = ({
   addresses,
   credentials,
-  useTLS,
-  verifyTlsCertificate,
-  caCertPath,
+  profile: { useTLS, verifyTlsCertificate, caCertPath },
   databaseId,
 }: Omit<ClientOptions, "clientName">) => {
   warnIfTlsUnverified(useTLS, verifyTlsCertificate)
 
-  // Glide's TLS runs in its Rust core, so a private CA (the connection's
+  // Glide's TLS runs in its Rust core, so a private CA (the profile's
   // `caCertPath`) must be passed via `rootCertificates`; Node's trust store
   // and NODE_EXTRA_CA_CERTS do not apply.
   const tlsAdvancedConfiguration = !useTLS

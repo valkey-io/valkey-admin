@@ -250,8 +250,8 @@ describe("teardown", () => {
     const state = createOwnerState("password~prune@b:7001")
     const clusterClient = fakeClient()
     const record = recordFor({
-      identity: state.identity, seed: { host: "b", port: 7001 }, collectorName: undefined,
-      topology: { "b-7001": { host: "b", port: 7001, tls: false, verifyTlsCertificate: false } },
+      scope: state.recordScope, seed: { host: "b", port: 7001 }, collectorName: undefined,
+      topology: { "b-7001": { host: "b", port: 7001 } },
     })
     joinRecord(record, { owner: state, connectionId: "b-7001-db0", seed: { host: "b", port: 7001 } })
     state.clients.set("a-6379-db0", { client: fakeClient() })
@@ -260,7 +260,7 @@ describe("teardown", () => {
     teardownConnection(state, "b-7001-db0")
 
     assert.strictEqual(clusterClient.close.mock.calls.length, 1)
-    assert.strictEqual(clusterRecordOf(state.identity, record.clusterId), undefined)
+    assert.strictEqual(clusterRecordOf(state.recordScope, record.clusterId), undefined)
     assert.deepStrictEqual([...state.clients.keys()], ["a-6379-db0"])
   })
 })

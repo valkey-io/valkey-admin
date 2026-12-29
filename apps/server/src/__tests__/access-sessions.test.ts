@@ -79,7 +79,7 @@ describe("access sessions", () => {
   beforeEach(() => {
     _resetClusterRecords()
     alice = createOwnerState("password~alice@valkey-7001:7001")
-    const record = recordFor({ identity: alice.identity, seed: { host: "valkey-7001", port: 7001 }, topology: TOPOLOGY, collectorName: "prod" })
+    const record = recordFor({ scope: alice.recordScope, seed: { host: "valkey-7001", port: 7001 }, topology: TOPOLOGY, collectorName: "prod" })
     clusterId = record.clusterId
     joinRecord(record, { owner: alice, connectionId: CONN, seed: { host: "valkey-7001", port: 7001 } })
     alice.clients.set(CONN, {
@@ -351,7 +351,7 @@ describe("access sessions", () => {
   describe("pushes", () => {
     it("pushes only to sockets whose own verdict allows the feature", async () => {
       const bob = createOwnerState("password~bob@valkey-7001:7001")
-      const record = recordFor({ identity: bob.identity, seed: { host: "valkey-7001", port: 7001 }, topology: TOPOLOGY, collectorName: "prod" })
+      const record = recordFor({ scope: bob.recordScope, seed: { host: "valkey-7001", port: 7001 }, topology: TOPOLOGY, collectorName: "prod" })
       joinRecord(record, { owner: bob, connectionId: CONN, seed: { host: "valkey-7001", port: 7001 } })
       bob.clients.set(CONN, { client: {} as any, clusterId: "prod", clientName: `valkey_admin_${"2".repeat(24)}`, collectorName: "prod", valkeyUser: "bob" } as any)
       const wsBob = makeWs()

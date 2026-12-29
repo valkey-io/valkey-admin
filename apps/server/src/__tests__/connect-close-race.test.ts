@@ -5,7 +5,8 @@ import { GlideClient } from "@valkey/valkey-glide"
 import { CONNECTION_TEARDOWN_DELAY_MS, VALKEY } from "valkey-common"
 import { createSocketBinding, resolveAction, type SocketBinding } from "../socket-binding"
 import { connectPending } from "../actions/connection"
-import { allOwnerStates } from "../owner"
+import { allOwnerStates, ownerOf } from "../owner"
+import { clientProfileOf } from "../client-profile"
 import { getWatcherCount, scopedId, subscribe, unsubscribe, unsubscribeAll, _reset as resetNodeWatchers } from "../node-watchers"
 import { _resetAuthLimiter } from "../auth-limiter"
 import { mockAuthProbe } from "./auth-probe-mock"
@@ -18,7 +19,9 @@ import { mockAuthProbe } from "./auth-probe-mock"
  */
 
 const CONNECTION_ID = "127-0-0-1-6379-db0"
-const ownerKeyFor = (username: string) => `password~${username}@127.0.0.1:6379`
+const ownerKeyFor = (username: string) => ownerOf(
+  { username, password: "pw" }, { host: "127.0.0.1", port: 6379 }, clientProfileOf({ tls: false, verifyTlsCertificate: false }),
+)
 
 const clientMock = () => ({
   info: async () => "cluster_enabled:0",

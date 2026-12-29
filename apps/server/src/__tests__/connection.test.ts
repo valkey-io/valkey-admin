@@ -378,9 +378,9 @@ describe("connectToValkey", () => {
       })
       const clusterId = clients.get("conn-a").clusterId
       teardownConnection(owner, "conn-a")
-      assert.ok(clusterRecordOf(owner.identity, clusterId), "the other member keeps the topology")
+      assert.ok(clusterRecordOf(owner.recordScope, clusterId), "the other member keeps the topology")
       teardownConnection(owner, "conn-b")
-      assert.strictEqual(clusterRecordOf(owner.identity, clusterId), undefined)
+      assert.strictEqual(clusterRecordOf(owner.recordScope, clusterId), undefined)
     })
   })
 
@@ -730,13 +730,14 @@ describe("connectToValkey", () => {
     })
   }
 
-  it("does not copy caCertPath into discovered cluster node maps", async () => {
+  // A record shares its topology between connections with their own clients,
+  // so the topology must carry no client setting (#644).
+  it("does not copy the TLS settings or caCertPath into discovered cluster node maps", async () => {
     const client = buildStandaloneMock({ clusterEnabled: "1" }) as any
-    const { discoveredClusterNodes } = await discoverCluster(client, {
-      connectionDetails: { ...DEFAULT_PAYLOAD.connectionDetails, caCertPath: "/etc/passwd" },
-    })
+    const details = { ...DEFAULT_PAYLOAD.connectionDetails, tls: true, verifyTlsCertificate: false, caCertPath: "/etc/passwd" }
+    const { discoveredClusterNodes } = await discoverCluster(client, { connectionDetails: details })
     for (const node of Object.values(discoveredClusterNodes)) {
-      assert.strictEqual("caCertPath" in node, false)
+      for (const field of ["tls", "verifyTlsCertificate", "caCertPath"]) assert.strictEqual(field in node, false, field)
     }
   })
 
@@ -1402,8 +1403,8 @@ describe("binding again on a reconnect", () => {
       assert.strictEqual(second.clusterId, "prod")
       assert.strictEqual(replies(VALKEY.CONNECTION.clusterConnectFulfilled).at(-1).payload.connectionDetails.clusterId, "prod")
       assert.strictEqual(replies(VALKEY.CLUSTER.addCluster).at(-1).payload.clusterId, "prod")
-      assert.strictEqual(clusterRecordOf(owner.identity, first.clusterId!), undefined, "the old server-id record goes")
-      assert.ok(clusterRecordOf(owner.identity, "prod")?.members.size, "the connection joins the collector's record")
+      assert.strictEqual(clusterRecordOf(owner.recordScope, first.clusterId!), undefined, "the old server-id record goes")
+      assert.ok(clusterRecordOf(owner.recordScope, "prod")?.members.size, "the connection joins the collector's record")
     })
   })
 

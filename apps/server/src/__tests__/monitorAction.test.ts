@@ -39,7 +39,7 @@ describe("monitorRequested: the shared run of the connection's collector", () =>
 
   const clusterOwner = (user: string, digit: string): OwnerState => {
     const owner = createOwnerState(`password~${user}@valkey-7001:7001`)
-    const record = recordFor({ identity: owner.identity, seed: { host: "valkey-7001", port: 7001 }, collectorName: "prod", topology: {} })
+    const record = recordFor({ scope: owner.recordScope, seed: { host: "valkey-7001", port: 7001 }, collectorName: "prod", topology: {} })
     joinRecord(record, { owner, connectionId: CLUSTER_CONN, seed: { host: "valkey-7001", port: 7001 } })
     owner.clients.set(CLUSTER_CONN, { client: {} as any, clusterId: "prod", clientName: nonce(digit), collectorName: "prod", valkeyUser: user })
     return owner

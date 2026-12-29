@@ -4,7 +4,7 @@ import reducer, { addCluster, updateClusterInfo, removeCluster, setClusterData }
 import { groupConnectionsByCluster } from "./groupConnectionsByCluster"
 import type { ConnectionState } from "@/state/valkey-features/connection/connectionSlice"
 
-const node = { host: "h", port: 7001, tls: false, verifyTlsCertificate: false, replicas: [] }
+const node = { host: "h", port: 7001, replicas: [] }
 const makeStore = () => configureStore({ reducer: { valkeyCluster: reducer } })
 
 // Keys that a hostile node could report as a cluster id.

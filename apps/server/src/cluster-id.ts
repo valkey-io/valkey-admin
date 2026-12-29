@@ -6,7 +6,8 @@
  * 1. A configured collector whose topology has the most of the connection's
  *    primary node ids gets `POST /bind` with the nonce. When it finds the
  *    nonce, with the expected Valkey user only, the id is the collector name.
- * 2 and 3. An open server-id record of the same Valkey user (`findRecord`).
+ * 2 and 3. An open server-id record of the same Valkey user and client
+ *    profile (`findRecord`).
  * 4. A new server id.
  *
  * Standalone connection: the standalone collector with the same `run_id`
@@ -100,7 +101,8 @@ const binds = async (handle: CollectorHandle, nonce: string, valkeyUser: string,
 }
 
 export type ClusterIdInput = {
-  identity: string
+  /** The record scope of the connection's owner (`OwnerState.recordScope`). */
+  scope: string
   /** The Valkey user that the nodes report for the connection. */
   valkeyUser: string
   seed: Endpoint
@@ -110,15 +112,15 @@ export type ClusterIdInput = {
 
 /** Decide the cluster id of a new cluster connection. The caller joins the returned record. */
 export const resolveClusterId = async (
-  { identity, valkeyUser, seed, topology, nonce }: ClusterIdInput,
+  { scope, valkeyUser, seed, topology, nonce }: ClusterIdInput,
   { supervisor, bind }: Deps,
 ): Promise<{ clusterId: string; collectorName: string | undefined; record: ClusterRecord }> => {
   const collector = await findCollectorFor(primaryNodeIds(topology), supervisor)
   if (collector && await binds(collector, nonce, valkeyUser, bind)) {
-    const record = recordFor({ identity, seed, topology, collectorName: collector.name })
+    const record = recordFor({ scope, seed, topology, collectorName: collector.name })
     return { clusterId: record.clusterId, collectorName: collector.name, record }
   }
-  const record = findRecord(identity, seed, topology) ?? recordFor({ identity, seed, topology, collectorName: undefined })
+  const record = findRecord(scope, seed, topology) ?? recordFor({ scope, seed, topology, collectorName: undefined })
   return { clusterId: record.clusterId, collectorName: undefined, record }
 }
 
