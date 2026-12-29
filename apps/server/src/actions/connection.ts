@@ -5,6 +5,7 @@ import { connectToValkey, proveCredentials, teardownConnection, type ProbedTopol
 import { unsubscribe, getWatcherCount, scopedId } from "../node-watchers"
 import { bindConnection, scheduleRelease, unbindConnection } from "../socket-binding"
 import { findOwnerState, getOwnerState, removeOwnerStateIfUnused } from "../owner"
+import { clientProfileOf, serverCaCertPath } from "../client-profile"
 import { type Deps, withDeps } from "./utils"
 import { setClusterDashboardData } from "../set-dashboard-data"
 
@@ -75,23 +76,29 @@ export const connectPending = withDeps<Deps, void>(
       return
     }
 
+    // The client settings of this connect. The probe, the owner key and the
+    // clients all use this one value.
+    const profile = clientProfileOf(connectionDetails, serverCaCertPath())
+
     // Prove the credentials before anything is created for the owner, so a
     // request that Valkey rejects leaves no owner state behind. The probe also
     // tells us whether this is a cluster node and what topology it reports.
     let probed: ProbedTopology
     try {
-      probed = await proveCredentials(connectionDetails, endpoint)
+      probed = await proveCredentials(connectionDetails, endpoint, profile)
     } catch (err) {
       reject(err instanceof Error ? err.message : String(err))
       return
     }
 
-    // The owner is this identity on the endpoint that the probe proved. A
-    // cluster connection shares its cluster's topology through the cluster
-    // record, never an owner.
-    const ownerState = getOwnerState(connectionDetails, endpoint)
+    // The owner is this identity on the endpoint that the probe proved, with
+    // these client settings. A connect with other settings (for example
+    // without certificate verification) is another owner, so it never gets
+    // or replaces this owner's clients. A cluster connection shares its
+    // cluster's topology through the cluster record, never an owner.
+    const ownerState = getOwnerState(connectionDetails, endpoint, profile)
     const { ownerKey } = ownerState
-    const client = await connectToValkey(ownerState, ws, payload, { probed, endpoint })
+    const client = await connectToValkey(ownerState, ws, payload, { probed, endpoint, profile })
     if (!client) {
       // The connect failed after AUTH (for example a bad database index).
       removeOwnerStateIfUnused(ownerState)
@@ -108,8 +115,11 @@ export const connectPending = withDeps<Deps, void>(
     // Valkey accepted the credentials: the socket may now act on this connection.
     const previousOwner = bindConnection(binding, ownerKey, connectionId)
     if (previousOwner !== undefined) {
-      // The socket reconnected the same connectionId as another Valkey user.
-      // Release the old owner's watch so its client can be torn down.
+      // The socket connected the same connectionId again as another Valkey
+      // user, or with other client settings and no close first (the
+      // new-connection form can do this; the Edit form closes the old
+      // connection first). Release the old owner's watch, so its client is
+      // torn down after the teardown delay.
       const previousState = findOwnerState(previousOwner)
       if (unsubscribe(scopedId(previousOwner, connectionId), ws) && previousState) {
         scheduleRelease(previousState, connectionId)

@@ -7,7 +7,6 @@ import { computeClusterUtilization, type NodeUtilization } from "./node-utilizat
 import { collectorFetch, type CollectorTarget, type NodeTarget } from "./actions/utils"
 import { discoverCluster } from "./connection"
 import { clusterRecordOf, setTopology } from "./cluster-records"
-import { type ConnectionDetails } from "./actions/connection"
 import type { ClusterNodeMap } from "./cluster-records"
 import type { OwnerState } from "./owner"
 
@@ -93,19 +92,12 @@ const safeComputeClusterUtilization = (
   }
 }
 
-// discoverCluster only reads the auth and TLS fields, copying them onto every rediscovered node;
-// host, port, endpointType and db are placeholders required by ConnectionDetails.
-const toDiscoveryDetails = (node: ClusterNodeMap[string]): ConnectionDetails => ({
-  host: node.host,
-  port: String(node.port),
+// discoverCluster only reads the auth fields, copying them onto every rediscovered node.
+const toDiscoveryDetails = (node: ClusterNodeMap[string]) => ({
   username: node.username,
-  tls: node.tls,
-  verifyTlsCertificate: node.verifyTlsCertificate,
   authType: node.authType,
   awsRegion: node.awsRegion,
   awsReplicationGroupId: node.awsReplicationGroupId,
-  endpointType: "cluster-endpoint",
-  db: 0,
 })
 
 type ClusterNodesRefresh = {
@@ -118,7 +110,7 @@ const refreshClusterNodes = async (
   client: GlideClusterClient,
   state: OwnerState,
 ): Promise<ClusterNodesRefresh> => {
-  const current = clusterRecordOf(state.identity, clusterId)?.topology
+  const current = clusterRecordOf(state.recordScope, clusterId)?.topology
   const template = current && Object.values(current)[0]
   if (!template) return { clusterNodes: undefined, topologyError: "No stored topology for this cluster" }
 
@@ -129,7 +121,7 @@ const refreshClusterNodes = async (
     if (!R.equals<ClusterNodeMap | undefined>(discoveredClusterNodes, current)) {
       // The record holds the topology for every member owner. Without one
       // (the env owner's preconfigured cluster), the owner's view is the store.
-      const record = clusterRecordOf(state.identity, clusterId)
+      const record = clusterRecordOf(state.recordScope, clusterId)
       if (record) setTopology(record, discoveredClusterNodes)
     }
     return { clusterNodes: discoveredClusterNodes }

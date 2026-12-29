@@ -20,7 +20,7 @@ import type { CollectorHandle } from "../collector-supervisor"
 
 const ID = (c: string) => c.repeat(40)
 const node = (host: string, port: number, id: string, replicas: Array<[string, number, string]> = []) => ({
-  id, host, port, tls: false, verifyTlsCertificate: false,
+  id, host, port,
   replicas: replicas.map(([h, p, rid]) => ({ id: rid, host: h, port: p })),
 })
 
@@ -34,9 +34,9 @@ const ALICE = "password~alice"
 const seed1 = { host: "10.0.0.1", port: 7001 }
 const seed2 = { host: "10.0.0.2", port: 7002 }
 
-const open = (identity: string, seed: { host: string; port: number }, topology: ClusterNodeMap, ownerKey = `${identity}@${seed.host}:${seed.port}`, connectionId = `c-${seed.port}`) => {
+const open = (scope: string, seed: { host: string; port: number }, topology: ClusterNodeMap, ownerKey = `${scope}@${seed.host}:${seed.port}`, connectionId = `c-${seed.port}`) => {
   const owner = createOwnerState(ownerKey)
-  const record = recordFor({ identity, seed, topology, collectorName: undefined })
+  const record = recordFor({ scope, seed, topology, collectorName: undefined })
   joinRecord(record, { owner, connectionId, seed })
   return { record, owner, connectionId }
 }
@@ -114,7 +114,7 @@ describe("findRecord (rules 2 and 3)", () => {
   it("gives the latest connect when several records match", () => {
     const first = open(ALICE, seed1, real).record
     // Same proof for a second record: it is possible after a topology change on one of them.
-    const second = recordFor({ identity: ALICE, seed: seed1, topology: real, collectorName: undefined })
+    const second = recordFor({ scope: ALICE, seed: seed1, topology: real, collectorName: undefined })
     assert.notStrictEqual(first.clusterId, second.clusterId)
     joinRecord(second, { owner: createOwnerState("o2"), connectionId: "c2", seed: seed1 })
     assert.strictEqual(findRecord(ALICE, seed1, real), second)
@@ -123,7 +123,7 @@ describe("findRecord (rules 2 and 3)", () => {
   })
 
   it("never matches a record named after a collector", () => {
-    const record = recordFor({ identity: ALICE, seed: seed1, topology: real, collectorName: "prod" })
+    const record = recordFor({ scope: ALICE, seed: seed1, topology: real, collectorName: "prod" })
     joinRecord(record, { owner: createOwnerState("o"), connectionId: "c", seed: seed1 })
     assert.strictEqual(record.clusterId, "prod")
     assert.strictEqual(findRecord(ALICE, seed1, real), undefined)
@@ -255,7 +255,7 @@ describe("findCollectorFor and resolveClusterId (rule 1)", () => {
       async () => ({ found: true, users: ["alice"] }),
     )
     const id = await resolveClusterId({
-      identity: ALICE, valkeyUser: "alice", seed: seed1, topology: real, nonce: "valkey_admin_" + "0".repeat(24),
+      scope: ALICE, valkeyUser: "alice", seed: seed1, topology: real, nonce: "valkey_admin_" + "0".repeat(24),
     }, { supervisor: { all: () => handles }, bind })
     assert.deepStrictEqual({ clusterId: id.clusterId, collectorName: id.collectorName }, { clusterId: "prod", collectorName: "prod" })
     assert.strictEqual(bind.mock.calls.length, 1)
@@ -265,7 +265,7 @@ describe("findCollectorFor and resolveClusterId (rule 1)", () => {
   it("does not bind when the nonce shows another user, and falls back to a server id", async () => {
     const handles = [handle("prod", "ready", [ID("1"), ID("2"), ID("3")])]
     const id = await resolveClusterId({
-      identity: ALICE, valkeyUser: "alice", seed: seed1, topology: real, nonce: "valkey_admin_" + "0".repeat(24),
+      scope: ALICE, valkeyUser: "alice", seed: seed1, topology: real, nonce: "valkey_admin_" + "0".repeat(24),
     }, { supervisor: { all: () => handles }, bind: async () => ({ found: true, users: ["mallory"] }) })
     assert.match(id.clusterId, SERVER_ID_PATTERN)
     assert.strictEqual(id.collectorName, undefined)
@@ -273,7 +273,7 @@ describe("findCollectorFor and resolveClusterId (rule 1)", () => {
 
   it("falls back to rule 2 or 3, then to a new server id", async () => {
     const none = { supervisor: { all: () => [] }, bind: async () => ({ found: false, users: [] }) }
-    const input = { identity: ALICE, valkeyUser: "alice", seed: seed1, topology: real, nonce: "valkey_admin_" + "0".repeat(24) }
+    const input = { scope: ALICE, valkeyUser: "alice", seed: seed1, topology: real, nonce: "valkey_admin_" + "0".repeat(24) }
     const first = await resolveClusterId(input, none)
     assert.match(first.clusterId, SERVER_ID_PATTERN)
     joinRecord(first.record, { owner: createOwnerState("o"), connectionId: "c", seed: seed1 })
@@ -284,7 +284,7 @@ describe("findCollectorFor and resolveClusterId (rule 1)", () => {
   it("gives a bind error no collector, and the connect still gets an id", async () => {
     const handles = [handle("prod", "ready", [ID("1")])]
     const id = await resolveClusterId({
-      identity: ALICE, valkeyUser: "alice", seed: seed1, topology: real, nonce: "valkey_admin_" + "0".repeat(24),
+      scope: ALICE, valkeyUser: "alice", seed: seed1, topology: real, nonce: "valkey_admin_" + "0".repeat(24),
     }, { supervisor: { all: () => handles }, bind: async () => { throw new Error("collector down") } })
     assert.match(id.clusterId, SERVER_ID_PATTERN)
   })

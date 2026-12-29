@@ -18,8 +18,8 @@ const NONCE = `valkey_admin_${"1".repeat(24)}`
 // The record keys are the frontend's node ids; the collector names the same
 // nodes by its own address spelling.
 const TOPOLOGY: ClusterNodeMap = {
-  "valkey-7001-7001": { id: VA, host: "valkey-7001", port: 7001, tls: false, verifyTlsCertificate: false },
-  "valkey-7002-7002": { id: VB, host: "valkey-7002", port: 7002, tls: false, verifyTlsCertificate: false },
+  "valkey-7001-7001": { id: VA, host: "valkey-7001", port: 7001 },
+  "valkey-7002-7002": { id: VB, host: "valkey-7002", port: 7002 },
 }
 const COLLECTOR_NODES = [
   { nodeId: "10-0-0-1-7001", host: "10.0.0.1", port: 7001, valkeyNodeId: VA, collected: true },
@@ -67,7 +67,7 @@ describe("aggregate replies keep the frontend ids", () => {
 
   const clusterOwner = (): OwnerState => {
     const owner = createOwnerState("password~alice@valkey-7001:7001")
-    const record = recordFor({ identity: owner.identity, seed: { host: "valkey-7001", port: 7001 }, collectorName: "prod", topology: TOPOLOGY })
+    const record = recordFor({ scope: owner.recordScope, seed: { host: "valkey-7001", port: 7001 }, collectorName: "prod", topology: TOPOLOGY })
     joinRecord(record, { owner, connectionId: "valkey-7001-7001-db0", seed: { host: "valkey-7001", port: 7001 } })
     owner.clients.set("valkey-7001-7001-db0", { client: {} as any, clusterId: "prod", clientName: NONCE, collectorName: "prod",
       valkeyUser: "alice" })

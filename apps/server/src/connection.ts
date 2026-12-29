@@ -24,7 +24,11 @@ import { accessSessions } from "./user-collectors"
 import { openAuthProbe, type AuthProbe, type AuthProbeOptions, type ProbeCredentials } from "./auth-probe"
 import { withAuthLimit } from "./auth-limiter"
 import { removeOwnerStateIfUnused, valkeyUserOf, type ClientEntry, type OwnerState } from "./owner"
+import { clientProfileOf, profileKeyOf, serverCaCertPath, type ClientProfile } from "./client-profile"
 import type { ClusterNodeMap, NodeInfo } from "./cluster-records"
+
+/** The fields of a connection that `discoverCluster` copies onto every node. */
+type DiscoveryDetails = Pick<NodeInfo, "username" | "authType" | "awsRegion" | "awsReplicationGroupId">
 
 type ClusterCommit = {
   clusterClient: GlideClusterClient
@@ -114,22 +118,26 @@ class ConnectionRejectedError extends Error {
 }
 
 /**
- * The CA file Glide trusts, if any. Always the operator's `VALKEY_CA_CERT_PATH`.
- * A client-supplied `caCertPath` is ignored: the client must not choose which
- * file on the server's disk becomes a trust root, and for `gcp-iam` this file
- * is what keeps the server's access token from reaching a stranger's host.
- * An empty value counts as missing, hence `||`.
+ * Check the IAM transport rule against the profile, the same value that the
+ * clients and the AUTH probe use. Never check the raw details: a request can
+ * send a value that is not a boolean, for example `tls: "true"`. The raw value
+ * passes the check, but the profile turns it into no TLS.
  */
-export const serverCaCertPath = (): string | undefined => process.env.VALKEY_CA_CERT_PATH || undefined
+const assertProfileIamTransport = (authType: ConnectionDetails["authType"], profile: ClientProfile): void =>
+  assertIamTransport({ authType, tls: profile.useTLS, verifyTlsCertificate: profile.verifyTlsCertificate }, profile.caCertPath)
+
+/** A GCP access token, minted only for the transport of `profile`. */
+const mintGcpTokenFor = (profile: ClientProfile): Promise<string> =>
+  mintGcpAccessToken(profile.useTLS, profile.verifyTlsCertificate, profile.caCertPath)
 
 /**
  * Glide credentials for `details`. Mints a token for GCP IAM. IAM credentials
- * are built only for a verified TLS channel (`assertIamTransport`).
+ * are built only for a verified TLS channel (`assertIamTransport`) in
+ * `profile`, the transport of the client that gets them.
  */
-async function buildCredentials(details: ConnectionDetails): Promise<ServerCredentials | undefined> {
-  const { username, password, tls, verifyTlsCertificate, authType, awsRegion, awsReplicationGroupId } = details
-  const caCertPath = serverCaCertPath()
-  assertIamTransport({ authType, tls, verifyTlsCertificate }, caCertPath)
+async function buildCredentials(details: ConnectionDetails, profile: ClientProfile): Promise<ServerCredentials | undefined> {
+  const { username, password, authType, awsRegion, awsReplicationGroupId } = details
+  assertProfileIamTransport(authType, profile)
   if (authType === "iam") {
     return {
       username: username!,
@@ -137,7 +145,7 @@ async function buildCredentials(details: ConnectionDetails): Promise<ServerCrede
     }
   }
   if (authType === "gcp-iam") {
-    return { username: "default", password: await mintGcpAccessToken(tls, verifyTlsCertificate, caCertPath) }
+    return { username: "default", password: await mintGcpTokenFor(profile) }
   }
   return password ? { username, password } : undefined
 }
@@ -147,15 +155,14 @@ async function buildCredentials(details: ConnectionDetails): Promise<ServerCrede
  * its native core, but the probe is not Glide (see `auth-probe.ts`), so the
  * server signs the token here. Same transport rule as `buildCredentials`.
  */
-async function buildProbeCredentials(details: ConnectionDetails): Promise<ProbeCredentials | undefined> {
-  const { username, password, tls, verifyTlsCertificate, authType, awsRegion, awsReplicationGroupId } = details
-  const caCertPath = serverCaCertPath()
-  assertIamTransport({ authType, tls, verifyTlsCertificate }, caCertPath)
+async function buildProbeCredentials(details: ConnectionDetails, profile: ClientProfile): Promise<ProbeCredentials | undefined> {
+  const { username, password, authType, awsRegion, awsReplicationGroupId } = details
+  assertProfileIamTransport(authType, profile)
   if (authType === "iam") {
     return { username: username!, password: await signElastiCacheIamToken(username!, awsReplicationGroupId!, awsRegion) }
   }
   if (authType === "gcp-iam") {
-    return { username: "default", password: await mintGcpAccessToken(tls, verifyTlsCertificate, caCertPath) }
+    return { username: "default", password: await mintGcpTokenFor(profile) }
   }
   // Glide sends no AUTH without a password, and then the connection runs as
   // `default`. The probe does the same.
@@ -178,15 +185,17 @@ export type ProbedTopology =
  * this endpoint, and for a cluster the topology this endpoint reports. So the
  * probe, not a later client, runs `INFO cluster` and `CLUSTER SLOTS`.
  */
-export async function proveCredentials(details: ConnectionDetails, endpoint: Endpoint): Promise<ProbedTopology> {
-  const credentials = await buildProbeCredentials(details)
+export async function proveCredentials(
+  details: ConnectionDetails,
+  endpoint: Endpoint,
+  profile: ClientProfile = clientProfileOf(details, serverCaCertPath()),
+): Promise<ProbedTopology> {
+  const credentials = await buildProbeCredentials(details, profile)
   return verifyCredentials(details, {
     host: endpoint.host,
     port: endpoint.port,
     credentials,
-    useTLS: details.tls,
-    verifyTlsCertificate: details.verifyTlsCertificate,
-    caCertPath: serverCaCertPath(),
+    ...profile,
   }, async (probe) => {
     if (!(await belongsToCluster(probe))) return { cluster: false, runId: await readRunId(probe) }
     const { discoveredClusterNodes } = await discoverCluster(probe, { connectionDetails: details })
@@ -258,6 +267,12 @@ type ConnectOptions = {
   probed?: ProbedTopology
   /** The endpoint from `normalizeEndpoint`. Defaults to the details' host and `Number(port)`. */
   endpoint?: Endpoint
+  /**
+   * The client profile that the owner key was built from (`connectPending`
+   * passes it). Defaults to `clientProfileOf` of the details, with the CA
+   * file from `serverCaCertPath`.
+   */
+  profile?: ClientProfile
 }
 
 async function connectToValkeyLocked(
@@ -273,8 +288,11 @@ async function connectToValkeyLocked(
   const { clients } = ctx
   const valkeyUser = valkeyUserOf(payload.connectionDetails)
 
-  const { tls: useTLS, verifyTlsCertificate, authType } = payload.connectionDetails
-  const caCertPath = serverCaCertPath()
+  const { authType } = payload.connectionDetails
+  // The client settings come only from the profile of the owner key, so a
+  // client of this owner never has other settings than the key says.
+  const profile = options.profile ?? clientProfileOf(payload.connectionDetails, serverCaCertPath())
+  const { useTLS, verifyTlsCertificate, caCertPath } = profile
 
   const db = payload.connectionDetails.db
 
@@ -285,7 +303,12 @@ async function connectToValkeyLocked(
   let standaloneClient: GlideClient | undefined
 
   try {
-    const credentials = await buildCredentials(payload.connectionDetails)
+    // Inside the try, so a mismatch sends `connectRejected` to the browser.
+    if (ctx.profileKey !== undefined && ctx.profileKey !== profileKeyOf(profile)) {
+      throw new ConnectionRejectedError("The client profile does not match the owner key")
+    }
+
+    const credentials = await buildCredentials(payload.connectionDetails, profile)
 
     if (!isValidDatabaseIndex(db)) {
       throw new ConnectionRejectedError(
@@ -298,7 +321,7 @@ async function connectToValkeyLocked(
     // never grants reuse by itself) and before a retry closes the stale client.
     // The caller may already have proven them (connectPending does, before it
     // picks the owner's state).
-    const probed = options.probed ?? await proveCredentials(payload.connectionDetails, endpoint)
+    const probed = options.probed ?? await proveCredentials(payload.connectionDetails, endpoint, profile)
 
     // A retry replaces the stale client only after the new client exists, so a
     // failed retry cannot close a client that works. A standalone client is
@@ -332,7 +355,7 @@ async function connectToValkeyLocked(
       if (existingConnection.clusterId) {
         const clusterClient = existingConnection.client as GlideClusterClient
         const discoveredClusterNodes =
-          clusterRecordOf(ctx.identity, existingConnection.clusterId)?.topology ??
+          clusterRecordOf(ctx.recordScope, existingConnection.clusterId)?.topology ??
           (await discoverCluster(clusterClient, payload)).discoveredClusterNodes
         const { clusterId, collectorName } = await bindAgain(ctx, connectionId, existingConnection, {
           seed: endpoint, topology: discoveredClusterNodes, valkeyUser,
@@ -384,9 +407,7 @@ async function connectToValkeyLocked(
     standaloneClient = await createStandaloneValkeyClient({
       addresses,
       credentials,
-      useTLS,
-      verifyTlsCertificate,
-      caCertPath,
+      profile,
       ...(standaloneNonce && db === 0 && { clientName: standaloneNonce }),
     })
     replaceStaleStandalone()
@@ -439,9 +460,7 @@ async function connectToValkeyLocked(
       const clusterClient = await createClusterValkeyClient({
         addresses,
         credentials,
-        useTLS,
-        verifyTlsCertificate,
-        caCertPath,
+        profile,
         databaseId: clusterDatabaseId,
         clientName,
       })
@@ -451,7 +470,7 @@ async function connectToValkeyLocked(
         // The cluster id: the collector that finds the nonce, an open
         // record of this user with a proof, or a new server id.
         const { clusterId, collectorName, record } = await resolveClusterId({
-          identity: ctx.identity,
+          scope: ctx.recordScope,
           valkeyUser,
           seed: endpoint,
           topology: discoveredClusterNodes,
@@ -513,9 +532,7 @@ async function connectToValkeyLocked(
       standaloneClient = await createStandaloneValkeyClient({
         addresses,
         credentials,
-        useTLS,
-        verifyTlsCertificate,
-        caCertPath,
+        profile,
         databaseId: db,
         clientName: standaloneNonce,
       })
@@ -691,7 +708,7 @@ async function bindAgain(
   const current = { clusterId: entry.clusterId!, collectorName: entry.collectorName }
   if (entry.collectorName || !entry.clientName) return current
   const resolved = await resolveClusterId({
-    identity: ctx.identity, valkeyUser, seed, topology, nonce: entry.clientName,
+    scope: ctx.recordScope, valkeyUser, seed, topology, nonce: entry.clientName,
   }, getCollectorDeps())
   if (!resolved.collectorName || ctx.clients.get(connectionId) !== entry) return current
   leaveRecord(ctx, connectionId, current.clusterId)
@@ -726,7 +743,7 @@ const readSlotNode = (raw: unknown): { host: string; port: number; id: string } 
  */
 export async function discoverCluster(
   client: Pick<GlideClient | GlideClusterClient | AuthProbe, "customCommand">,
-  payload: { connectionDetails: NodeInfo, connectionId?: string;},
+  payload: { connectionDetails: DiscoveryDetails, connectionId?: string;},
 )  {
   try {
     const response = await client.customCommand(["CLUSTER", "SLOTS"])
@@ -738,8 +755,6 @@ export async function discoverCluster(
       host: string;
       port: number;
       username?: string,
-      tls: boolean,
-      verifyTlsCertificate: boolean,
       replicas: { id: string; host: string; port: number }[];
     }> = {}
     let clusterId: string | undefined
@@ -768,8 +783,6 @@ export async function discoverCluster(
           ...(payload.connectionDetails.authType === "gcp-iam" && {
             authType: "gcp-iam" as const,
           }),
-          tls: payload.connectionDetails.tls,
-          verifyTlsCertificate: payload.connectionDetails.verifyTlsCertificate,
           replicas: [],
         }
       }
@@ -849,7 +862,7 @@ export function teardownConnection(
 
   if (connection?.clusterId) {
     const { clusterId } = connection
-    const topology = clusterRecordOf(ctx.identity, clusterId)?.topology
+    const topology = clusterRecordOf(ctx.recordScope, clusterId)?.topology
     if (leaveRecord(ctx, connectionId, clusterId)) {
       Object.keys(topology ?? {}).forEach((nodeId) => clearCpuSamples(scopedId(ownerKey, nodeId)))
     }

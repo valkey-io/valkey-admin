@@ -14,10 +14,6 @@ export interface PrimaryNode {
   host: string;
   port: number;
   username?: string;
-  tls: boolean;
-  verifyTlsCertificate: boolean
-  //TODO: Add handling and UI for uploading cert
-  caCertPath?: string
   replicas: ReplicaNode[];
   authType?: "password" | "iam" | "gcp-iam";
   awsRegion?: string;

@@ -1,8 +1,9 @@
 /**
  * Cluster records: the topology of one cluster, shared by the cluster
- * connections of one Valkey user that reach it.
+ * connections of one Valkey user with one client profile that reach it.
  *
- * A record is keyed by the Valkey user (`identityOf`) and the cluster id.
+ * A record is keyed by the record scope of its owners (`recordScopeOf`: the
+ * Valkey user and the client profile key) and the cluster id.
  * The cluster id is the collector name when a collector bound the
  * connection (rule 1), or a server id (`~` and 8 characters) minted here.
  * A connection joins a server-id record only with a proof that it reaches
@@ -24,17 +25,17 @@ import crypto from "node:crypto"
 import { isValkeyNodeId, normalizeEndpoint, toNodeId, type Endpoint } from "valkey-common"
 import type { OwnerState } from "./owner"
 
-/** One primary of a cluster topology, from `CLUSTER SLOTS`, with the connection's auth fields. */
+/**
+ * One primary of a cluster topology, from `CLUSTER SLOTS`, with the
+ * connection's auth fields. It holds no client setting: a topology is shared
+ * by the members of a record, and each member has its own client.
+ */
 export type NodeInfo = {
   /** The Valkey node id (40 hex), when it came from `CLUSTER SLOTS`. */
   id?: string;
   host: string;
   port: number | string;
   username?: string;
-  password?: string;
-  tls: boolean;
-  verifyTlsCertificate: boolean;
-  caCertPath?: string;
   replicas?: { id: string; host: string; port: number }[];
   authType?: "password" | "iam" | "gcp-iam";
   awsRegion?: string;
@@ -52,7 +53,8 @@ export type RecordMember = { owner: OwnerState; connectionId: string; seed: Endp
 
 export type ClusterRecord = {
   clusterId: string
-  identity: string
+  /** The record scope of the members' owners (`OwnerState.recordScope`). */
+  scope: string
   /** The collector that bound a connection of this record (rule 1), or undefined for a server id. */
   collectorName: string | undefined
   topology: ClusterNodeMap
@@ -66,7 +68,7 @@ export type ClusterRecord = {
 
 let connectSeq = 0
 
-/** identity -> clusterId -> record */
+/** record scope -> clusterId -> record */
 const clusters = new Map<string, Map<string, ClusterRecord>>()
 
 export const mintServerId = (): string => {
@@ -106,16 +108,16 @@ const nodeIdMatch = (a: Set<string>, b: Set<string>) => {
   return [...a].filter((id) => b.has(id)).length / larger
 }
 
-const recordsOf = (identity: string): ClusterRecord[] => [...(clusters.get(identity)?.values() ?? [])]
+const recordsOf = (scope: string): ClusterRecord[] => [...(clusters.get(scope)?.values() ?? [])]
 
 /**
- * The server-id record of `identity` that a connection through `seed` with
+ * The server-id record of `scope` that a connection through `seed` with
  * `topology` joins, by rule 2 and then rule 3. Several matches go to the
  * latest connect.
  */
-export const findRecord = (identity: string, seed: Endpoint, topology: ClusterNodeMap): ClusterRecord | undefined => {
+export const findRecord = (scope: string, seed: Endpoint, topology: ClusterNodeMap): ClusterRecord | undefined => {
   const nodeIds = primaryNodeIds(topology)
-  const candidates = recordsOf(identity).filter((r) => r.collectorName === undefined && r.members.size > 0)
+  const candidates = recordsOf(scope).filter((r) => r.collectorName === undefined && r.members.size > 0)
   const latest = (records: ClusterRecord[]) => records.sort((a, b) => b.lastConnectAt - a.lastConnectAt)[0]
   const rule2 = candidates.filter((r) => hasSeed(r, seed) && nodeIdMatch(r.nodeIds, nodeIds) >= 0.5)
   if (rule2.length > 0) return latest(rule2)
@@ -125,19 +127,19 @@ export const findRecord = (identity: string, seed: Endpoint, topology: ClusterNo
 }
 
 /**
- * The record for a new cluster id: the collector's record of `identity`
+ * The record for a new cluster id: the collector's record of `scope`
  * (created when missing), or a new server-id record.
  */
-export const recordFor = ({ identity, topology, collectorName }: {
-  identity: string
+export const recordFor = ({ scope, topology, collectorName }: {
+  scope: string
   seed: Endpoint
   topology: ClusterNodeMap
   collectorName: string | undefined
 }): ClusterRecord => {
-  let byId = clusters.get(identity)
+  let byId = clusters.get(scope)
   if (!byId) {
     byId = new Map()
-    clusters.set(identity, byId)
+    clusters.set(scope, byId)
   }
   if (collectorName !== undefined) {
     const existing = byId.get(collectorName)
@@ -146,7 +148,7 @@ export const recordFor = ({ identity, topology, collectorName }: {
   let clusterId = collectorName ?? mintServerId()
   while (collectorName === undefined && byId.has(clusterId)) clusterId = mintServerId()
   const record: ClusterRecord = {
-    clusterId, identity, collectorName, topology, nodeIds: primaryNodeIds(topology), members: new Map(), lastConnectAt: ++connectSeq,
+    clusterId, scope, collectorName, topology, nodeIds: primaryNodeIds(topology), members: new Map(), lastConnectAt: ++connectSeq,
   }
   byId.set(clusterId, record)
   return record
@@ -172,23 +174,23 @@ export const setTopology = (record: ClusterRecord, topology: ClusterNodeMap): vo
  * the caller can clear the owner's samples.
  */
 export const leaveRecord = (owner: OwnerState, connectionId: string, clusterId: string): boolean => {
-  const byId = clusters.get(owner.identity)
+  const byId = clusters.get(owner.recordScope)
   const record = byId?.get(clusterId)
   if (!record || !record.members.delete(memberKey(owner.ownerKey, connectionId))) return false
   const ownerLeft = ![...record.members.values()].some((m) => m.owner.ownerKey === owner.ownerKey)
   if (record.members.size === 0) {
     byId!.delete(clusterId)
-    if (byId!.size === 0) clusters.delete(owner.identity)
+    if (byId!.size === 0) clusters.delete(owner.recordScope)
   }
   return ownerLeft
 }
 
-export const clusterRecordOf = (identity: string, clusterId: string): ClusterRecord | undefined =>
-  clusters.get(identity)?.get(clusterId)
+export const clusterRecordOf = (scope: string, clusterId: string): ClusterRecord | undefined =>
+  clusters.get(scope)?.get(clusterId)
 
 /** The topology of the cluster of `clusterId` for `owner`, from its record. */
 export const topologyOf = (owner: OwnerState, clusterId: string): ClusterNodeMap | undefined =>
-  clusterRecordOf(owner.identity, clusterId)?.topology
+  clusterRecordOf(owner.recordScope, clusterId)?.topology
 
 /** True when `nodeId` names a primary in `topology`. Only own keys count. */
 export const isPrimaryOf = (topology: ClusterNodeMap | undefined, nodeId: unknown): nodeId is string =>

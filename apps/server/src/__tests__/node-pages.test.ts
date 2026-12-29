@@ -43,7 +43,7 @@ const fakeClusterClient = () => {
 }
 
 describe("node pages", () => {
-  const newRecord = () => recordFor({ identity: alice.identity, seed: SEED, topology: TOPOLOGY, collectorName: undefined })
+  const newRecord = () => recordFor({ scope: alice.recordScope, seed: SEED, topology: TOPOLOGY, collectorName: undefined })
   let alice: OwnerState
   let messages: any[]
   let ws: any
