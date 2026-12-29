@@ -118,13 +118,26 @@ class ConnectionRejectedError extends Error {
 }
 
 /**
- * Glide credentials for `details`. Mints a token for GCP IAM. IAM credentials
- * are built only for a verified TLS channel (`assertIamTransport`).
+ * Check the IAM transport rule against the profile, the same value that the
+ * clients and the AUTH probe use. Never check the raw details: a request can
+ * send a value that is not a boolean, for example `tls: "true"`. The raw value
+ * passes the check, but the profile turns it into no TLS.
  */
-async function buildCredentials(details: ConnectionDetails): Promise<ServerCredentials | undefined> {
-  const { username, password, tls, verifyTlsCertificate, authType, awsRegion, awsReplicationGroupId } = details
-  const caCertPath = serverCaCertPath()
-  assertIamTransport({ authType, tls, verifyTlsCertificate }, caCertPath)
+const assertProfileIamTransport = (authType: ConnectionDetails["authType"], profile: ClientProfile): void =>
+  assertIamTransport({ authType, tls: profile.useTLS, verifyTlsCertificate: profile.verifyTlsCertificate }, serverCaCertPath())
+
+/** A GCP access token, minted only for the transport of `profile`. */
+const mintGcpTokenFor = (profile: ClientProfile): Promise<string> =>
+  mintGcpAccessToken(profile.useTLS, profile.verifyTlsCertificate, serverCaCertPath())
+
+/**
+ * Glide credentials for `details`. Mints a token for GCP IAM. IAM credentials
+ * are built only for a verified TLS channel (`assertIamTransport`) in
+ * `profile`, the transport of the client that gets them.
+ */
+async function buildCredentials(details: ConnectionDetails, profile: ClientProfile): Promise<ServerCredentials | undefined> {
+  const { username, password, authType, awsRegion, awsReplicationGroupId } = details
+  assertProfileIamTransport(authType, profile)
   if (authType === "iam") {
     return {
       username: username!,
@@ -132,7 +145,7 @@ async function buildCredentials(details: ConnectionDetails): Promise<ServerCrede
     }
   }
   if (authType === "gcp-iam") {
-    return { username: "default", password: await mintGcpAccessToken(tls, verifyTlsCertificate, caCertPath) }
+    return { username: "default", password: await mintGcpTokenFor(profile) }
   }
   return password ? { username, password } : undefined
 }
@@ -142,15 +155,14 @@ async function buildCredentials(details: ConnectionDetails): Promise<ServerCrede
  * its native core, but the probe is not Glide (see `auth-probe.ts`), so the
  * server signs the token here. Same transport rule as `buildCredentials`.
  */
-async function buildProbeCredentials(details: ConnectionDetails): Promise<ProbeCredentials | undefined> {
-  const { username, password, tls, verifyTlsCertificate, authType, awsRegion, awsReplicationGroupId } = details
-  const caCertPath = serverCaCertPath()
-  assertIamTransport({ authType, tls, verifyTlsCertificate }, caCertPath)
+async function buildProbeCredentials(details: ConnectionDetails, profile: ClientProfile): Promise<ProbeCredentials | undefined> {
+  const { username, password, authType, awsRegion, awsReplicationGroupId } = details
+  assertProfileIamTransport(authType, profile)
   if (authType === "iam") {
     return { username: username!, password: await signElastiCacheIamToken(username!, awsReplicationGroupId!, awsRegion) }
   }
   if (authType === "gcp-iam") {
-    return { username: "default", password: await mintGcpAccessToken(tls, verifyTlsCertificate, caCertPath) }
+    return { username: "default", password: await mintGcpTokenFor(profile) }
   }
   // Glide sends no AUTH without a password, and then the connection runs as
   // `default`. The probe does the same.
@@ -178,7 +190,7 @@ export async function proveCredentials(
   endpoint: Endpoint,
   profile: ClientProfile = clientProfileOf(details),
 ): Promise<ProbedTopology> {
-  const credentials = await buildProbeCredentials(details)
+  const credentials = await buildProbeCredentials(details, profile)
   return verifyCredentials(details, {
     host: endpoint.host,
     port: endpoint.port,
@@ -295,7 +307,7 @@ async function connectToValkeyLocked(
       throw new ConnectionRejectedError("The client profile does not match the owner key")
     }
 
-    const credentials = await buildCredentials(payload.connectionDetails)
+    const credentials = await buildCredentials(payload.connectionDetails, profile)
 
     if (!isValidDatabaseIndex(db)) {
       throw new ConnectionRejectedError(

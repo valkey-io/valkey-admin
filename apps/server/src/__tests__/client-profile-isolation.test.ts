@@ -7,12 +7,13 @@
 import { afterEach, beforeEach, describe, it, mock } from "node:test"
 import assert from "node:assert"
 import { GlideClient, GlideClusterClient, InfoOptions } from "@valkey/valkey-glide"
+import { GoogleAuth } from "google-auth-library"
 import { buildConnectionId, VALKEY } from "valkey-common"
 import { closeConnection, connectPending, type ConnectionDetails } from "../actions/connection"
 import { _resetAuthLimiter } from "../auth-limiter"
 import { setCollectorDeps, type CollectorDeps } from "../cluster-id"
 import { _resetClusterRecords, allClusterRecords, clusterRecordOf, setTopology } from "../cluster-records"
-import { connectToValkey } from "../connection"
+import { connectToValkey, discoverTopology } from "../connection"
 import { _reset as resetNodeWatchers } from "../node-watchers"
 import { allOwnerStates, createOwnerState, findOwnerState, ownerOf, removeOwnerStateIfUnused } from "../owner"
 import { setClusterDashboardData } from "../set-dashboard-data"
@@ -226,6 +227,75 @@ describe("connects with other client settings share no client (#644)", () => {
   })
 })
 
+/**
+ * The IAM transport rule must see the same transport as the client. A
+ * request can send a TLS field that is not a boolean, for example the string
+ * "true". The rule passed such a value, but the profile reads it as no TLS,
+ * so the AUTH probe sent the minted token over a plaintext socket.
+ */
+describe("the IAM transport rule checks the profile, not the raw details", () => {
+  let probe: ReturnType<typeof mockAuthProbe>
+  let prior: string | undefined
+
+  beforeEach(() => {
+    prior = process.env.VALKEY_CA_CERT_PATH
+    process.env.VALKEY_CA_CERT_PATH = "/operator-ca.pem"
+    for (const m of ["warn", "log", "error"] as const) mock.method(console, m, () => {})
+    probe = mockAuthProbe(() => fakeClient("0"))
+    // So a connect that gets past the check ends, and its asserts fail.
+    mock.method(GlideClient, "createClient", async () => fakeClient("0") as any)
+    mock.method(GlideClusterClient, "createClient", async () => fakeClient("1") as any)
+  })
+
+  afterEach(() => {
+    probe.restore()
+    mock.restoreAll()
+    for (const state of allOwnerStates()) {
+      state.clients.clear()
+      state.connectInFlight.clear()
+      removeOwnerStateIfUnused(state)
+    }
+    if (prior === undefined) delete process.env.VALKEY_CA_CERT_PATH
+    else process.env.VALKEY_CA_CERT_PATH = prior
+  })
+
+  const gcpWithStringTls = { ...details("ignored", true), authType: "gcp-iam" as const, password: undefined, tls: "true" as unknown as boolean }
+
+  it("rejects a gcp-iam connect with a string tls before a token is minted or a probe opens", async () => {
+    const mint = mock.method(GoogleAuth.prototype, "getAccessToken", async () => "secret-gcp-token")
+    const s = socket()
+    await connect(s, gcpWithStringTls)
+
+    assert.strictEqual(mint.mock.calls.length, 0, "no token is minted")
+    assert.strictEqual(probe.calls.length, 0, "no AUTH probe opens")
+    const rejected = s.messages.find((m) => m.type === VALKEY.CONNECTION.connectRejected)
+    assert.match(rejected?.payload.errorMessage ?? "", /requires TLS/)
+  })
+
+  it("rejects a gcp-iam topology discovery with a string tls in the same way", async () => {
+    const mint = mock.method(GoogleAuth.prototype, "getAccessToken", async () => "secret-gcp-token")
+    const s = socket()
+    await discoverTopology(s.ws, { discoveryId: "d-1", connectionDetails: gcpWithStringTls })
+
+    assert.strictEqual(mint.mock.calls.length, 0)
+    assert.strictEqual(probe.calls.length, 0)
+    const rejected = s.messages.find((m) => m.type === VALKEY.TOPOLOGY.discoveryEndpointRejected)
+    assert.match(rejected?.payload.errorMessage ?? "", /requires TLS/)
+  })
+
+  it("rejects an ElastiCache IAM connect with a string tls before a token is signed", async () => {
+    const s = socket()
+    await connect(s, {
+      ...details("iam-user", true), authType: "iam", awsRegion: "us-east-1", awsReplicationGroupId: "rg",
+      password: undefined, tls: "true" as unknown as boolean,
+    })
+
+    assert.strictEqual(probe.calls.length, 0)
+    const rejected = s.messages.find((m) => m.type === VALKEY.CONNECTION.connectRejected)
+    assert.match(rejected?.payload.errorMessage ?? "", /requires TLS/)
+  })
+})
+
 describe("a connect whose profile does not match the owner key", () => {
   afterEach(() => mock.restoreAll())
 
@@ -252,6 +322,17 @@ describe("a connect whose profile does not match the owner key", () => {
   })
 })
 
+/** Run `fn` with no `VALKEY_CA_CERT_PATH`, then restore the value it had before. */
+const withoutServerCa = async <T>(fn: () => T | Promise<T>): Promise<T> => {
+  const prior = process.env.VALKEY_CA_CERT_PATH
+  delete process.env.VALKEY_CA_CERT_PATH
+  try {
+    return await fn()
+  } finally {
+    if (prior !== undefined) process.env.VALKEY_CA_CERT_PATH = prior
+  }
+}
+
 describe("the client factory takes its transport settings only from the profile", () => {
   let original: typeof GlideClient.createClient
   beforeEach(() => {
@@ -269,7 +350,9 @@ describe("the client factory takes its transport settings only from the profile"
     const addresses = [{ host: "h", port: 6379 }]
     await createStandaloneValkeyClient({ addresses, profile: clientProfileOf({ tls: false, verifyTlsCertificate: true }) })
     await createStandaloneValkeyClient({ addresses, profile: clientProfileOf({ tls: true, verifyTlsCertificate: false }) })
-    await createStandaloneValkeyClient({ addresses, profile: clientProfileOf({ tls: true, verifyTlsCertificate: true }, undefined) })
+    // No CA file, so the client uses the OS trust store.
+    const verified = await withoutServerCa(() => clientProfileOf({ tls: true, verifyTlsCertificate: true }))
+    await createStandaloneValkeyClient({ addresses, profile: verified })
 
     assert.strictEqual(configs[0].useTLS, false)
     assert.strictEqual(configs[0].advancedConfiguration.tlsAdvancedConfiguration, undefined)

@@ -99,8 +99,19 @@ describe("ownerOf", () => {
   })
 })
 
+/** Run `fn` with no `VALKEY_CA_CERT_PATH`, then restore the value it had before. */
+const withoutServerCa = async <T>(fn: () => T | Promise<T>): Promise<T> => {
+  const prior = process.env.VALKEY_CA_CERT_PATH
+  delete process.env.VALKEY_CA_CERT_PATH
+  try {
+    return await fn()
+  } finally {
+    if (prior !== undefined) process.env.VALKEY_CA_CERT_PATH = prior
+  }
+}
+
 describe("clientProfileOf", () => {
-  it("drops the settings that have no effect, so equal clients get one profile", () => {
+  it("drops the settings that have no effect, so equal clients get one profile", async () => {
     const plain = clientProfileOf({ tls: false, verifyTlsCertificate: false }, "/ca.pem")
     assert.deepStrictEqual(plain, { useTLS: false, verifyTlsCertificate: false })
     assert.deepStrictEqual(clientProfileOf({ tls: false, verifyTlsCertificate: true }, "/ca.pem"), plain)
@@ -112,7 +123,11 @@ describe("clientProfileOf", () => {
       clientProfileOf({ tls: true, verifyTlsCertificate: true }, "/ca.pem"),
       { useTLS: true, verifyTlsCertificate: true, caCertPath: "/ca.pem" },
     )
-    assert.deepStrictEqual(clientProfileOf({ tls: true, verifyTlsCertificate: true }, undefined), { useTLS: true, verifyTlsCertificate: true })
+    // No CA file: the default parameter reads VALKEY_CA_CERT_PATH, so clear it.
+    await withoutServerCa(() => assert.deepStrictEqual(
+      clientProfileOf({ tls: true, verifyTlsCertificate: true }),
+      { useTLS: true, verifyTlsCertificate: true },
+    ))
   })
 
   it("takes the CA file from VALKEY_CA_CERT_PATH by default", () => {
