@@ -141,6 +141,7 @@ app.on("before-quit", () => {
 })
 
 app.on("activate", () => {
+  if (serverProcess && !wsReady) return
   if (BrowserWindow.getAllWindows().length === 0) {
     createWindow()
   }
