@@ -8,13 +8,13 @@ import { afterEach, beforeEach, describe, it, mock } from "node:test"
 import assert from "node:assert"
 import { GlideClient, GlideClusterClient, InfoOptions } from "@valkey/valkey-glide"
 import { GoogleAuth } from "google-auth-library"
-import { buildConnectionId, VALKEY } from "valkey-common"
+import { buildConnectionId, CONNECTION_TEARDOWN_DELAY_MS, VALKEY } from "valkey-common"
 import { closeConnection, connectPending, type ConnectionDetails } from "../actions/connection"
 import { _resetAuthLimiter } from "../auth-limiter"
 import { setCollectorDeps, type CollectorDeps } from "../cluster-id"
 import { _resetClusterRecords, allClusterRecords, clusterRecordOf, setTopology } from "../cluster-records"
 import { connectToValkey, discoverTopology } from "../connection"
-import { _reset as resetNodeWatchers } from "../node-watchers"
+import { getWatcherCount, scopedId, _reset as resetNodeWatchers } from "../node-watchers"
 import { allOwnerStates, createOwnerState, findOwnerState, ownerOf, removeOwnerStateIfUnused } from "../owner"
 import { setClusterDashboardData } from "../set-dashboard-data"
 import { createSocketBinding, resolveAction, type SocketBinding } from "../socket-binding"
@@ -224,6 +224,116 @@ describe("connects with other client settings share no client (#644)", () => {
       assert.strictEqual("tls" in node, false)
       assert.strictEqual("verifyTlsCertificate" in node, false)
     }
+  })
+})
+
+/**
+ * One socket connects a connectionId, then connects it again with other TLS
+ * settings and sends no close first. This is the case of the new-connection
+ * form, and of any WebSocket client. The second connect is another owner, so
+ * `bindConnection` returns the first owner, and `connectPending` releases it.
+ * The Edit form does not take this path: it closes the old connection first.
+ */
+describe("a second connect of a bound connectionId with other settings on the same socket", () => {
+  let originalStandalone: typeof GlideClient.createClient
+  let originalCluster: typeof GlideClusterClient.createClient
+  let probe: ReturnType<typeof mockAuthProbe>
+  let made: Array<{ client: FakeClient; cluster: boolean }>
+
+  const mockValkey = (clusterEnabled: "0" | "1") => {
+    probe = mockAuthProbe(() => fakeClient(clusterEnabled))
+    GlideClient.createClient = (async () => {
+      const client = fakeClient(clusterEnabled)
+      made.push({ client, cluster: false })
+      return client
+    }) as any
+    GlideClusterClient.createClient = (async () => {
+      const client = fakeClient(clusterEnabled)
+      made.push({ client, cluster: true })
+      return client
+    }) as any
+  }
+
+  beforeEach(() => {
+    made = []
+    originalStandalone = GlideClient.createClient
+    originalCluster = GlideClusterClient.createClient
+    _resetAuthLimiter()
+    _resetClusterRecords()
+    resetNodeWatchers()
+    for (const m of ["warn", "log", "debug", "error"] as const) mock.method(console, m, () => {})
+    mock.timers.enable({ apis: ["setTimeout"] })
+  })
+
+  afterEach(() => {
+    probe.restore()
+    GlideClient.createClient = originalStandalone
+    GlideClusterClient.createClient = originalCluster
+    mock.timers.reset()
+    for (const state of allOwnerStates()) {
+      state.clients.clear()
+      state.connectInFlight.clear()
+      removeOwnerStateIfUnused(state)
+    }
+    _resetClusterRecords()
+    resetNodeWatchers()
+    mock.restoreAll()
+  })
+
+  /** Connect without verification, then again with verification, on one socket. */
+  const reconnectWithVerification = async (clusterEnabled: "0" | "1") => {
+    mockValkey(clusterEnabled)
+    const s = socket()
+    await connect(s, details("grace", false))
+    const oldOwnerKey = s.binding.connections.get(CONNECTION_ID)!
+    const oldOwner = findOwnerState(oldOwnerKey)!
+    const oldClient = oldOwner.clients.get(CONNECTION_ID)!.client as unknown as FakeClient
+    await connect(s, details("grace", true))
+    const newOwnerKey = s.binding.connections.get(CONNECTION_ID)!
+    const newOwner = findOwnerState(newOwnerKey)!
+    const newClient = newOwner.clients.get(CONNECTION_ID)!.client as unknown as FakeClient
+    return { s, oldOwnerKey, oldOwner, oldClient, newOwnerKey, newOwner, newClient }
+  }
+
+  it("binds the new owner and releases the old client only after the teardown delay", async () => {
+    const { s, oldOwnerKey, oldOwner, oldClient, newOwnerKey, newClient } = await reconnectWithVerification("0")
+
+    assert.notStrictEqual(newOwnerKey, oldOwnerKey)
+    assert.strictEqual(s.binding.connections.get(CONNECTION_ID), newOwnerKey, "the binding points at the new owner")
+    assert.notStrictEqual(newClient, oldClient)
+    assert.strictEqual(getWatcherCount(scopedId(oldOwnerKey, CONNECTION_ID)), 0, "the socket no longer watches the old owner")
+    assert.strictEqual(getWatcherCount(scopedId(newOwnerKey, CONNECTION_ID)), 1)
+
+    assert.strictEqual(oldClient.close.mock.calls.length, 0, "the old client is not closed at once")
+    assert.strictEqual(findOwnerState(oldOwnerKey), oldOwner)
+    mock.timers.tick(CONNECTION_TEARDOWN_DELAY_MS - 1)
+    assert.strictEqual(oldClient.close.mock.calls.length, 0, "the old client stays open during the delay")
+
+    mock.timers.tick(1)
+    assert.strictEqual(oldClient.close.mock.calls.length, 1, "the old client closes after the delay")
+    assert.strictEqual(findOwnerState(oldOwnerKey), undefined, "the old owner state is removed")
+    assert.strictEqual(newClient.close.mock.calls.length, 0, "the new client stays open")
+    assert.strictEqual(s.binding.connections.get(CONNECTION_ID), newOwnerKey)
+  })
+
+  it("moves a cluster connection to a new record, and empties the old record after the delay", async () => {
+    const { oldOwner, oldClient, newOwner, newClient } = await reconnectWithVerification("1")
+    assert.strictEqual(made.filter((m) => m.cluster).length, 2)
+    const oldClusterId = oldOwner.clients.get(CONNECTION_ID)!.clusterId!
+    const newClusterId = newOwner.clients.get(CONNECTION_ID)!.clusterId!
+    const oldRecord = clusterRecordOf(oldOwner.recordScope, oldClusterId)!
+    const newRecord = clusterRecordOf(newOwner.recordScope, newClusterId)!
+    assert.notStrictEqual(newRecord, oldRecord)
+    assert.strictEqual(newRecord.members.size, 1)
+    assert.strictEqual(oldRecord.members.size, 1, "the old record keeps its member during the delay")
+
+    mock.timers.tick(CONNECTION_TEARDOWN_DELAY_MS)
+    assert.strictEqual(oldClient.close.mock.calls.length, 1)
+    assert.strictEqual(oldRecord.members.size, 0, "the old record has no members")
+    assert.strictEqual(clusterRecordOf(oldOwner.recordScope, oldClusterId), undefined, "the old record goes")
+    assert.strictEqual(newRecord.members.size, 1, "the new record has one member")
+    assert.strictEqual(clusterRecordOf(newOwner.recordScope, newClusterId), newRecord)
+    assert.strictEqual(newClient.close.mock.calls.length, 0)
   })
 })
 

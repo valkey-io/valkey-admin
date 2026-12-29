@@ -115,10 +115,11 @@ export const connectPending = withDeps<Deps, void>(
     // Valkey accepted the credentials: the socket may now act on this connection.
     const previousOwner = bindConnection(binding, ownerKey, connectionId)
     if (previousOwner !== undefined) {
-      // The socket reconnected the same connectionId as another Valkey user,
-      // or with other client settings (for example after an Edit that turns
-      // on certificate verification). Release the old owner's watch so its
-      // client can be torn down.
+      // The socket connected the same connectionId again as another Valkey
+      // user, or with other client settings and no close first (the
+      // new-connection form can do this; the Edit form closes the old
+      // connection first). Release the old owner's watch, so its client is
+      // torn down after the teardown delay.
       const previousState = findOwnerState(previousOwner)
       if (unsubscribe(scopedId(previousOwner, connectionId), ws) && previousState) {
         scheduleRelease(previousState, connectionId)
