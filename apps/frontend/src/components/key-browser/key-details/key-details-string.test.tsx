@@ -235,4 +235,18 @@ describe("KeyDetailsString", () => {
     renderString("\\x80", { isBinary: true })
     expect(screen.queryByRole("checkbox", { name: "Raw" })).not.toBeInTheDocument()
   })
+
+  it("shows Hidden characters indicator and requires Raw mode when editing values with NUL or BOM", async () => {
+    const user = userEvent.setup()
+    renderString("\uFEFFbefore\x00after")
+    expect(screen.getByText("Hidden characters", { exact: false })).toHaveTextContent(
+      "Hidden characters. This value contains hidden control or invisible Unicode characters. Turn on Raw to see them.",
+    )
+
+    await user.click(screen.getByRole("button", { name: "Edit" }))
+    expect(screen.getByRole("checkbox", { name: "Raw" })).toBeChecked()
+    expect(screen.getByRole("textbox", { name: "Edit raw string value" })).toHaveValue("\\u{feff}before\\x00after")
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    expect(dispatch).not.toHaveBeenCalled()
+  })
 })

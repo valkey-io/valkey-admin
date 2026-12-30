@@ -1,6 +1,6 @@
 import { useId, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react"
 import {
-  decodeRawString, detectLineBreakStyle, encodeRawString, escapeRawInsertion, type LineBreakStyle
+  decodeRawString, detectLineBreakStyle, encodeRawString, escapeRawInsertion, hasHiddenCharacters, type LineBreakStyle
 } from "@common/src/raw-string"
 import { EditActionButtons } from "../../ui/edit-action-buttons"
 import { Textarea } from "../../ui/textarea"
@@ -49,6 +49,7 @@ export default function KeyDetailsString(
   const isDirty = useRef(false)
 
   const elements = selectedKeyInfo.elements ?? ""
+  const hasHiddenChars = !selectedKeyInfo.isBinary && hasHiddenCharacters(elements)
   const lineBreak = isEditable ? originalLineBreak.current : detectLineBreakStyle(elements)
   const showRaw = isEditable ? isRawEdit : isRawView && !selectedKeyInfo.isBinary
   const rawResult = isEditable && isRawEdit ? decodeRawString(editedValue) : undefined
@@ -58,11 +59,14 @@ export default function KeyDetailsString(
   const lineBreakHint = lineBreak === "mixed"
     ? "This value uses more than one line break style. Turn on Raw to see them."
     : `New lines you add will also use ${LINE_BREAK_NAMES[lineBreak ?? "\n"]}.`
+  const hiddenCharsHint = "This value contains hidden control or invisible Unicode characters. Turn on Raw to see them."
   const rawHint = !isEditable
-    ? "Show escaped line breaks and control characters"
+    ? "Show escaped line breaks, control characters, and invisible Unicode characters"
     : lineBreak === "mixed"
       ? "Raw editing mode required for mixed line breaks."
-      : "Raw and normal editing show the text differently. Save or cancel to switch."
+      : hasHiddenChars
+        ? "Raw editing mode required when a value contains hidden characters."
+        : "Raw and normal editing show the text differently. Save or cancel to switch."
 
   const handleEdit = () => {
     if (isEditable) {
@@ -71,8 +75,8 @@ export default function KeyDetailsString(
       return
     }
     const style = detectLineBreakStyle(elements)
-    // Normal mode can only restore one line break style, so mixed values are edited in raw mode.
-    const raw = isRawView || style === "mixed"
+    // Normal mode can't restore mixed line breaks and would hide invisible chars, so require raw mode.
+    const raw = isRawView || style === "mixed" || hasHiddenChars
     originalLineBreak.current = style
     isDirty.current = false
     setIsRawEdit(raw)
@@ -127,6 +131,14 @@ export default function KeyDetailsString(
             </th>
             <th className="">
               <div className="flex items-center justify-end gap-2">
+                {hasHiddenChars && (
+                  <CustomTooltip content={hiddenCharsHint}>
+                    <span className="text-xs text-amber-600 dark:text-amber-400 whitespace-nowrap font-medium" tabIndex={0}>
+                      Hidden characters
+                      <span className="sr-only">. {hiddenCharsHint}</span>
+                    </span>
+                  </CustomTooltip>
+                )}
                 {lineBreak && lineBreak !== "\n" && (
                   <CustomTooltip content={lineBreakHint}>
                     <span className="text-xs text-muted-foreground whitespace-nowrap" tabIndex={0}>

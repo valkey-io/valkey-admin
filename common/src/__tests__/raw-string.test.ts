@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert"
-import { decodeRawString, detectLineBreakStyle, encodeRawString, escapeRawInsertion } from "../raw-string"
+import { decodeRawString, detectLineBreakStyle, encodeRawString, escapeRawInsertion, hasHiddenCharacters } from "../raw-string"
 
 // Runs check on every case and reports all failing cases together.
 const expectAll = <T>(cases: T[], check: (testCase: T) => void) => {
@@ -171,6 +171,29 @@ describe("raw string", () => {
     it("returns mixed for more than one style", () => {
       assert.strictEqual(detectLineBreakStyle("a\r\nb\nc"), "mixed")
       assert.strictEqual(detectLineBreakStyle("a\nb\rc"), "mixed")
+    })
+  })
+
+  describe("hidden Unicode and control characters", () => {
+    it("escapes invisible Unicode characters as \\u{...} and round-trips them", () => {
+      const value = "\uFEFFcsv,header\u200Btail\u200D\u2060"
+      const encoded = encodeRawString(value)
+      assert.strictEqual(encoded, "\\u{feff}csv,header\\u{200b}tail\\u{200d}\\u{2060}")
+      assert.strictEqual(decoded(encoded), value)
+    })
+
+    it("rejects invalid \\u{...} escapes", () => {
+      for (const bad of ["\\u{}", "\\u{110000}", "\\u{d800}", "\\u{zz}"]) {
+        assert.ok(!decodeRawString(bad).ok, bad)
+      }
+    })
+
+    it("detects hidden ASCII control and invisible Unicode characters", () => {
+      assert.strictEqual(hasHiddenCharacters("plain\t\r\n text 😀"), false)
+      assert.strictEqual(hasHiddenCharacters("before\x00after"), true)
+      assert.strictEqual(hasHiddenCharacters("a\x7fb"), true)
+      assert.strictEqual(hasHiddenCharacters("\uFEFFcsv"), true)
+      assert.strictEqual(hasHiddenCharacters("a\u200Bb"), true)
     })
   })
 })

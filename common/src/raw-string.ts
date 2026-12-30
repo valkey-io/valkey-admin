@@ -10,13 +10,41 @@ const BYTE_TO_ESCAPE: Record<number, string> = { 0x0a: "\\n", 0x0d: "\\r", 0x09:
 const encoder = new TextEncoder()
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 
-/** Escapes `\` and ASCII control characters; all other text, including non-ASCII, is kept as-is. */
+/** Returns true if `code` is an invisible ASCII control (excluding \t, \n, \r) or invisible Unicode formatting char. */
+export function isHiddenCharacterCode(code: number): boolean {
+  if ((code >= 0x00 && code <= 0x08) || code === 0x0b || code === 0x0c || (code >= 0x0e && code <= 0x1f) || code === 0x7f) {
+    return true
+  }
+  return (
+    code === 0x00ad ||
+    code === 0x034f ||
+    code === 0x061c ||
+    code === 0x180e ||
+    (code >= 0x200b && code <= 0x200f) ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2060 && code <= 0x2064) ||
+    (code >= 0x2066 && code <= 0x206f) ||
+    code === 0xfeff
+  )
+}
+
+/** Returns true when `value` contains ASCII control chars (except \t/\n/\r) or invisible Unicode characters. */
+export function hasHiddenCharacters(value: string): boolean {
+  for (const c of value) {
+    const code = c.codePointAt(0)!
+    if (isHiddenCharacterCode(code)) return true
+  }
+  return false
+}
+
+/** Escapes `\`, ASCII control characters, and invisible Unicode characters; all other text is kept as-is. */
 export function encodeRawString(value: string): string {
   let out = ""
   for (const c of value) {
-    const code = c.charCodeAt(0)
+    const code = c.codePointAt(0)!
     if (code in BYTE_TO_ESCAPE) out += BYTE_TO_ESCAPE[code]
     else if (code < 0x20 || code === 0x7f) out += "\\x" + code.toString(16).padStart(2, "0")
+    else if (isHiddenCharacterCode(code)) out += `\\u{${code.toString(16)}}`
     else out += c
   }
   return out
@@ -37,8 +65,8 @@ export function escapeRawInsertion(before: string, text: string): string {
       run++
       continue
     }
-    const code = c.charCodeAt(0)
-    if (code < 0x20 || code === 0x7f) {
+    const code = c.codePointAt(0)!
+    if (code < 0x20 || code === 0x7f || isHiddenCharacterCode(code)) {
       if (run % 2 === 1) out += "\\"
       out += encodeRawString(c)
     } else {
@@ -77,6 +105,18 @@ export function decodeRawString(text: string): RawDecodeResult {
       }
       bytes.push(parseInt(text.slice(i + 2, i + 4), 16))
       i += 4
+    } else if (next === "u" && text[i + 2] === "{") {
+      const closeIdx = text.indexOf("}", i + 3)
+      const hex = closeIdx === -1 ? "" : text.slice(i + 3, closeIdx)
+      if (!hex || hex.length > 6 || !/^[0-9a-fA-F]+$/.test(hex)) {
+        return { ok: false, error: "\\u{...} must contain 1 to 6 hex digits", index: i }
+      }
+      const cp = parseInt(hex, 16)
+      if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+        return { ok: false, error: "Invalid Unicode code point in \\u{...}", index: i }
+      }
+      for (const b of encoder.encode(String.fromCodePoint(cp))) bytes.push(b)
+      i = closeIdx + 1
     } else if (next !== undefined && next in ESCAPE_TO_BYTE) {
       bytes.push(ESCAPE_TO_BYTE[next])
       i += 2
