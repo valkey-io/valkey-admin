@@ -64,12 +64,13 @@ describe("memory and cpu ranges", () => {
     client, isCluster: true, nodeDir: (nodeId) => path.join(dataDir, nodeId), nodeMeta: () => undefined,
     retentionStart: () => Date.now() - 30 * DAY, cfg,
   })
-  // The largest and smallest Date values, a value past them, and a range that ends before it starts.
+  // The smallest and largest Date values, values past them, and a range that ends before it starts.
   const ranges = [
     { since: "-8640000000000000", until: "8640000000000000" },
     { since: "0", until: "9000000000000000" },
     { until: "9000000000000000" },
     { since: "9000000000000000" },
+    { since: "8640000000000000", until: "0" },
   ]
 
   it("keeps since and until inside the retention window, so a large range does not run out of heap", async () => {
@@ -88,6 +89,10 @@ describe("memory and cpu ranges", () => {
       await expect(windowData().memory({ target: TARGET, query }), JSON.stringify(query)).resolves.toBeDefined()
       await expect(windowData().cpu({ target: TARGET, query }), JSON.stringify(query)).resolves.toBeDefined()
     }
+    // After the clamp, `since` is now and `until` is the start of the window, so no row matches.
+    const reversed = ranges.at(-1)
+    expect((await windowData().memory({ target: TARGET, query: reversed })).allocated_bytes.series).toEqual([])
+    expect(await windowData().cpu({ target: TARGET, query: reversed })).toEqual([])
   })
 })
 
