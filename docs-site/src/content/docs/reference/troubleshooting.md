@@ -113,7 +113,7 @@ The key browser and the distribution chart use separate sampling passes, so thei
 
 ## Saving a list shows "The list changed after it was loaded"
 
-Another client changed the list after the Key Browser showed the elements that you edited. An element that you edited or deleted now holds a different value or binary data, or the list got shorter than its index. The indexes no longer name the rows that you picked, so the server saved nothing.
+Another client changed the list after the Key Browser showed the elements that you edited. An element that you edited or deleted now holds a different value, an element that you deleted now holds binary data, or the list got shorter than one of the indexes. The indexes no longer name the rows that you picked, so the server saved nothing. If an element that you edited now holds binary data, the error is "Elements at index … hold binary data and cannot be edited as text" instead.
 
 **Fix:** Reload the key and make the edit again. If other clients write to the list continuously, for example a queue, stop those clients first, then reload the key and edit it. Commands in **Send Command** do not have this check: `LSET` writes by index, so it can overwrite another row if the list changes, and `LREM` removes by value, so with duplicate values it can remove another row than the one you picked. See [Saving List Edits](/features/key-browser/#saving-list-edits).
 
