@@ -58,6 +58,39 @@ beforeEach(() => {
 
 afterEach(() => fs.rmSync(dataDir, { recursive: true, force: true }))
 
+describe("memory and cpu ranges", () => {
+  const DAY = 86400000
+  const windowData = () => makeNodeData({
+    client, isCluster: true, nodeDir: (nodeId) => path.join(dataDir, nodeId), nodeMeta: () => undefined,
+    retentionStart: () => Date.now() - 30 * DAY, cfg,
+  })
+  // The largest and smallest Date values, a value past them, and a range that ends before it starts.
+  const ranges = [
+    { since: "-8640000000000000", until: "8640000000000000" },
+    { since: "0", until: "9000000000000000" },
+    { until: "9000000000000000" },
+    { since: "9000000000000000" },
+  ]
+
+  it("keeps since and until inside the retention window, so a large range does not run out of heap", async () => {
+    const now = Date.now()
+    writeRows("memory", [{ ts: now - 1000, metric: "used_memory", value: 100 }])
+    writeRows("cpu", [
+      { ts: now - 2000, metric: "used_cpu_user", value: 1 }, { ts: now - 2000, metric: "used_cpu_sys", value: 1 },
+      { ts: now - 1000, metric: "used_cpu_user", value: 2 }, { ts: now - 1000, metric: "used_cpu_sys", value: 2 },
+    ])
+    for (const query of ranges.slice(0, 2)) {
+      const memory = await windowData().memory({ target: TARGET, query })
+      expect(memory.allocated_bytes.series, JSON.stringify(query)).toEqual([{ timestamp: now - 1000, value: 100 }])
+      expect(await windowData().cpu({ target: TARGET, query }), JSON.stringify(query)).toHaveLength(1)
+    }
+    for (const query of ranges.slice(2)) {
+      await expect(windowData().memory({ target: TARGET, query }), JSON.stringify(query)).resolves.toBeDefined()
+      await expect(windowData().cpu({ target: TARGET, query }), JSON.stringify(query)).resolves.toBeDefined()
+    }
+  })
+})
+
 describe("big keys from stored scans", () => {
   it("returns the latest scan of the database, and sends no command to Valkey", async () => {
     const now = Date.now()
