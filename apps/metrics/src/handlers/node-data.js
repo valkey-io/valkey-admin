@@ -31,12 +31,14 @@ import { getDashboardInfo } from "./info-handler.js"
 export const makeNodeData = ({ client, clientOf = async () => client, isCluster, nodeDir, nodeMeta, monitorState, retentionStart, cfg }) => {
   const routeOf = ({ host, port }) => (isCluster ? { type: "routeByAddress", host, port } : undefined)
 
-  // `since` and `until` stay inside the retention window.
+  // `since` and `until` stay inside the retention window, from `retentionStart()` to now.
+  // No row is outside the window. Without the upper limit, a large `until` makes
+  // the streamer build one Date for each day, and the collector runs out of heap.
   const window = (query) => {
     const oldest = retentionStart()
-    const since = query.since === undefined ? undefined : Math.max(query.since, oldest)
-    const until = query.until === undefined ? undefined : Math.max(query.until, oldest)
-    return { since, until }
+    const newest = Date.now()
+    const clamp = (ts) => (ts === undefined ? undefined : Math.min(Math.max(ts, oldest), newest))
+    return { since: clamp(query.since), until: clamp(query.until) }
   }
 
   const memory = async ({ target, query }) => {
