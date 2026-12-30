@@ -3,6 +3,31 @@ title: Troubleshooting
 description: Common issues and solutions for Valkey Admin
 ---
 
+## The desktop app quits at startup
+
+The desktop app quits when its server cannot start, and when its server stops while the app runs. Then the window cannot connect to another process on the server's port. The app shows no message, so read the server log to find the reason. Start the app from a terminal, and read the last lines:
+
+```sh
+# macOS
+"/Applications/Valkey Admin.app/Contents/MacOS/Valkey Admin"
+
+# Linux (AppImage)
+./Valkey-Admin.AppImage
+```
+
+**`Could not listen on 127.0.0.1:8080: EADDRINUSE`.** Another process holds the port. The desktop app always runs its server on `127.0.0.1:8080`, and it cannot use another port. A program that uses port 8080 can cause this, for example a Valkey Admin Docker container started with `-p 8080:8080`.
+
+**Fix:** Find the process that holds the port, and stop it or move it to another port. Then start the app again.
+
+1. Check if the port is held. These commands do not need `sudo`:
+   - macOS: `netstat -anv -p tcp | grep '\.8080 .*LISTEN'`
+   - Linux: `ss -ltn 'sport = :8080'`
+2. Find the process: `sudo lsof -nP -iTCP:8080 -sTCP:LISTEN`. Without `sudo`, `lsof` does not show the processes of other users, so an empty result does not prove that the port is free.
+
+**`The collector file … is not valid`.** The server checks the collector file before it listens. Correct the file, and start the app again. The message names the entry and the field. See [Collectors](/configuration/collectors/).
+
+---
+
 ## Valkey Admin is crashing or unresponsive with a large cluster
 
 Valkey Admin runs one collector process for each entry of the collector file, in the same container as the server. A collector of a large cluster, or a long MONITOR run on a busy cluster, needs more memory. If the container does not have enough memory, the app is killed (OOM) and becomes unresponsive.
