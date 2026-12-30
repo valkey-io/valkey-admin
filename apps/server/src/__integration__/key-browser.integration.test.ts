@@ -170,3 +170,89 @@ describe("integration / key browser / set edits", async () => {
     assert.ok(ttl > 0, `expected the key to keep its TTL, got ${ttl}`)
   })
 })
+
+describe("integration / key browser / list edits", async () => {
+  const ws = await WsClient.connect(WS_URL)
+  const connectionDetails = defaultConnectionDetails()
+  const connectionId = buildConnectionId(connectionDetails.host, connectionDetails.port, 0)
+  const createdKeys: string[] = []
+
+  before(async () => {
+    ws.send({ type: VALKEY.CONNECTION.connectPending, payload: { connectionId, connectionDetails } })
+    await ws.waitFor(VALKEY.CONNECTION.clusterConnectFulfilled, 30000)
+  })
+
+  after(async () => {
+    for (const key of createdKeys) {
+      ws.send({ type: VALKEY.KEYS.deleteKeyRequested, payload: { connectionId, key } })
+    }
+    await ws.close()
+  })
+
+  const createList = async (values: string[]) => {
+    const key = `it:${randomUUID()}:list`
+    createdKeys.push(key)
+    ws.send({ type: VALKEY.KEYS.addKeyRequested, payload: { connectionId, key, keyType: "list", values } })
+    await ws.waitFor(VALKEY.KEYS.addKeyFulfilled, 10000)
+    return key
+  }
+
+  // Runs a command as another client would, between the editor's load and its save.
+  const runCommand = async (command: string) => {
+    ws.send({ type: VALKEY.COMMAND.sendRequested, payload: { connectionId, command } })
+    await ws.waitFor(VALKEY.COMMAND.sendFulfilled, 10000)
+  }
+
+  const readList = async (key: string) => {
+    ws.send({ type: VALKEY.KEYS.getKeyTypeRequested, payload: { connectionId, key } })
+    const msg = await ws.waitFor(VALKEY.KEYS.getKeyTypeFulfilled, 10000)
+    return msg.payload?.elements as string[]
+  }
+
+  const saveListEdit = (key: string, edit: {
+    listUpdates?: { index: number; oldValue: string; value: string }[]
+    deletedListItems?: { index: number; value: string }[]
+    newListItems?: string[]
+  }) => ws.send({ type: VALKEY.KEYS.updateKeyRequested, payload: { connectionId, key, keyType: "list", ...edit } })
+
+  it("edits, deletes duplicates by index and appends in one save", async () => {
+    const key = await createList(["x", "a", "b", "a", "c"])
+
+    saveListEdit(key, {
+      listUpdates: [{ index: 0, oldValue: "x", value: "a" }, { index: 4, oldValue: "c", value: "d" }],
+      deletedListItems: [{ index: 1, value: "a" }, { index: 3, value: "a" }],
+      newListItems: ["e"],
+    })
+    const msg = await ws.waitFor(VALKEY.KEYS.updateKeyFulfilled, 10000)
+
+    assert.deepEqual(msg.payload?.key?.elements, ["a", "b", "d", "e"])
+  })
+
+  it("refuses the save and leaves the list unchanged when another client pushed to the head", async () => {
+    const key = await createList(["a", "b", "c", "d"])
+    await runCommand(`LPUSH ${key} n`)
+
+    saveListEdit(key, {
+      listUpdates: [{ index: 2, oldValue: "c", value: "z" }],
+      deletedListItems: [{ index: 0, value: "a" }],
+    })
+    const msg = await ws.waitFor(VALKEY.KEYS.updateKeyFailed, 10000)
+
+    assert.match(msg.payload?.error, /^The list changed after it was loaded/)
+    assert.deepEqual(await readList(key), ["n", "a", "b", "c", "d"])
+  })
+
+  it("refuses the save and leaves the list unchanged when the list got shorter", async () => {
+    const key = await createList(["a", "b", "c"])
+    await runCommand(`LPOP ${key}`)
+
+    saveListEdit(key, {
+      listUpdates: [{ index: 2, oldValue: "c", value: "z" }],
+      deletedListItems: [{ index: 0, value: "a" }],
+    })
+    const msg = await ws.waitFor(VALKEY.KEYS.updateKeyFailed, 10000)
+
+    assert.match(msg.payload?.error, /^The list changed after it was loaded/)
+    assert.deepEqual(await readList(key), ["b", "c"])
+  })
+})

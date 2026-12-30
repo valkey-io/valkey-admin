@@ -1075,7 +1075,7 @@ describe("updateKey", () => {
         connectionId: "conn-123",
         key: "mylist",
         keyType: "list",
-        listUpdates: [{ index: 0, value: "a" }, { index: 1, value: "b" }],
+        listUpdates: [{ index: 0, oldValue: "text", value: "a" }, { index: 1, oldValue: "\\x80\\x00", value: "b" }],
       })
 
       const failed = getMessageOfType(messages, VALKEY.KEYS.updateKeyFailed)
@@ -1101,7 +1101,10 @@ describe("updateKey", () => {
       }
       const client = {
         customCommand: mock.fn(async (cmd: string[]) => {
-          if (cmd[0] === "LINDEX") return Buffer.from(list[Number(cmd[2])])
+          if (cmd[0] === "LINDEX") {
+            const index = Number(cmd[2])
+            return index < list.length ? Buffer.from(list[index]) : null
+          }
           if (cmd[0] === "TYPE") return "list"
           if (cmd[0] === "LLEN") return list.length
           if (cmd[0] === "LRANGE") return list.map((element) => Buffer.from(element))
@@ -1126,7 +1129,7 @@ describe("updateKey", () => {
         connectionId: "conn-123",
         key: "mylist",
         keyType: "list",
-        listUpdates: [{ index: 0, value: "b" }],
+        listUpdates: [{ index: 0, oldValue: "x", value: "b" }],
         deletedListItems: [{ index: 2, value: "b" }],
       })
 
@@ -1145,13 +1148,115 @@ describe("updateKey", () => {
         connectionId: "conn-123",
         key: "mylist",
         keyType: "list",
-        listUpdates: [{ index: 0, value: "a" }, { index: 4, value: "d" }],
+        listUpdates: [{ index: 0, oldValue: "x", value: "a" }, { index: 4, oldValue: "c", value: "d" }],
         deletedListItems: [{ index: 1, value: "a" }, { index: 3, value: "a" }],
         newListItems: ["e"],
       })
 
       assert.deepStrictEqual(list, ["a", "b", "d", "e"])
     })
+
+    // Each case loads the list, lets another client change it before the save, and expects no write.
+    const staleCases: {
+      name: string
+      loaded: string[]
+      current: string[]
+      listUpdates?: { index: number; oldValue: string; value: string }[]
+      deletedListItems?: { index: number; value: string }[]
+      error: RegExp
+    }[] = [
+      {
+        name: "the list grew at the head (LPUSH)",
+        loaded: ["a", "b", "c"],
+        current: ["n", "a", "b", "c"],
+        listUpdates: [{ index: 2, oldValue: "c", value: "z" }],
+        deletedListItems: [{ index: 0, value: "a" }],
+        error: /index 2, 0\)/,
+      },
+      {
+        name: "the list rotated with the same length (LPOP + RPUSH)",
+        loaded: ["a", "b", "c"],
+        current: ["b", "c", "d"],
+        listUpdates: [{ index: 1, oldValue: "b", value: "B" }],
+        error: /index 1\)/,
+      },
+      {
+        name: "another client set the edited element (LSET)",
+        loaded: ["a", "b"],
+        current: ["a", "other"],
+        listUpdates: [{ index: 1, oldValue: "b", value: "mine" }],
+        error: /index 1\)/,
+      },
+      {
+        name: "the list got shorter than a deleted index",
+        loaded: ["a", "b", "c"],
+        current: ["b", "c"],
+        listUpdates: [{ index: 0, oldValue: "a", value: "A" }],
+        deletedListItems: [{ index: 2, value: "c" }],
+        error: /index 0, 2\)/,
+      },
+    ]
+
+    for (const { name, current, listUpdates, deletedListItems, error } of staleCases) {
+      it(`refuses the save and writes nothing when ${name}`, async () => {
+        const { client, list } = createListClient(current)
+        const { mockWs: ws, messages } = createMockWs()
+
+        await updateKey(client as any, ws as any, {
+          connectionId: "conn-123",
+          key: "mylist",
+          keyType: "list",
+          listUpdates,
+          deletedListItems,
+          newListItems: ["appended"],
+          ttl: 60,
+        })
+
+        const failed = getMessageOfType(messages, VALKEY.KEYS.updateKeyFailed)
+        assert.match(failed.payload.error, /^The list changed after it was loaded/)
+        assert.match(failed.payload.error, error)
+        assert.strictEqual(client.exec.mock.calls.length, 0)
+        assert.deepStrictEqual(list, current)
+      })
+    }
+
+    it("saves when another client changed only elements the save does not touch", async () => {
+      const { client, list } = createListClient(["a", "b", "other"])
+
+      await updateKey(client as any, mockWs, {
+        connectionId: "conn-123",
+        key: "mylist",
+        keyType: "list",
+        listUpdates: [{ index: 0, oldValue: "a", value: "A" }],
+        deletedListItems: [{ index: 1, value: "b" }],
+      })
+
+      assert.deepStrictEqual(list, ["A", "other"])
+    })
+
+    for (const [name, listUpdates] of [
+      ["a list update has no old value", [{ index: 0, value: "A" }]],
+      ["an index is negative", [{ index: -1, oldValue: "c", value: "C" }]],
+      ["an index is not an integer", [{ index: 0.5, oldValue: "a", value: "A" }]],
+    ] as const) {
+      it(`rejects the save before any read when ${name}`, async () => {
+        const { client, list } = createListClient(["a", "b", "c"])
+        const { mockWs: ws, messages } = createMockWs()
+
+        await updateKey(client as any, ws as any, {
+          connectionId: "conn-123",
+          key: "mylist",
+          keyType: "list",
+          listUpdates: listUpdates as any,
+        })
+
+        const failed = getMessageOfType(messages, VALKEY.KEYS.updateKeyFailed)
+        assert.match(failed.payload.error, /needs a non-negative index and the element's loaded value/)
+        assert.strictEqual(client.customCommand.mock.calls.length, 0)
+        assert.strictEqual(client.exec.mock.calls.length, 0)
+        assert.deepStrictEqual(list, ["a", "b", "c"])
+      })
+    }
   })
 })
 

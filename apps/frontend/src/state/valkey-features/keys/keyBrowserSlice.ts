@@ -238,7 +238,7 @@ const keyBrowserSlice = createSlice({
         value?: string;
         fields?: { field: string; value: string }[];
         deletedHashFields?: string[];
-        listUpdates?: { index: number; value: string }[];
+        listUpdates?: { index: number; oldValue: string; value: string }[];
         deletedListItems?: { index: number; value: string }[];
         setUpdates?: { oldValue: string; newValue: string }[];
         deletedSetItems?: string[];

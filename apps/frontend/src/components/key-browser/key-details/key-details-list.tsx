@@ -67,6 +67,7 @@ export default function KeyDetailsList(
     const listUpdates = editedListValues
       .map((value, index) => ({
         index,
+        oldValue: selectedKeyInfo.elements[index],
         value,
       }))
       .filter((update, index) =>

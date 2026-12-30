@@ -1099,26 +1099,41 @@ async function updateHashKey(
 
 /**
  * Sets, removes and appends list elements in one batch, then applies a new TTL if given.
- * Refuses updates to elements that currently hold binary data, since saving the escaped text would corrupt them.
+ * Before the batch, it reads every element that the save updates or deletes, and refuses the save when one of them
+ * no longer holds the value the editor loaded: another client changed the list, so the indexes no longer name the
+ * rows the user picked. It also refuses updates to elements that hold binary data, since saving the escaped text
+ * would corrupt them. A change between these reads and EXEC is not detected.
  * Deletes go by index: each deleted element is first overwritten with a unique placeholder, then every
  * placeholder is removed with one LREM. Removing by value could hit an earlier copy of the same value instead.
  */
 async function updateListKey(
   client: GlideClient | GlideClusterClient,
   key: string,
-  updates: { index: number; value: string }[],
+  updates: { index: number; oldValue: string; value: string }[],
   ttl?: number,
   deletedListItems?: { index: number; value: string }[],
   newListItems?: string[],
 ) {
-  if (updates && updates.length > 0) {
-    const current = await Promise.all(updates.map(({ index }) =>
-      client.customCommand(["LINDEX", key, index.toString()], { decoder: Decoder.Bytes }),
-    ))
-    const binary = updates.filter((_, i) => current[i] != null && decodeToStringValue(current[i]).isBinary)
-    if (binary.length > 0) {
-      throw new Error(`Elements at index ${binary.map(({ index }) => index).join(", ")} hold binary data and cannot be edited as text.`)
-    }
+  const touched = [
+    ...updates.map(({ index, oldValue }) => ({ index, expected: oldValue, isUpdate: true })),
+    ...(deletedListItems ?? []).map(({ index, value }) => ({ index, expected: value, isUpdate: false })),
+  ]
+  if (touched.some(({ index, expected }) => !Number.isSafeInteger(index) || index < 0 || typeof expected !== "string")) {
+    throw new Error("Each list update and delete needs a non-negative index and the element's loaded value.")
+  }
+
+  const current = await Promise.all(touched.map(({ index }) =>
+    client.customCommand(["LINDEX", key, index.toString()], { decoder: Decoder.Bytes }),
+  ))
+  const decoded = current.map((raw) => raw == null ? null : decodeToStringValue(raw))
+  const binary = touched.filter(({ isUpdate }, i) => isUpdate && decoded[i]?.isBinary)
+  if (binary.length > 0) {
+    throw new Error(`Elements at index ${binary.map(({ index }) => index).join(", ")} hold binary data and cannot be edited as text.`)
+  }
+  const changed = touched.filter(({ expected }, i) => decoded[i]?.value !== expected)
+  if (changed.length > 0) {
+    const indexes = [...new Set(changed.map(({ index }) => index))].join(", ")
+    throw new Error(`The list changed after it was loaded (elements at index ${indexes}). Nothing was saved. Reload the key and edit it again.`)
   }
 
   const batch = client instanceof GlideClusterClient ? new ClusterBatch(true) : new Batch(true)
@@ -1226,7 +1241,7 @@ export async function updateKey(
     value?: string; // for string type
     fields?: { field: string; value: string }[]; // for hash type
     deletedHashFields?: string[]; // for hash type - fields to delete
-    listUpdates?: { index: number; value: string }[]; // for list type
+    listUpdates?: { index: number; oldValue: string; value: string }[]; // for list type
     deletedListItems?: { index: number; value: string }[]; // for list type - items to delete
     newListItems?: string[]; // for list type - new items to add
     setUpdates?: { oldValue: string; newValue: string }[]; // for set type

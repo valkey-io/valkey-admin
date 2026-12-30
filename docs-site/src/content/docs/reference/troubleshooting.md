@@ -111,6 +111,14 @@ The key browser and the distribution chart use separate sampling passes, so thei
 
 ---
 
+## Saving a list shows "The list changed after it was loaded"
+
+Another client changed the list after the Key Browser loaded it. The change hit an element that you edited or deleted, or it added or removed elements before one of them, so the indexes no longer name the rows that you picked. The server saved nothing.
+
+**Fix:** Reload the key and make the edit again. If other clients write the list all the time, for example a queue, edit it with a command such as `LSET` or `LREM` in **Send Command**. See [Saving List Edits](/features/key-browser/#saving-list-edits).
+
+---
+
 ## Connection rejected: `Invalid Database_Index: must be a non-negative integer`
 
 The server rejected the connection because the `db` field on the connection payload wasn't a non-negative integer. This typically means a hand-edited or programmatically built payload sent something like `db: -1`, `db: 1.5`, `db: NaN`, `db: "0"`, or `db: null`. Valid values are `0`, `1`, `2`, … up to `databases - 1`.

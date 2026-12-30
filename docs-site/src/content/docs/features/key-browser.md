@@ -76,6 +76,12 @@ To change binary data, use a client that can send raw bytes, such as `valkey-cli
 - **Update Value**: Modify existing key values
 - **Add Fields**: Insert new hash fields or list elements
 
+#### Saving List Edits
+
+List edits address elements by index. When you save, the server reads each element that you edited or deleted, and compares it with the value that the editor loaded. If another client changed one of these elements, or added or removed elements before them, the server saves nothing and shows "The list changed after it was loaded", with the indexes. Reload the key and edit it again. Changes to elements that you did not edit or delete do not stop the save.
+
+When the checks pass, the server writes the edits, the deletes and the new elements in one `MULTI` transaction. A change by another client in the short time between the checks and the transaction is not detected.
+
 #### Line Breaks and Raw Mode in String Values
 
 Saving a string value keeps its line breaks. If you save without changing anything, nothing is written to the key. In normal editing, line breaks you type or paste use the value's line break style; Raw editing keeps pasted line breaks as they are (see below).
