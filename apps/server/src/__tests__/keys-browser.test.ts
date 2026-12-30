@@ -1220,6 +1220,26 @@ describe("updateKey", () => {
       })
     }
 
+    it("refuses to delete an element that another client replaced with bytes that read like the loaded text", async () => {
+      // The editor loaded the 4-character text "\x80"; the byte 0x80 is shown as the same escaped text.
+      const { client, list } = createListClient(["a", "b"])
+      client.customCommand.mock.mockImplementation(async (cmd: string[]) =>
+        cmd[0] === "LINDEX" && cmd[2] === "1" ? Buffer.from([0x80]) : Buffer.from(list[Number(cmd[2])]),
+      )
+      const { mockWs: ws, messages } = createMockWs()
+
+      await updateKey(client as any, ws as any, {
+        connectionId: "conn-123",
+        key: "mylist",
+        keyType: "list",
+        deletedListItems: [{ index: 1, value: "\\x80" }],
+      })
+
+      const failed = getMessageOfType(messages, VALKEY.KEYS.updateKeyFailed)
+      assert.match(failed.payload.error, /^The list changed after it was loaded \(elements at index 1\)/)
+      assert.strictEqual(client.exec.mock.calls.length, 0)
+    })
+
     it("saves when another client changed only elements the save does not touch", async () => {
       const { client, list } = createListClient(["a", "b", "other"])
 

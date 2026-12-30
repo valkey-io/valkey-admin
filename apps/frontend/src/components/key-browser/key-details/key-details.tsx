@@ -198,6 +198,7 @@ export default function KeyDetails({ selectedKey, selectedKeyInfo, connectionId,
                   {selectedKeyInfo.type === "list" && (
                     <KeyDetailsList
                       connectionId={connectionId}
+                      key={`${connectionId}:${selectedKey}`}
                       readOnly={readOnly}
                       selectedKey={selectedKey}
                       selectedKeyInfo={selectedKeyInfo}

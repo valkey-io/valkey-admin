@@ -1101,8 +1101,9 @@ async function updateHashKey(
  * Sets, removes and appends list elements in one batch, then applies a new TTL if given.
  * Before the batch, it reads every element that the save updates or deletes, and refuses the save when one of them
  * no longer holds the value the editor loaded: another client changed the list, so the indexes no longer name the
- * rows the user picked. It also refuses updates to elements that hold binary data, since saving the escaped text
- * would corrupt them. A change between these reads and EXEC is not detected.
+ * rows the user picked. An element that holds binary data now also counts as changed, because the editor never
+ * deletes one and its escaped text can equal the loaded text. Updates to binary elements get their own error, since
+ * saving the escaped text would corrupt them. A change between these reads and EXEC is not detected.
  * Deletes go by index: each deleted element is first overwritten with a unique placeholder, then every
  * placeholder is removed with one LREM. Removing by value could hit an earlier copy of the same value instead.
  */
@@ -1130,7 +1131,12 @@ async function updateListKey(
   if (binary.length > 0) {
     throw new Error(`Elements at index ${binary.map(({ index }) => index).join(", ")} hold binary data and cannot be edited as text.`)
   }
-  const changed = touched.filter(({ expected }, i) => decoded[i]?.value !== expected)
+  // The editor shows binary bytes escaped, so the text "\x80" and the byte 0x80 look the same. The editor never
+  // edits or deletes a binary element, so an element that is binary now has changed since the load.
+  const changed = touched.filter(({ expected }, i) => {
+    const element = decoded[i]
+    return element == null || element.isBinary || element.value !== expected
+  })
   if (changed.length > 0) {
     const indexes = [...new Set(changed.map(({ index }) => index))].join(", ")
     throw new Error(`The list changed after it was loaded (elements at index ${indexes}). Nothing was saved. Reload the key and edit it again.`)

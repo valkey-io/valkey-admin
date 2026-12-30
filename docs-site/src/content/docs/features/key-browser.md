@@ -78,7 +78,17 @@ To change binary data, use a client that can send raw bytes, such as `valkey-cli
 
 #### Saving List Edits
 
-List edits address elements by index. When you save, the server reads each element that you edited or deleted, and compares it with the value that the editor loaded. If another client changed one of these elements, or added or removed elements before them, the server saves nothing and shows "The list changed after it was loaded", with the indexes. Reload the key and edit it again. Changes to elements that you did not edit or delete do not stop the save.
+List edits address elements by index. When you save, the server reads the element at each index that you edited or deleted, and compares it with the value that the editor showed when you clicked **Edit**. The server saves nothing and shows "The list changed after it was loaded", with the indexes, when one of these elements:
+
+- holds a different value
+- holds binary data
+- no longer exists, because the list got shorter
+
+Reload the key and edit it again. Changes to elements that you did not edit or delete do not stop the save.
+
+The check compares values, not rows. If another client adds or removes elements before an index, and the element that moves to that index has the same value, the save goes through. For example, you load `[a, a, b]` and delete index 1, and another client pushes `a` to the head. Index 1 still holds `a`, so the server deletes it.
+
+A refresh during an edit does not change the rows that you edit or the values that the save sends. The editor keeps the elements from the time you clicked **Edit**.
 
 When the checks pass, the server writes the edits, the deletes and the new elements in one `MULTI` transaction. A change by another client in the short time between the checks and the transaction is not detected.
 
