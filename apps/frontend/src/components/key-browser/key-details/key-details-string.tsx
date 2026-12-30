@@ -133,7 +133,7 @@ export default function KeyDetailsString(
               <div className="flex items-center justify-end gap-2">
                 {hasHiddenChars && (
                   <CustomTooltip content={hiddenCharsHint}>
-                    <span className="text-xs text-amber-600 dark:text-amber-400 whitespace-nowrap font-medium" tabIndex={0}>
+                    <span className="text-xs text-foreground dark:text-amber-400 whitespace-nowrap font-medium" tabIndex={0}>
                       Hidden characters
                       <span className="sr-only">. {hiddenCharsHint}</span>
                     </span>
