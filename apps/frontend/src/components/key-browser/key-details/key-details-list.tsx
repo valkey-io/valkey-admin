@@ -35,31 +35,35 @@ interface NewItem {
 
 /**
  * Shows and edits a list's elements; binary elements are badged and read-only.
+ * An edit works on a copy of the elements taken when it starts, so a refresh during the edit does not change the
+ * rows on screen or the loaded values that the save sends for the server's check.
  */
 export default function KeyDetailsList(
   { selectedKey, selectedKeyInfo, connectionId, readOnly = false }: KeyDetailsListProps,
 ) {
   const dispatch = useAppDispatch()
-  const [isEditable, setIsEditable] = useState(false)
+  const [editBase, setEditBase] = useState<{ elements: string[]; binaryIndexes: Set<number> } | null>(null)
   const [editedListValues, setEditedListValues] = useState<string[]>([])
   const [deletedIndices, setDeletedIndices] = useState<Set<number>>(new Set())
   const [pendingDeleteIndex, setPendingDeleteIndex] = useState<number | null>(null)
   const [newItems, setNewItems] = useState<NewItem[]>([])
-  const binaryIndexes = new Set(selectedKeyInfo.binaryIndexes)
+  const isEditable = editBase !== null
+  const elements = editBase?.elements ?? selectedKeyInfo.elements
+  const binaryIndexes = editBase?.binaryIndexes ?? new Set(selectedKeyInfo.binaryIndexes)
 
   const handleEdit = () => {
     if (isEditable) {
       // Cancel edit
-      setIsEditable(false)
+      setEditBase(null)
       setEditedListValues([])
       setDeletedIndices(new Set())
       setNewItems([])
     } else {
       // Start editing
+      setEditBase({ elements: [...selectedKeyInfo.elements], binaryIndexes: new Set(selectedKeyInfo.binaryIndexes) })
       setEditedListValues([...selectedKeyInfo.elements])
       setDeletedIndices(new Set())
       setNewItems([])
-      setIsEditable(true)
     }
   }
 
@@ -67,16 +71,17 @@ export default function KeyDetailsList(
     const listUpdates = editedListValues
       .map((value, index) => ({
         index,
+        oldValue: elements[index],
         value,
       }))
       .filter((update, index) =>
         !deletedIndices.has(index) &&
-        update.value !== selectedKeyInfo.elements[index],
+        update.value !== elements[index],
       )
 
     const deletedListItems = Array.from(deletedIndices).map((index) => ({
       index,
-      value: selectedKeyInfo.elements[index],
+      value: elements[index],
     }))
 
     const newListItems = newItems
@@ -93,7 +98,7 @@ export default function KeyDetailsList(
       newListItems,
       count: selectedKeyInfo.elements.length + newListItems.length,
     }))
-    setIsEditable(false)
+    setEditBase(null)
     setEditedListValues([])
     setDeletedIndices(new Set())
     setNewItems([])
@@ -158,10 +163,10 @@ export default function KeyDetailsList(
         </div>
         {binaryIndexes.size > 0 && (
           <div className="px-4 pt-3">
-            <BinaryNotice count={binaryIndexes.size} noun="elements" total={selectedKeyInfo.elements.length} />
+            <BinaryNotice count={binaryIndexes.size} noun="elements" total={elements.length} />
           </div>
         )}
-        {selectedKeyInfo.elements
+        {elements
           .map((element: string, index: number) => ({ element, index }))
           .filter(({ index }) => !deletedIndices.has(index))
           .map(({ element, index }) => (

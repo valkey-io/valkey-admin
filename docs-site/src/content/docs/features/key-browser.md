@@ -76,6 +76,24 @@ To change binary data, use a client that can send raw bytes, such as `valkey-cli
 - **Update Value**: Modify existing key values
 - **Add Fields**: Insert new hash fields or list elements
 
+#### Saving List Edits
+
+List edits address elements by index. When you save, the server reads the element at each index that you edited or deleted, and compares it with the value that the editor showed when you clicked **Edit**. The server saves nothing and shows "The list changed after it was loaded", with the indexes, in these cases:
+
+- an element that you edited or deleted holds a different value
+- an element that you deleted holds binary data
+- an element that you edited or deleted no longer exists, because the list got shorter
+
+If an element that you edited now holds binary data, the server saves nothing and shows "Elements at index … hold binary data and cannot be edited as text".
+
+In both cases, reload the key and edit it again. Changes to elements that you did not edit or delete do not stop the save.
+
+The check compares values, not rows. If another client adds or removes elements before an index, and the element that moves to that index has the same value, the save goes through. For example, you load `[a, a, b]` and delete index 1, and another client pushes `a` to the head. Index 1 still holds `a`, so the server deletes it.
+
+A refresh during an edit does not change the rows that you edit or the values that the save sends. The editor keeps the elements from the time you clicked **Edit**. If the refreshed key list does not include the key, the details panel closes and the edit is lost. This occurs when you found the key with a search and the refresh scan does not reach it, or when another client deleted the key.
+
+When the checks pass, the server writes the edits, the deletes and the new elements in one `MULTI` transaction. A change by another client in the short time between the checks and the transaction is not detected.
+
 #### Line Breaks and Raw Mode in String Values
 
 Saving a string value keeps its line breaks. If you save without changing anything, nothing is written to the key. In normal editing, line breaks you type or paste use the value's line break style; Raw editing keeps pasted line breaks as they are (see below).
