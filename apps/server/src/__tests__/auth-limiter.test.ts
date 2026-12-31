@@ -127,7 +127,7 @@ describe("auth-limiter", () => {
     assert.strictEqual(createCalls, AUTH_FAILURE_LIMIT + 1, "another node has its own count")
   })
 
-  it(`rejects without contacting Valkey after ${AUTH_FAILURE_LIMIT} failures`, async () => {
+  it(`rejects without sending AUTH after ${AUTH_FAILURE_LIMIT} failures`, async () => {
     for (let i = 0; i < AUTH_FAILURE_LIMIT; i++) {
       await connect()
       assert.strictEqual(lastType(), VALKEY.CONNECTION.connectRejected)
@@ -135,7 +135,7 @@ describe("auth-limiter", () => {
     assert.strictEqual(createCalls, AUTH_FAILURE_LIMIT)
 
     await connect()
-    assert.strictEqual(createCalls, AUTH_FAILURE_LIMIT, "a locked key must not reach Valkey")
+    assert.strictEqual(createCalls, AUTH_FAILURE_LIMIT, "a locked key sends no AUTH")
     assert.strictEqual(lastType(), VALKEY.CONNECTION.connectRejected)
     assert.match(lastPayload().errorMessage, /Too many failed authentication attempts/)
   })

@@ -107,10 +107,11 @@ export type ClientEntry = {
   /** The database of the client. Unset means 0. The key gate of the access check reads it. */
   db?: number
   /**
-   * The address the client connects to (`clientAddressOf`): the address the
-   * AUTH probe proved, or the host name for verified TLS. A connect that
-   * proves another address does not reuse the client. Undefined only in test
-   * fixtures.
+   * The address the client connects to (`clientAddressOf`): the IP address
+   * that the AUTH probe proved, or the host name for verified TLS. A connect
+   * reuses the client only when it selects the same address, so with verified
+   * TLS the reuse depends on the host name and the certificate check, not on
+   * the IP address. Undefined only in test fixtures.
    */
   address?: { host: string; port: number }
 }
