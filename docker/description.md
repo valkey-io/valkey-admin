@@ -8,6 +8,7 @@
 
 
 ## Official releases
+[1.5.1](https://github.com/valkey-io/valkey-admin/blob/v1.5.1/docker/Dockerfile.app)
 [1.5.0](https://github.com/valkey-io/valkey-admin/blob/v1.5.0/docker/Dockerfile.app)
 [1.4.0](https://github.com/valkey-io/valkey-admin/blob/v1.4.0/docker/Dockerfile.app)
 [1.3.0](https://github.com/valkey-io/valkey-admin/blob/v1.3.0/docker/Dockerfile.app)
