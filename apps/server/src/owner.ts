@@ -106,6 +106,14 @@ export type ClientEntry = {
   valkeyUser?: string
   /** The database of the client. Unset means 0. The key gate of the access check reads it. */
   db?: number
+  /**
+   * The address the client connects to (`clientAddressOf`): the IP address
+   * that the AUTH probe proved, or the host name for verified TLS. A connect
+   * reuses the client only when it selects the same address, so with verified
+   * TLS the reuse depends on the host name and the certificate check, not on
+   * the IP address. Undefined only in test fixtures.
+   */
+  address?: { host: string; port: number }
 }
 
 /** All server state that belongs to one owner: one Valkey user on one deployment with one client profile. */

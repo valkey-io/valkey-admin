@@ -23,6 +23,7 @@ docker compose -f docker/docker-compose.test.yml down -v
 - **Failover tests:** `src/__integration__/failover/` holds tests that fail over a primary of the shared cluster. `npm run test:integration` does not run them. Run `npm run test:integration:failover` after the main suite, alone; each test fails back before it ends.
 
 - **Failed-connect AUTH check:** `auth-probe-retry.integration.test.ts` sends connects with a wrong password to the standalone node. It reads Valkey's `ACL LOG` for that user and fails if any AUTH attempt arrives in the 30 seconds after the rejections. This guards against a probe that keeps retrying AUTH, as a Glide probe does ([valkey-glide#3352](https://github.com/valkey-io/valkey-glide/issues/3352)).
+- **Failed-AUTH limit across host spellings:** `auth-limit-spellings.integration.test.ts` sends 10 wrong passwords to the standalone node through each of 6 spellings: the service name, the name in upper case, the container IP, and three other forms of that IP (`a.b.n`, one 32-bit number, hex octets). It fails if Valkey's `ACL LOG` shows more than 10 failed AUTH attempts for the user.
 
 ## Note
 
