@@ -32,7 +32,7 @@ services:
   valkey-admin:
     image: valkey/valkey-admin:latest
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       DEPLOYMENT_MODE: Web
     restart: unless-stopped
@@ -49,10 +49,19 @@ Open `http://localhost:8080` and add a connection to your Valkey instance throug
 :::caution[Publishing `8080` exposes an unauthenticated service]
 Valkey Admin Web mode has **no authentication** — anyone who can reach the published
 port can use it to access your Valkey instances. `-p 8080:8080` (and the compose
-`ports: "8080:8080"`) publishes it on **all** host interfaces.
+`ports: "8080:8080"`) publishes it on **all** host interfaces. The examples on this
+page use `127.0.0.1:8080:8080`, which publishes it on loopback only.
 
 - Keep it local: bind the published port to loopback with `-p 127.0.0.1:8080:8080`
   (or `ports: "127.0.0.1:8080:8080"`).
+- Do not trust a host firewall such as `ufw` to block a published port. On Linux,
+  Docker writes its own iptables rules for published ports, and traffic to the
+  container does not go through the `ufw` rules. See
+  [Packet filtering and firewalls](https://docs.docker.com/engine/network/packet-filtering-firewalls/).
+- Other containers on the same Docker network can reach the server whatever the
+  published address is.
+- The server logs a warning at startup when it listens on a non-loopback address
+  in Web mode and `VALKEY_ADMIN_ALLOWED_WS_ORIGINS` is not set.
 - Only publish on a routable interface if you have placed an authenticating proxy
   in front of it or otherwise restricted access. Treat external exposure as a
   deliberate decision.
@@ -116,7 +125,7 @@ services:
   valkey-admin:
     image: valkey/valkey-admin:latest
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       DEPLOYMENT_MODE: Web
       CONFIG_PATH: /app/custom-config.yml

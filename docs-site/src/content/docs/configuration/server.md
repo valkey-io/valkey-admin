@@ -60,6 +60,7 @@ Network interface the server binds to. Defaults to loopback (`127.0.0.1`) so an 
 - **Default:** `127.0.0.1` (loopback). `Dockerfile.app` sets `0.0.0.0`.
 - **Read in:** `apps/server/src/index.ts`
 - **Note:** The Docker image sets `SERVER_BIND_HOST=0.0.0.0` so published ports (`-p`) are reachable; bind the published port to loopback (`-p 127.0.0.1:8080:8080`) to keep it local.
+- **Note:** In Web mode, the server logs a warning at startup when it listens on an address that is not loopback (`localhost`, or an IP address in `127.0.0.0/8` or `::1`, in any spelling) and [`VALKEY_ADMIN_ALLOWED_WS_ORIGINS`](#valkey_admin_allowed_ws_origins) is not set. The server cannot see the host address that `docker run -p` publishes, so the Docker image logs this warning also when the port is published on loopback. Set the allowlist when an authenticating proxy is in front of the server.
 - **Note:** The desktop app ignores this variable. Its server always listens on `127.0.0.1:8080`, the address that its window connects to.
 
 ```bash

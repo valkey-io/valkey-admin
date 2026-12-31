@@ -164,6 +164,7 @@ Stop and remove them all with `./tools/build_run_all.sh down`. See [`tools/READM
 | Failover integration test | `npm run test:integration:failover --workspace=apps/server` | The compose stack | No |
 | Kubernetes example | `sh examples/k8s/e2e.sh` | `kind`, `kubectl`, and `docker` or `podman` (`KIND_EXPERIMENTAL_PROVIDER=podman`) | No |
 | Docs check | `sh scripts/check-collector-docs.sh` | Nothing | `docs-site.yml` |
+| Published port check | `sh scripts/test-check-published-ports.sh && sh scripts/check-published-ports.sh` | Nothing | `docs-site.yml` |
 
 The collector and server e2e tests skip when the test bed does not run. Set `COLLECTOR_E2E_REQUIRED=1` to make them fail in place of a skip. The test bed starts `valkey-server` processes with no container, so it needs `valkey-server` and `valkey-cli` 9.0 or later on `PATH`. See [`tools/collector-e2e/README.md`](./tools/collector-e2e/README.md).
 

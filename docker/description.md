@@ -38,10 +38,19 @@ Valkey Admin works with all versions of Valkey. Some features require newer vers
 ### Start Valkey Admin
 
 ```console
-$ docker run -d --name valkey-admin -p 8080:8080 valkey/valkey-admin
+$ docker run -d --name valkey-admin -p 127.0.0.1:8080:8080 valkey/valkey-admin
 ```
 
 Then open `http://localhost:8080` in your browser and connect to your Valkey instance.
+
+> **Warning: Web mode has no authentication.** Anyone who can reach the published port can use Valkey Admin to access your Valkey instances. The examples on this page publish the port on loopback only (`-p 127.0.0.1:8080:8080`). `-p 8080:8080` publishes it on **all** host interfaces.
+>
+> - Publish the port on a routable interface only when an authenticating proxy or a network rule controls access to it.
+> - Do not trust a host firewall such as `ufw` to block a published port. On Linux, Docker writes its own iptables rules for published ports, and these rules skip the `ufw` rules.
+> - Other containers on the same Docker network can reach the server whatever the published address is.
+> - If users open the UI through a DNS name, set `VALKEY_ADMIN_ALLOWED_WS_ORIGINS` to that origin.
+>
+> See [Docker Deployment](https://valkey-admin.valkey.io/deployment/docker/).
 
 ### Metrics collection
 
@@ -96,7 +105,7 @@ The server no longer reads `VALKEY_HOST`, `VALKEY_PORT`, `VALKEY_USERNAME`, `VAL
 The `settings` block of a collector entry sets the collection intervals and the data retention of that collector. Mount a custom `config.yml` to change the defaults of all collectors:
 
 ```console
-$ docker run -d --name valkey-admin -p 8080:8080 \
+$ docker run -d --name valkey-admin -p 127.0.0.1:8080:8080 \
   -e CONFIG_PATH=/config/config.yml \
   -v /path/to/your/config.yml:/config/config.yml:ro \
   valkey/valkey-admin

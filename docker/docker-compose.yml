@@ -4,7 +4,9 @@ services:
       context: ../
       dockerfile: ./docker/Dockerfile.app
     ports:
-      - "8080:8080"
+      # Web mode has no authentication. Remove 127.0.0.1 only when an
+      # authenticating proxy or a network rule controls access to the host.
+      - "127.0.0.1:8080:8080"
     environment:
       NODE_ENV: production
       KEY_VALUE_SIZE_LIMIT_BYTES: 2048

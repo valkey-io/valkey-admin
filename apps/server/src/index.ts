@@ -38,7 +38,12 @@ import { replyToRejectedAction } from "./action-rejected"
 import { Handler, ReduxAction, safeSend, unknownHandler, type WsActionMessage } from "./actions/utils"
 import { createMetricsOrchestratorRouter } from "./metrics-orchestrator"
 import { bindHttpServer } from "./server-listen"
-import { ALLOW_ANY_HOST_ENV, isAllowAnyHost, isAllowedWebSocketOrigin } from "./websocket-origin"
+import {
+  ALLOW_ANY_HOST_ENV,
+  isAllowAnyHost,
+  isAllowedWebSocketOrigin,
+  unauthenticatedExposureWarning
+} from "./websocket-origin"
 import { MCP_PATHS, proxyMcpRequest, startMcpServer, stopMcpServer } from "./mcp-process"
 import { CollectorFileError, loadConfiguredCollectors, startConfiguredCollectors, stopConfiguredCollectors } from "./collectors"
 import { allOwnerStates, findOwnerState } from "./owner"
@@ -227,6 +232,8 @@ bindHttpServer(server, {
   bindHost,
   onListening: () => {
     console.log(`Server running at http://${bindHost}:${port}`)
+    const exposureWarning = unauthenticatedExposureWarning(bindHost)
+    if (exposureWarning) console.warn(exposureWarning)
     if (isAllowAnyHost()) {
       console.warn(
         `WARNING: ${ALLOW_ANY_HOST_ENV} is set. The server accepts WebSocket upgrades from any Host header, `
