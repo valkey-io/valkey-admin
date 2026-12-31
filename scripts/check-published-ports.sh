@@ -3,31 +3,53 @@
 #
 # Web mode has no authentication. `docker run -p 8080:8080` and the compose
 # entry "8080:8080" publish the port on every host interface, so a user who
-# copies the example exposes the server. This script finds each mapping of
-# container port 8080 (the server port) and fails it unless its host address
-# is in 127.0.0.0/8 or is ::1. Other container ports, such as the ports of the
-# OTel Collector, are not checked.
+# copies the example exposes the server.
 #
-# It reads these mappings:
-# - The -p and --publish values of a `docker run`, `docker create`,
-#   `podman run` or `podman create` command, also on its continuation lines.
-#   It also reads -p=, --publish=, -p8080:8080 and combined flags such as -dp.
-#   -P and --publish-all fail, because they publish on all interfaces.
-# - The items of a compose `ports:` list, in the short syntax ("8080:8080",
-#   '8080', "8080:8080/tcp"), in the long syntax (target, published and
-#   host_ip keys) and in a flow list (ports: ["8080:8080"]).
-# Quotes and a /tcp, /udp or /sctp suffix are removed before the check. A
-# mapping with only a container port ("8080") publishes on a random host port
-# on all interfaces, so it fails too.
+# The check does not parse shell or YAML. It splits each line into words and
+# reports a line with a word that publishes container port 8080 (the server
+# port) on an address that is not loopback. Loopback is 127.0.0.0/8 or [::1].
+# A wrong report is safer than a missed one: when the check reports a line
+# that does not publish the port, add an allow comment (see below).
 #
-# Prose that names `-p 8080:8080` in backticks, for example in a warning, is
-# not a command and is allowed. A comment with "published-port-check: allow"
-# allows the next command or mapping that starts within 3 lines. Use it only
-# where a network rule controls access, and say which rule in the comment.
+# Before the split, the check:
+# - removes a CR at the end of the line, so CRLF files give the same result.
+# - in Markdown prose (not in a fenced code block), removes code spans, so
+#   `-p 8080:8080` in a sentence is not reported.
+# - removes # comments and <!-- --> comments.
+# - replaces ${...} and $NAME with a placeholder, so a colon in
+#   ${PORT:-8080} does not split the mapping. A variable as the host address
+#   is not loopback, so `${HOST_IP}:8080:8080` is reported.
+# - joins a line that ends in \ with the next line.
+#
+# It reports these words. "8080" also means a range that holds 8080, and a
+# /tcp, /udp or /sctp suffix is allowed:
+# - port:8080 (all interfaces). A port can be a number, a range or a
+#   variable. :8080 alone is reported only in the -p, ports: and list item
+#   rules below, because `grep :8080` and `sport = :8080` are not mappings.
+# - ip:port:8080 and ip::8080, unless ip is loopback. [::] and other IPv6
+#   addresses are not loopback.
+# - -p 8080, -p :8080 and --publish 8080 (a container port only: a random
+#   host port on all interfaces), and -P and --publish-all. These need
+#   `docker` or `podman` in the command, or -p at the start of a line.
+# - target: 8080 (the compose long syntax). It is reported also when the
+#   item has host_ip: 127.0.0.1, because the check reads one line at a time.
+# - 8080 or :8080 alone on a line, or after ports:, for example - "8080".
+#
+# It does not report:
+# - a URL (http://localhost:8080) or name:8080 (localhost:8080).
+# - ssh -L port:name:8080, and ssh -L ip:port:name:8080 when ip is loopback.
+# - a kubectl port-forward command with no --address option, because it
+#   listens on loopback.
+#
+# An allow comment is a comment with "published-port-check: allow". On a line
+# with other words, it allows that line. On a line of its own, it allows the
+# next line that is not blank and not a comment, also when that line reports
+# nothing. The joined lines of a command count as one line. Use it only where
+# a network rule controls access, and say which rule in the comment.
 #
 # Usage: sh scripts/check-published-ports.sh [file...]
 # With no file, it checks the shipped docs and examples. Exits 1 with the
-# file, the line number and the line of each match.
+# file, the line number and the line of each match, else exits 0.
 # scripts/test-check-published-ports.sh tests this script.
 set -eu
 
@@ -57,158 +79,133 @@ if [ -z "$files" ]; then
   exit 1
 fi
 
-# The program uses POSIX awk only, so it runs with macOS awk, mawk and gawk.
+# The program uses POSIX awk only, so it runs with macOS awk, mawk, gawk and
+# busybox awk.
 # shellcheck disable=SC2086
 matches=$(awk '
-  BEGIN { q = sprintf("%c", 39) }
+  function is_loopback(ip) { return ip ~ /^127\.[0-9]+\.[0-9]+\.[0-9]+$/ || ip == "LOOP6" }
 
-  function unquote(v,   c) {
-    c = substr(v, 1, 1)
-    if (length(v) >= 2 && (c == "\"" || c == q) && substr(v, length(v), 1) == c) v = substr(v, 2, length(v) - 2)
-    return v
-  }
+  # A host port: a number, a range, a variable or empty.
+  function is_port(p) { return p ~ /^[0-9]+(-[0-9]+)?$/ || p == "VAR" || p == "" }
 
-  function is_loopback_ip(ip) {
-    sub(/^\[/, "", ip); sub(/\]$/, "", ip)
-    return ip ~ /^127\.[0-9]+\.[0-9]+\.[0-9]+$/ || ip == "::1"
-  }
-
-  # 1 when the container port text r is 8080 or a range that holds 8080.
-  function has_8080(r,   parts) {
-    if (r ~ /^[0-9]+$/) return r + 0 == 8080
-    if (r ~ /^[0-9]+-[0-9]+$/) { split(r, parts, "-"); return parts[1] + 0 <= 8080 && parts[2] + 0 >= 8080 }
+  function has_8080(p,   r) {
+    if (p ~ /^[0-9]+$/) return p + 0 == 8080
+    if (p ~ /^[0-9]+-[0-9]+$/) { split(p, r, "-"); return r[1] + 0 <= 8080 && r[2] + 0 >= 8080 }
     return 0
   }
 
-  # 1 when the mapping v publishes container port 8080 on an address that is
-  # not loopback. Forms: container, host:container, ip:host:container,
-  # ip::container, [ipv6]:host:container.
-  function bad_mapping(v,   ip, n, parts) {
-    v = unquote(v)
-    sub(/\/(tcp|udp|sctp)$/, "", v)
-    ip = ""
-    if (substr(v, 1, 1) == "[") {
-      n = index(v, "]")
-      if (n == 0) return 0
-      ip = substr(v, 2, n - 2)
-      v = substr(v, n + 2)
-      n = split(v, parts, ":")
-    } else {
-      n = split(v, parts, ":")
-      if (n == 3) ip = parts[1]
-      # An IPv6 address with no brackets: the address is all but the last
-      # two parts. It fails unless it is ::1, so an unknown form never passes.
-      else if (n > 3) { ip = v; sub(/:[^:]*:[^:]*$/, "", ip) }
+  # A container port alone: 8080, a range that holds 8080, with a protocol.
+  # A leading colon is an empty host port (-p :8080), which is the same.
+  function bare_8080(t) { sub(/^:/, "", t); sub(/\/(tcp|udp|sctp)$/, "", t); return has_8080(t) }
+
+  # 1 when the word publishes container port 8080 on an address that is not
+  # loopback.
+  function bad_mapping(t,   n, f) {
+    if (t ~ /^-[a-zA-Z]*p[0-9:VL]/) sub(/^-[a-zA-Z]*p/, "", t)
+    sub(/\/(tcp|udp|sctp)$/, "", t)
+    n = split(t, f, ":")
+    if (n < 2 || !has_8080(f[n])) return 0
+    # port:8080 publishes on all interfaces. name:8080 is an address. :8080
+    # alone is often not a mapping (grep :8080), so only the -p, ports: and
+    # list item rules report it.
+    if (n == 2) return f[1] != "" && is_port(f[1])
+    # ip:port:8080. port:name:8080 is the ssh -L form. A URL such as
+    # http://0.0.0.0:8080 has the parts "http", "//0.0.0.0" and "8080", so
+    # its second part is not a port and it is not reported.
+    if (n == 3) return is_port(f[2]) ? !is_loopback(f[1]) : 0
+    # ip:port:name:8080 is the ssh -L form with a bind address.
+    if (n == 4 && is_port(f[2]) && !is_port(f[3])) return !is_loopback(f[1])
+    # Any other form, for example an IPv6 address with no brackets.
+    return 1
+  }
+
+  # Remove a # comment: a # at the start of the line, or after a space or
+  # tab and outside quotes. A # in a quoted value, such as "NOTE= #1", is
+  # not a comment.
+  function strip_comment(s,   i, c, q, out) {
+    q = ""; out = ""
+    for (i = 1; i <= length(s); i++) {
+      c = substr(s, i, 1)
+      if (q == "" && c == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t]/)) break
+      if (q == "" && (c == "\"" || c == "\047")) q = c
+      else if (c == q) q = ""
+      out = out c
     }
-    if (n == 0 || !has_8080(parts[n])) return 0
-    return !is_loopback_ip(ip)
+    return out
   }
 
-  # 1 when a command line publishes container port 8080 on all interfaces.
-  function bad_command(s,   n, t, i, v) {
-    n = split(s, t, /[ \t]+/)
-    for (i = 1; i <= n; i++) {
-      if (t[i] == "") continue
-      if (substr(t[i], 1, 1) == "#") break
-      v = ""
-      if (t[i] == "-p" || t[i] == "--publish") v = t[++i]
-      else if (t[i] ~ /^--publish=/) v = substr(t[i], 11)
-      else if (t[i] == "--publish-all" || t[i] ~ /^--publish-all=(true|1)$/) return 1
-      else if (t[i] ~ /^-[a-zA-Z]+$/ && t[i] ~ /P/) return 1
-      else if (t[i] ~ /^-[a-zA-Z]+p$/) v = t[++i]
-      else if (t[i] ~ /^-p=/) v = substr(t[i], 4)
-      else if (t[i] ~ /^-p[^-]/) v = substr(t[i], 3)
-      if (v != "" && bad_mapping(v)) return 1
+  function clear_line() {
+    split("", w); split("", wl); split("", wf); split("", lfile); split("", lnum)
+    split("", ltext); split("", lcnt); split("", lword); split("", rep)
+    nw = 0; nl = 0; self_allow = 0
+  }
+
+  # Check the joined line, then print each reported physical line once.
+  function flush(   i, k, j, t, docker, forward, address, skip) {
+    if (nl == 0) return
+    if (nw > 0) {
+      skip = self_allow || pending_allow
+      pending_allow = 0
+      docker = 0; forward = 0; address = 0
+      for (i = 1; i <= nw; i++) {
+        if (w[i] == "docker" || w[i] == "podman") docker = 1
+        if (w[i] == "port-forward") forward = 1
+        if (w[i] ~ /^--address/) address = 1
+      }
+      if (forward && !address) skip = 1
+      if (!skip) {
+        for (i = 1; i <= nw; i++) {
+          if (bad_mapping(w[i])) rep[wl[i]] = 1
+          if ((w[i] ~ /^-[a-zA-Z]*p$/ || w[i] == "--publish") && (docker || wf[i]) && i < nw && bare_8080(w[i + 1])) rep[wl[i + 1]] = 1
+          if (w[i] ~ /^-[a-zA-Z]*p[0-9]/ && (docker || wf[i])) { t = w[i]; sub(/^-[a-zA-Z]*p/, "", t); if (bare_8080(t)) rep[wl[i]] = 1 }
+          if (docker && w[i] ~ /^-[a-zA-Z]*P[a-zA-Z]*$/) rep[wl[i]] = 1
+          if (w[i] == "--publish-all" && !(i < nw && w[i + 1] ~ /^(false|0)$/)) rep[wl[i]] = 1
+          if (w[i] == "target:" && i < nw && bare_8080(w[i + 1])) rep[wl[i]] = 1
+          if (w[i] == "ports:") for (k = i + 1; k <= nw; k++) if (bare_8080(w[k])) rep[wl[k]] = 1
+        }
+        for (j = 1; j <= nl; j++) if (lcnt[j] == 1 && bare_8080(lword[j])) rep[lnum[j]] = 1
+      }
     }
-    return 0
+    for (j = 1; j <= nl; j++) if (rep[lnum[j]]) printf "%s:%d: %s\n", lfile[j], lnum[j], ltext[j]
+    clear_line()
   }
 
-  function allowed(n) {
-    if (allow_line > 0 && n - allow_line <= 3) { allow_line = 0; return 1 }
-    return 0
-  }
+  BEGIN { clear_line(); pending_allow = 0; fence = 0 }
 
-  function report(n, text) { printf "%s:%d: %s\n", FILENAME, n, text }
-  function report_in(file, n, text) { printf "%s:%d: %s\n", file, n, text }
-
-  function strip_comment(s) {
-    sub(/[ \t]+#.*$/, "", s); sub(/^#.*$/, "", s); sub(/[ \t]+$/, "", s)
-    return s
-  }
-
-  # A key of a long-syntax ports item.
-  function item_key(s,   k, v) {
-    s = strip_comment(s)
-    k = s; sub(/:.*$/, "", k)
-    v = s; sub(/^[^:]*:[ \t]*/, "", v); v = unquote(v)
-    if (k == "target") target = v
-    else if (k == "host_ip") host_ip = v
-  }
-
-  # Report the open long-syntax item when it publishes port 8080 on all
-  # interfaces. A missing `published` key gives a random host port, which
-  # is published too. The item can close on the first line of the next
-  # file, so it keeps its own file name.
-  function close_item() {
-    if (item && has_8080(target) && !is_loopback_ip(host_ip) && !item_allowed) report_in(item_file, item_line, item_text)
-    item = 0
-  }
-
-  FNR == 1 { close_item(); incmd = 0; inports = 0; allow_line = 0 }
-
-  /published-port-check: allow/ { allow_line = FNR; next }
+  FNR == 1 { flush(); pending_allow = 0; fence = 0 }
 
   {
-    line = $0
+    raw = $0
+    sub(/\r$/, "", raw)
+    md = FILENAME ~ /\.mdx?$/
+    if (md && raw ~ /^[ \t]*(```|~~~)/) { flush(); fence = !fence; next }
 
-    # Commands, with their continuation lines.
-    if (!incmd && line ~ /^[ \t]*(\$[ \t]+)?(sudo[ \t]+)?(docker|podman)[ \t]+(container[ \t]+)?(run|create)([ \t]|$)/) {
-      incmd = 1
-      cmd_allowed = allowed(FNR)
-    }
-    if (incmd) {
-      if (!cmd_allowed && bad_command(line)) report(FNR, line)
-      if (line !~ /\\[ \t]*$/) incmd = 0
-    }
-    # A -p line of a command whose first line the example does not show.
-    else if (line ~ /^[ \t]*(-p|--publish)([ \t=]|[0-9"\047])/ && bad_command(line) && !allowed(FNR)) report(FNR, line)
+    s = raw
+    marker = s ~ /published-port-check: allow/
+    if (md && !fence) { gsub(/``[^`]*``/, " ", s); gsub(/`[^`]*`/, " ", s) }
+    gsub(/<!--.*-->/, " ", s)
+    s = strip_comment(s)
+    gsub(/\$\{[^}]*\}/, "VAR", s)
+    gsub(/\$[A-Za-z_][A-Za-z0-9_]*/, "VAR", s)
+    gsub(/\[::1\]/, "LOOP6", s)
+    gsub(/["\047]/, "", s)
+    gsub(/[][ \t,{}()=;&|<>`\\]+/, " ", s)
 
-    # The items of an open compose ports block.
-    if (line ~ /^[ \t]*```/) { close_item(); inports = 0 }
-    else if (inports && line !~ /^[ \t]*(#.*)?$/) {
-      match(line, /^ */); ind = RLENGTH
-      if (ind < pind || (ind == pind && line !~ /^ *-([ \t]|$)/)) { close_item(); inports = 0 }
-      else if (line ~ /^ *-([ \t]|$)/) {
-        close_item()
-        s = line; sub(/^ *-[ \t]*/, "", s); s = strip_comment(s)
-        if (s ~ /^[A-Za-z_]+:/) {
-          item = 1; item_file = FILENAME; item_line = FNR; item_text = line; item_allowed = allowed(FNR)
-          target = ""; host_ip = ""
-          item_key(s)
-        } else if (s != "" && bad_mapping(s) && !allowed(FNR)) report(FNR, line)
-      }
-      else if (item) { s = line; sub(/^[ \t]+/, "", s); item_key(s) }
+    nl++
+    lfile[nl] = FILENAME; lnum[nl] = FNR; ltext[nl] = raw; lcnt[nl] = 0; lword[nl] = ""
+    m = split(s, parts, " ")
+    first = 1
+    for (i = 1; i <= m; i++) {
+      if (parts[i] == "") continue
+      nw++; w[nw] = parts[i]; wl[nw] = FNR; wf[nw] = first; first = 0
+      if (parts[i] != "-") { lcnt[nl]++; lword[nl] = parts[i] }
     }
 
-    # The start of a compose ports block, or a flow list on the same line.
-    if (!inports && line ~ /^ *ports:/) {
-      match(line, /^ */); pind = RLENGTH
-      rest = line; sub(/^ *ports:[ \t]*/, "", rest); rest = strip_comment(rest)
-      if (rest == "") inports = 1
-      else if (rest ~ /^\[.*\]$/) {
-        rest = substr(rest, 2, length(rest) - 2)
-        n = split(rest, flow, ",")
-        bad = 0
-        for (i = 1; i <= n; i++) {
-          v = flow[i]; sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v)
-          if (v != "" && bad_mapping(v)) bad = 1
-        }
-        if (bad && !allowed(FNR)) report(FNR, line)
-      }
-    }
+    if (marker) { if (lcnt[nl] > 0 || nw > 0) self_allow = 1; else pending_allow = 1 }
+    if (raw !~ /\\[ \t]*$/) flush()
   }
 
-  END { close_item() }
+  END { flush() }
 ' $files)
 
 if [ -n "$matches" ]; then

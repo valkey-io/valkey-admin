@@ -1,0 +1,2 @@
+- "8080:8080"  # expect: report
+# A file whose first line is a mapping, after a file that ends with an allow comment.

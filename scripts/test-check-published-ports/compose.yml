@@ -1,4 +1,4 @@
-# Compose cases. A line that the check must report ends with the report marker (see the test script).
+# Compose cases. A line that the check must report ends with the report marker.
 services:
   short:
     image: valkey/valkey-admin
@@ -10,53 +10,100 @@ services:
       - 8080:8080/udp  # expect: report
       - "8080"  # expect: report
       - 8080  # expect: report
+      - "8080" # with a comment  # expect: report
+      - ":8080"  # expect: report
       - "9090:8080"  # expect: report
       - "0.0.0.0:8080:8080"  # expect: report
       - "[::]:8080:8080"  # expect: report
       - "8080-8081:8080-8081"  # expect: report
+      - "${PORT:-8080}:8080"  # expect: report
+      - "${HOST_IP:-0.0.0.0}:8080:8080"  # expect: report
+      -   "8080:8080"  # expect: report
       # A comment inside the list
       - "127.0.0.1:8080:8080"
       - "127.0.0.1:8080:8080/tcp"
       - "[::1]:8080:8080"
       - "127.0.0.1::8080"
+      - "127.0.0.1:${PORT:-8080}:8080"
+      - "127.0.0.1:${PORT}:8080"
       - "4318:4318"
       - "8080:80"
-    environment:
-      - "8080:8080"
-  same_indent:
+  indent:
     image: valkey/valkey-admin
     ports:
     - "8080:8080"  # expect: report
     - "127.0.0.1:8080:8080"
-    environment:
-    - "8080:8080"
   long:
     image: valkey/valkey-admin
     ports:
       - target: 8080  # expect: report
         published: "8080"
-      - published: 8080  # expect: report
-        target: 8080
+      - published: 8080
+        target: 8080  # expect: report
         protocol: tcp
       - target: 8080  # expect: report
         host_ip: 0.0.0.0
-      - target: 8080
-        published: "8080"
-        host_ip: 127.0.0.1
-      - target: 8080
-        host_ip: "::1"
       - target: 4318
         published: "4318"
-  flow_bad:
+  flow:
     image: valkey/valkey-admin
     ports: ["8080:8080"]  # expect: report
-  flow_bad_quoted:
+  flow_quoted:
     image: valkey/valkey-admin
     ports: ['127.0.0.1:4318:4318', '8080:8080/tcp']  # expect: report
+  flow_spaces:
+    image: valkey/valkey-admin
+    ports: [ "8080:8080" ]  # expect: report
+  flow_hash_in_quotes:
+    image: valkey/valkey-admin
+    ports: ["127.0.0.1:4318:4318", "8080:8080"]  # note: "#1"  # expect: report
+  flow_container_port:
+    image: valkey/valkey-admin
+    ports: ["8080"]  # expect: report
+  flow_container_port_proto:
+    image: valkey/valkey-admin
+    ports: [ 8080/tcp ]  # expect: report
   flow_good:
     image: valkey/valkey-admin
     ports: ["127.0.0.1:8080:8080", "4318:4318"]
-  last:
+  flow_many_lines:
+    image: valkey/valkey-admin
+    ports: [
+      "127.0.0.1:4318:4318",
+      "8080:8080"  # expect: report
+    ]
+  flow_mapping:
     image: valkey/valkey-admin
     ports:
-      - target: 8080  # expect: report
+      - {target: 8080, published: 8080}  # expect: report
+      - { target: 8080, host_ip: 0.0.0.0 }  # expect: report
+  value_on_next_line:
+    image: valkey/valkey-admin
+    ports:
+      -
+        "8080:8080"  # expect: report
+  quoted_key:
+    image: valkey/valkey-admin
+    "ports":
+      - "8080:8080"  # expect: report
+  other_keys:
+    image: valkey/valkey-admin
+    expose:
+      - "8080"  # expect: report
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+    environment:
+      PORT: 8080
+      VALKEY_ADMIN_URL: ws://localhost:8080
+x-reported-on-purpose:
+  # The check does not know the parent key. These lines do not publish the
+  # port, but a wrong report is safer than a missed one.
+  environment:
+    - "8080:8080"  # expect: report
+  long_loopback:
+    - target: 8080  # expect: report
+      host_ip: 127.0.0.1
+  # An item that is not valid YAML is still checked.
+  bad_indent:
+    - "127.0.0.1:8080:8080"
+        - "8080:8080"  # expect: report
