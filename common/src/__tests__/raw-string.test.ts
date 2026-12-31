@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert"
-import { decodeRawString, detectLineBreakStyle, encodeRawString, escapeRawInsertion } from "../raw-string"
+import { decodeRawString, detectLineBreakStyle, encodeRawString, escapeRawInsertion, hasHiddenCharacters } from "../raw-string"
 
 // Runs check on every case and reports all failing cases together.
 const expectAll = <T>(cases: T[], check: (testCase: T) => void) => {
@@ -171,6 +171,69 @@ describe("raw string", () => {
     it("returns mixed for more than one style", () => {
       assert.strictEqual(detectLineBreakStyle("a\r\nb\nc"), "mixed")
       assert.strictEqual(detectLineBreakStyle("a\nb\rc"), "mixed")
+    })
+  })
+
+  describe("hidden Unicode and control characters", () => {
+    it("escapes invisible Unicode characters as \\u{...} and round-trips them", () => {
+      const value = "\uFEFFcsv,header\u200Btail\u200D\u2060"
+      const encoded = encodeRawString(value)
+      assert.strictEqual(encoded, "\\u{feff}csv,header\\u{200b}tail\\u{200d}\\u{2060}")
+      assert.strictEqual(decoded(encoded), value)
+    })
+
+    it("decodes \\u{...} escapes with 1 to 6 hex digits, including uppercase", () => {
+      assert.strictEqual(decoded("\\u{0}"), "\0")
+      assert.strictEqual(decoded("\\u{FEFF}hi"), "\uFEFFhi")
+      assert.strictEqual(decoded("\\u{1F600}"), "😀")
+      assert.strictEqual(decoded("\\u{10ffff}"), "\u{10ffff}")
+    })
+
+    it("rejects invalid \\u{...} escapes with the error and index", () => {
+      for (const [bad, error] of [
+        ["a\\u{}", /1 to 6 hex digits/],
+        ["a\\u{1234567}", /1 to 6 hex digits/],
+        ["a\\u{zz}", /1 to 6 hex digits/],
+        ["a\\u{110000}", /Invalid Unicode code point/],
+        ["a\\u{d800}", /Invalid Unicode code point/],
+        ["a\\u{dfff}", /Invalid Unicode code point/],
+      ] as const) {
+        const result = decodeRawString(bad)
+        assert.ok(!result.ok, bad)
+        assert.match(result.error, error, bad)
+        assert.strictEqual(result.index, 1, bad)
+      }
+    })
+
+    it("escapes a pasted ZWSP after an odd backslash run so the backslash stays literal", () => {
+      // The unpaired backslash before the caret can't start an escape for the ZWSP,
+      // so it is made literal and the ZWSP gets its own \u{...} escape.
+      const insertion = escapeRawInsertion("abc\\", "\u200B")
+      assert.strictEqual(insertion, "\\\\u{200b}")
+      assert.strictEqual(decoded("abc\\" + insertion), "abc\\\u200B")
+
+      // After an even run the backslashes already pair up, so no extra one is added.
+      assert.strictEqual(escapeRawInsertion("abc\\\\", "\u200B"), "\\u{200b}")
+      assert.strictEqual(decoded("abc\\\\" + escapeRawInsertion("abc\\\\", "\u200B")), "abc\\\u200B")
+      assert.strictEqual(escapeRawInsertion("", "\u200B"), "\\u{200b}")
+      // A pasted backslash directly before a ZWSP is literal too.
+      assert.strictEqual(decoded(escapeRawInsertion("", "\\\u200B")), "\\\u200B")
+    })
+
+    it("escapes tag characters, which can hide invisible text", () => {
+      const value = "hi\u{e0001}\u{e0068}\u{e0069}\u{e007f}"
+      assert.strictEqual(hasHiddenCharacters(value), true)
+      assert.strictEqual(encodeRawString(value), "hi\\u{e0001}\\u{e0068}\\u{e0069}\\u{e007f}")
+      assert.strictEqual(decoded(encodeRawString(value)), value)
+      assert.strictEqual(escapeRawInsertion("a\\", "\u{e0068}"), "\\\\u{e0068}")
+    })
+
+    it("detects hidden ASCII control and invisible Unicode characters", () => {
+      assert.strictEqual(hasHiddenCharacters("plain\t\r\n text 😀"), false)
+      assert.strictEqual(hasHiddenCharacters("before\x00after"), true)
+      assert.strictEqual(hasHiddenCharacters("a\x7fb"), true)
+      assert.strictEqual(hasHiddenCharacters("\uFEFFcsv"), true)
+      assert.strictEqual(hasHiddenCharacters("a\u200Bb"), true)
     })
   })
 })
