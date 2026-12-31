@@ -1,41 +1,34 @@
 import { GlideClient, GlideClusterClient, InfoOptions, ServerCredentials, ServiceType } from "@valkey/valkey-glide"
-import * as R from "ramda"
 import WebSocket from "ws"
 import { VALKEY } from "valkey-common"
-import { buildConnectionId, isValidDatabaseIndex, sanitizeUrl, toNodeId, buildUrl } from "valkey-common"
-import { mintGcpAccessToken, registerGcpTokenRefresh, unregisterGcpTokenRefresh } from "valkey-common"
+import {
+  isRunId, isValidDatabaseIndex, isValkeyNodeId, nodeIdOf, normalizeEndpoint, type Endpoint
+} from "valkey-common"
+import {
+  assertIamTransport, mintGcpAccessToken, registerGcpTokenRefresh, signElastiCacheIamToken, unregisterGcpTokenRefresh
+} from "valkey-common"
 import { KeyEvictionPolicy } from "common/dist"
 import { 
-  getExistingClusterClient, 
-  getClusterSlotStatsEnabled, 
   getKeyEvictionPolicy, 
   getServerVersion,
   parseInfo, 
-  resolveHostnameOrIpAddress,
   supportsClusterDb } from "./utils"
 import { checkJsonModuleAvailability } from "./check-json-module"
 import { type ConnectionDetails } from "./actions/connection"
-import { 
-  isWebMode, 
-  MetricsServerMap, 
-  startMetricsServer, 
-  clusterCredentials, 
-  reconcileClusterMetricsServers, 
-  isKubernetes, 
-  forgetCollectorKey,
-  ClusterNodeMap,
-  type NodeInfo } from "./metrics-orchestrator"
-import { subscribe } from "./node-watchers"
+import { scopedId, subscribe } from "./node-watchers"
 import { clearCpuSamples } from "./node-utilization"
-import { createClusterValkeyClient, createStandaloneValkeyClient } from "./valkey-client"
-import { isConnectionAuthorized } from "./session"
+import { createClusterValkeyClient, createStandaloneValkeyClient, mintClientName } from "./valkey-client"
+import { getCollectorDeps, resolveClusterId, resolveStandaloneCollector } from "./cluster-id"
+import { clusterRecordOf, joinRecord, leaveRecord } from "./cluster-records"
+import { accessSessions } from "./user-collectors"
+import { openAuthProbe, type AuthProbe, type AuthProbeOptions, type ProbeCredentials } from "./auth-probe"
+import { withAuthLimit } from "./auth-limiter"
+import { removeOwnerStateIfUnused, valkeyUserOf, type ClientEntry, type OwnerState } from "./owner"
+import { clientProfileOf, profileKeyOf, serverCaCertPath, type ClientProfile } from "./client-profile"
+import type { ClusterNodeMap, NodeInfo } from "./cluster-records"
 
-export type ConnectionContext = {
-  clients: Map<string, { client: GlideClient | GlideClusterClient; clusterId?: string }>
-  connectedNodesByCluster: Map<string, string[]>
-  clusterNodesRegistry: Map<string, ClusterNodeMap>
-  metricsServerMap: MetricsServerMap
-}
+/** The fields of a connection that `discoverCluster` copies onto every node. */
+type DiscoveryDetails = Pick<NodeInfo, "username" | "authType" | "awsRegion" | "awsReplicationGroupId">
 
 type ClusterCommit = {
   clusterClient: GlideClusterClient
@@ -43,6 +36,11 @@ type ClusterCommit = {
   connectionId: string
   seedAddress: { host: string; port: number }
   discoveredClusterNodes: ClusterNodeMap
+  clientName: string | undefined
+  collectorName: string | undefined
+  valkeyUser: string
+  /** The database of the cluster client (`databaseId`). */
+  db: number
 }
 
 type StandaloneConnectionDetails = {
@@ -60,7 +58,6 @@ type StandaloneConnectionDetails = {
 
 type ClusterConnectionDetails = StandaloneConnectionDetails & {
   clusterId: string
-  clusterSlotStatsEnabled: boolean
 }
 
 type StandaloneConnectFulfilledPayload = {
@@ -73,12 +70,6 @@ type ClusterConnectFulfilledPayload = {
   address: { host: string; port: number }
   connectionDetails: ClusterConnectionDetails
 }
-
-// Dedup concurrent cluster-client creations by clusterId.
-const inFlightClusterClients = new Map<string, Promise<GlideClusterClient>>()
-
-// Test-only: reset in-flight state between cases.
-export const _resetInFlightClusterClients = () => inFlightClusterClients.clear()
 
 /**
  * Read the server's configured database count via `CONFIG GET`, trying each of
@@ -126,29 +117,137 @@ class ConnectionRejectedError extends Error {
   }
 }
 
-// Per-connectionId mutex around the entire connectToValkey body. The second connector enters
-// only after the first has fully committed (or failed), at which point the
-// getExistingConnection path below reuses the committed
-// entry (standalone or cluster).
-const connectInFlight = new Map<string, Promise<GlideClient | GlideClusterClient | undefined>>()
+/**
+ * Check the IAM transport rule against the profile, the same value that the
+ * clients and the AUTH probe use. Never check the raw details: a request can
+ * send a value that is not a boolean, for example `tls: "true"`. The raw value
+ * passes the check, but the profile turns it into no TLS.
+ */
+const assertProfileIamTransport = (authType: ConnectionDetails["authType"], profile: ClientProfile): void =>
+  assertIamTransport({ authType, tls: profile.useTLS, verifyTlsCertificate: profile.verifyTlsCertificate }, profile.caCertPath)
 
-export const _resetConnectInFlight = () => connectInFlight.clear()
+/** A GCP access token, minted only for the transport of `profile`. */
+const mintGcpTokenFor = (profile: ClientProfile): Promise<string> =>
+  mintGcpAccessToken(profile.useTLS, profile.verifyTlsCertificate, profile.caCertPath)
+
+/**
+ * Glide credentials for `details`. Mints a token for GCP IAM. IAM credentials
+ * are built only for a verified TLS channel (`assertIamTransport`) in
+ * `profile`, the transport of the client that gets them.
+ */
+async function buildCredentials(details: ConnectionDetails, profile: ClientProfile): Promise<ServerCredentials | undefined> {
+  const { username, password, authType, awsRegion, awsReplicationGroupId } = details
+  assertProfileIamTransport(authType, profile)
+  if (authType === "iam") {
+    return {
+      username: username!,
+      iamConfig: { clusterName: awsReplicationGroupId!, service: ServiceType.Elasticache, region: awsRegion! },
+    }
+  }
+  if (authType === "gcp-iam") {
+    return { username: "default", password: await mintGcpTokenFor(profile) }
+  }
+  return password ? { username, password } : undefined
+}
+
+/**
+ * The credentials the AUTH probe sends. Glide signs ElastiCache IAM tokens in
+ * its native core, but the probe is not Glide (see `auth-probe.ts`), so the
+ * server signs the token here. Same transport rule as `buildCredentials`.
+ */
+async function buildProbeCredentials(details: ConnectionDetails, profile: ClientProfile): Promise<ProbeCredentials | undefined> {
+  const { username, password, authType, awsRegion, awsReplicationGroupId } = details
+  assertProfileIamTransport(authType, profile)
+  if (authType === "iam") {
+    return { username: username!, password: await signElastiCacheIamToken(username!, awsReplicationGroupId!, awsRegion) }
+  }
+  if (authType === "gcp-iam") {
+    return { username: "default", password: await mintGcpTokenFor(profile) }
+  }
+  // Glide sends no AUTH without a password, and then the connection runs as
+  // `default`. The probe does the same.
+  return password ? { username, password } : undefined
+}
+
+/** What the AUTH probe learned about the node: standalone, or a cluster with its topology. */
+export type ProbedTopology =
+  /** `runId` is the validated `run_id` of the node, or undefined when the node reports none. */
+  | { cluster: false; runId?: string }
+  | { cluster: true; discoveredClusterNodes: ClusterNodeMap }
+
+/**
+ * Prove that Valkey accepts `details`' credentials on `endpoint`, and learn
+ * whether the node is in a cluster. Throws when Valkey rejects the credentials
+ * (or the limit is reached). Call it before anything is created for the owner,
+ * so a rejected request leaves nothing behind.
+ *
+ * The owner is chosen from what the probe proves: this identity, accepted by
+ * this endpoint, and for a cluster the topology this endpoint reports. So the
+ * probe, not a later client, runs `INFO cluster` and `CLUSTER SLOTS`.
+ */
+export async function proveCredentials(
+  details: ConnectionDetails,
+  endpoint: Endpoint,
+  profile: ClientProfile = clientProfileOf(details, serverCaCertPath()),
+): Promise<ProbedTopology> {
+  const credentials = await buildProbeCredentials(details, profile)
+  return verifyCredentials(details, {
+    host: endpoint.host,
+    port: endpoint.port,
+    credentials,
+    ...profile,
+  }, async (probe) => {
+    if (!(await belongsToCluster(probe))) return { cluster: false, runId: await readRunId(probe) }
+    const { discoveredClusterNodes } = await discoverCluster(probe, { connectionDetails: details })
+    return { cluster: true, discoveredClusterNodes }
+  })
+}
+
+/**
+ * Prove that Valkey accepts `details`' credentials on this node: open a
+ * short-lived probe (`openAuthProbe`), run `inspect` on it, then close it.
+ * Throws on rejection. Counted by the failed-AUTH limit. Valkey Admin does not
+ * compare secrets itself, and it keeps no user password after the connect.
+ *
+ * Every connect and discovery runs this first. The working clients use
+ * static node discovery, which does not reject bad credentials at creation.
+ */
+async function verifyCredentials<T>(
+  details: ConnectionDetails,
+  options: AuthProbeOptions,
+  inspect: (probe: AuthProbe) => Promise<T>,
+): Promise<T> {
+  const probe = await withAuthLimit(details, { host: options.host, port: options.port }, () => openAuthProbe(options))
+  try {
+    return await inspect(probe)
+  } finally {
+    try { probe.close() } catch (err) {
+      console.warn("Error closing AUTH probe:", err)
+    }
+  }
+}
 
 export async function connectToValkey(
-  ctx: ConnectionContext,
+  ctx: OwnerState,
   ws: WebSocket,
   payload: {
     connectionDetails: ConnectionDetails
     connectionId: string
     isRetry?: boolean
-    sessionId: string
   },
+  options: ConnectOptions = {},
 ) {
+  // Per-connectionId mutex (per owner) around the entire connectToValkey body. The
+  // second connector enters only after the first has fully committed (or failed),
+  // at which point the getExistingConnection path reuses the committed entry
+  // (standalone or cluster). Two connectionIds never share a client, so a
+  // connection in database 1 never gets the client of database 0.
+  const { connectInFlight } = ctx
   const { connectionId } = payload
   const priorConnect = connectInFlight.get(connectionId) ?? Promise.resolve()
   // .catch swallows the prior connect's failure so our turn still runs.
   const currentConnect = priorConnect.catch(() => {}).then(() =>
-    connectToValkeyLocked(ctx, ws, payload),
+    connectToValkeyLocked(ctx, ws, payload, options),
   )
   connectInFlight.set(connectionId, currentConnect)
   try {
@@ -160,52 +259,56 @@ export async function connectToValkey(
   }
 }
 
+type ConnectOptions = {
+  /**
+   * The AUTH probe's result, when the caller ran it (`connectPending` does,
+   * before it picks the owner). Without it the connect runs the probe itself.
+   */
+  probed?: ProbedTopology
+  /** The endpoint from `normalizeEndpoint`. Defaults to the details' host and `Number(port)`. */
+  endpoint?: Endpoint
+  /**
+   * The client profile that the owner key was built from (`connectPending`
+   * passes it). Defaults to `clientProfileOf` of the details, with the CA
+   * file from `serverCaCertPath`.
+   */
+  profile?: ClientProfile
+}
+
 async function connectToValkeyLocked(
-  ctx: ConnectionContext,
+  ctx: OwnerState,
   ws: WebSocket,
   payload: {
     connectionDetails: ConnectionDetails
     connectionId: string
     isRetry?: boolean
-    sessionId: string
   },
+  options: ConnectOptions,
 ) {
-  const { clients, clusterNodesRegistry, metricsServerMap } = ctx
+  const { clients } = ctx
+  const valkeyUser = valkeyUserOf(payload.connectionDetails)
 
-  const {
-    host, port, username, password, tls: useTLS,
-    verifyTlsCertificate, authType, awsRegion, awsReplicationGroupId,
-  } = payload.connectionDetails
-  // VALKEY_CA_CERT_PATH is a server-side default: the UI has no CA field, so a
-  // UI-initiated connection can only get a private CA from the environment.
-  // An empty persisted value counts as missing, hence `||` not `??`.
-  const caCertPath = payload.connectionDetails.caCertPath || process.env.VALKEY_CA_CERT_PATH
+  const { authType } = payload.connectionDetails
+  // The client settings come only from the profile of the owner key, so a
+  // client of this owner never has other settings than the key says.
+  const profile = options.profile ?? clientProfileOf(payload.connectionDetails, serverCaCertPath())
+  const { useTLS, verifyTlsCertificate, caCertPath } = profile
 
   const db = payload.connectionDetails.db
 
   const { connectionId } = payload
-  const addresses = [
-    {
-      host,
-      port: Number(port),
-    },
-  ]
+  const endpoint = options.endpoint
+    ?? { host: payload.connectionDetails.host, port: Number(payload.connectionDetails.port) }
+  const addresses = [endpoint]
   let standaloneClient: GlideClient | undefined
 
   try {
-    const credentials: ServerCredentials | undefined =
-      authType === "iam"
-        ? {
-          username: username!,
-          iamConfig: {
-            clusterName: awsReplicationGroupId!,
-            service: ServiceType.Elasticache,
-            region: awsRegion!,
-          },
-        }
-        : authType === "gcp-iam"
-          ? { username: "default", password: await mintGcpAccessToken(useTLS, verifyTlsCertificate) }
-          : password ? { username, password } : undefined
+    // Inside the try, so a mismatch sends `connectRejected` to the browser.
+    if (ctx.profileKey !== undefined && ctx.profileKey !== profileKeyOf(profile)) {
+      throw new ConnectionRejectedError("The client profile does not match the owner key")
+    }
+
+    const credentials = await buildCredentials(payload.connectionDetails, profile)
 
     if (!isValidDatabaseIndex(db)) {
       throw new ConnectionRejectedError(
@@ -213,34 +316,71 @@ async function connectToValkeyLocked(
       )
     }
 
-    // If retrying, we need to close stale client
-    if (payload.isRetry) {
-      const existing = clients.get(connectionId)
-      // Only close standalone clients here. Cluster clients are shared across
-      // slots; let updateClusterNodesClient handle the close + repoint atomically.
-      if (existing && existing.client instanceof GlideClient) {
-        try { existing.client.close() } catch (error) {
-          console.log(`Error closing stale client for ${connectionId}:`, error)
-        }
+    // Valkey must accept the presented credentials before anything else: before
+    // an existing client is handed over (the owner key is not secret, so it
+    // never grants reuse by itself) and before a retry closes the stale client.
+    // The caller may already have proven them (connectPending does, before it
+    // picks the owner's state).
+    const probed = options.probed ?? await proveCredentials(payload.connectionDetails, endpoint, profile)
+
+    // A retry replaces the stale client only after the new client exists, so a
+    // failed retry cannot close a client that works. A standalone client is
+    // replaced before the new one is stored (replaceStaleStandalone); a cluster
+    // client is closed after commitClusterConnection has replaced the map entry
+    // (closeStaleCluster).
+    const staleClient = payload.isRetry ? clients.get(connectionId)?.client : undefined
+    const staleStandalone = staleClient instanceof GlideClient ? staleClient : undefined
+    const staleCluster = staleClient instanceof GlideClusterClient ? staleClient : undefined
+    const replaceStaleStandalone = () => {
+      if (!staleStandalone) return
+      if (clients.get(connectionId)?.client === staleStandalone) clients.delete(connectionId)
+      try { staleStandalone.close() } catch (error) {
+        console.log(`Error closing stale client for ${connectionId}:`, error)
       }
-      clients.delete(connectionId)
+    }
+    // Close the cluster client a retry replaced, unless another connectionId of
+    // this owner still uses it. Stop its token refresh first so the client does
+    // not linger until the next refresh tick.
+    const closeStaleCluster = (replacement: GlideClusterClient) => {
+      if (!staleCluster || staleCluster === replacement) return
+      if ([...clients.values()].some((entry) => entry.client === staleCluster)) return
+      unregisterGcpTokenRefresh(staleCluster)
+      try { staleCluster.close() } catch (error) {
+        console.log(`Error closing stale cluster client for ${connectionId}:`, error)
+      }
     }
 
-    const existingConnection = await getExistingConnection(payload, clients)
+    const existingConnection = getExistingConnection(payload, clients)
     if (existingConnection) {
       if (existingConnection.clusterId) {
         const clusterClient = existingConnection.client as GlideClusterClient
-        const { clusterId } = existingConnection
         const discoveredClusterNodes =
-          clusterNodesRegistry.get(clusterId) ??
+          clusterRecordOf(ctx.recordScope, existingConnection.clusterId)?.topology ??
           (await discoverCluster(clusterClient, payload)).discoveredClusterNodes
+        const { clusterId, collectorName } = await bindAgain(ctx, connectionId, existingConnection, {
+          seed: endpoint, topology: discoveredClusterNodes, valkeyUser,
+        })
         return commitClusterConnection(ctx, ws, {
           clusterClient,
           clusterId,
           connectionId,
           seedAddress: addresses[0],
           discoveredClusterNodes,
+          clientName: existingConnection.clientName,
+          collectorName,
+          valkeyUser,
+          db: existingConnection.db ?? 0,
         })
+      }
+      if (!existingConnection.collectorName && existingConnection.clientName && !probed.cluster) {
+        const collectorName = await resolveStandaloneCollector(
+          { runId: probed.runId, valkeyUser, nonce: existingConnection.clientName },
+          getCollectorDeps(),
+        )
+        if (collectorName && clients.get(connectionId) === existingConnection) {
+          accessSessions().releaseConnection(ctx, connectionId)
+          existingConnection.collectorName = collectorName
+        }
       }
       const existingStandalone = existingConnection.client as GlideClient
       const [keyEvictionPolicy, jsonModuleAvailable, existingDatabasesCount] = await Promise.all([
@@ -256,42 +396,33 @@ async function connectToValkeyLocked(
           ...(existingDatabasesCount !== null && { databasesCount: existingDatabasesCount }),
         },
       })
-      subscribe(connectionId, ws)
+      subscribe(scopedId(ctx.ownerKey, connectionId), ws)
       return existingStandalone
     }
     
+    // The final user client gets a nonce name: for a standalone node in
+    // database 0 this first client, else the client of the final database
+    // below. The discovery client of a cluster connect gets none.
+    const standaloneNonce = !probed.cluster ? mintClientName() : undefined
     standaloneClient = await createStandaloneValkeyClient({
       addresses,
       credentials,
-      useTLS,
-      verifyTlsCertificate,
-      caCertPath,
+      profile,
+      ...(standaloneNonce && db === 0 && { clientName: standaloneNonce }),
     })
+    replaceStaleStandalone()
 
-    // Open the registration gate: the metrics process spawned below will POST
-    // /register back to the orchestrator and the handler checks clients.has(connectionId).
-    // The finally block below ensures we close this gate on every exit path.
-    clients.set(connectionId, { client: standaloneClient })
+    clients.set(connectionId, { client: standaloneClient, valkeyUser, ...(db === 0 && { clientName: standaloneNonce }) })
 
-    // Start metrics server for the connected node before cluster detection.
-    // The spawn is independent of the probe client and does not affect SELECT gating.
-    if (!isKubernetes) {
-      const metricsNodeId = toNodeId(connectionId)
-      if (!metricsServerMap.has(metricsNodeId)) {
-        await startMetricsServer(payload.connectionDetails, metricsNodeId)
-      }
-    }
-
-    // Detect cluster mode and Server_Version on the probe BEFORE issuing any
+    // The AUTH probe already decided standalone or cluster and fetched the
+    // topology. Read the Server_Version on this client BEFORE issuing any
     // `SELECT`. This is required for cluster gating: cluster nodes reject
-    // `SELECT N` for any N (even 0), so we cannot bind the probe to a `db`
+    // `SELECT N` for any N (even 0), so we cannot bind the client to a `db`
     // without losing the chance to surface a friendly version-gating error.
-    const isCluster = await belongsToCluster(standaloneClient)
-    const serverVersion = isCluster ? await getServerVersion(standaloneClient) : null
+    const serverVersion = probed.cluster ? await getServerVersion(standaloneClient) : null
 
-    if (isCluster) {
+    if (probed.cluster) {
       let shouldCloseClusterClientOnError
-      let ownInflight: Promise<GlideClusterClient> | undefined
 
       // Cluster gating: cluster mode honors a non-zero Database_Index only on
       // Valkey/Redis Server_Version >= 9.0.0. Detect the version
@@ -321,68 +452,51 @@ async function connectToValkeyLocked(
         }
       }
 
-      const { discoveredClusterNodes, clusterId } = await discoverCluster(standaloneClient, payload)
+      const { discoveredClusterNodes } = probed
       standaloneClient.close()
 
-      const existingClusterConnection = await getExistingClusterClient(discoveredClusterNodes, clients, payload.sessionId)
-      let clusterClient: GlideClusterClient
-      if (existingClusterConnection && !payload.isRetry) {
-        clusterClient = existingClusterConnection.client
-        shouldCloseClusterClientOnError = false
-      } else {
-        const inflight = inFlightClusterClients.get(clusterId)
-        if (inflight) {
-          clusterClient = await inflight
-          shouldCloseClusterClientOnError = false
-        } else {
-          ownInflight = createClusterValkeyClient({
-            addresses,
-            credentials,
-            useTLS,
-            verifyTlsCertificate,
-            caCertPath,
-            databaseId: clusterDatabaseId,
-          })
-          inFlightClusterClients.set(clusterId, ownInflight)
-          try {
-            clusterClient = await ownInflight
-            shouldCloseClusterClientOnError = true
-          } catch (err) {
-            // Surface failure to siblings awaiting our promise and clear the slot
-            // so the next connector can retry instead of inheriting a permanent reject.
-            inFlightClusterClients.delete(clusterId)
-            throw err
-          }
-        }
-      }
+      // One cluster client for this connectionId, with the nonce as its name.
+      const clientName = mintClientName()
+      const clusterClient = await createClusterValkeyClient({
+        addresses,
+        credentials,
+        profile,
+        databaseId: clusterDatabaseId,
+        clientName,
+      })
+      shouldCloseClusterClientOnError = true
 
       try {
-        clusterCredentials.set(clusterId, payload.connectionDetails.password)
-        clusterNodesRegistry.set(clusterId, discoveredClusterNodes)
-
-        if (isWebMode) {
-          reconcileClusterMetricsServers(metricsServerMap)
-        }
+        // The cluster id: the collector that finds the nonce, an open
+        // record of this user with a proof, or a new server id.
+        const { clusterId, collectorName, record } = await resolveClusterId({
+          scope: ctx.recordScope,
+          valkeyUser,
+          seed: endpoint,
+          topology: discoveredClusterNodes,
+          nonce: clientName,
+        }, getCollectorDeps())
+        joinRecord(record, { owner: ctx, connectionId, seed: endpoint })
 
         await commitClusterConnection(ctx, ws, {
           clusterClient,
           clusterId,
           connectionId,
           seedAddress: addresses[0],
-          discoveredClusterNodes,
+          discoveredClusterNodes: record.topology,
+          clientName,
+          collectorName,
+          valkeyUser,
+          db: clusterDatabaseId,
         })
-
-        if (payload.isRetry && existingClusterConnection) {
-          updateClusterNodesClient(clients, existingClusterConnection, clusterClient)
-        }
+        closeStaleCluster(clusterClient)
 
         shouldCloseClusterClientOnError = false
-        if (authType === "gcp-iam") registerGcpTokenRefresh(clusterClient, `cluster ${clusterId}`, useTLS, verifyTlsCertificate)
+        if (authType === "gcp-iam") {
+          registerGcpTokenRefresh(clusterClient, `cluster ${clusterId}`, useTLS, verifyTlsCertificate, caCertPath)
+        }
         return clusterClient
       } finally {
-        if (ownInflight && inFlightClusterClients.get(clusterId) === ownInflight) {
-          inFlightClusterClients.delete(clusterId)
-        }
         if (shouldCloseClusterClientOnError) {
           try {
             clusterClient.close()
@@ -418,17 +532,26 @@ async function connectToValkeyLocked(
       standaloneClient = await createStandaloneValkeyClient({
         addresses,
         credentials,
-        useTLS,
-        verifyTlsCertificate,
-        caCertPath,
+        profile,
         databaseId: db,
+        clientName: standaloneNonce,
       })
-      clients.set(connectionId, { client: standaloneClient })
+      clients.set(connectionId, { client: standaloneClient, clientName: standaloneNonce, valkeyUser, db })
     }
 
     console.log("Connected to standalone")
 
-    subscribe(payload.connectionId, ws)
+    // The collector of the node, by run_id and the nonce. The reply does not change.
+    if (standaloneNonce) {
+      const collectorName = await resolveStandaloneCollector(
+        { runId: probed.cluster ? undefined : probed.runId, valkeyUser, nonce: standaloneNonce },
+        getCollectorDeps(),
+      )
+      const entry = clients.get(connectionId)
+      if (entry?.client === standaloneClient) entry.collectorName = collectorName
+    }
+
+    subscribe(scopedId(ctx.ownerKey, payload.connectionId), ws)
 
     const [keyEvictionPolicy, jsonModuleAvailable] = await Promise.all([
       getKeyEvictionPolicy(standaloneClient),
@@ -443,7 +566,7 @@ async function connectToValkeyLocked(
       },
     })
 
-    if (authType === "gcp-iam") registerGcpTokenRefresh(standaloneClient, connectionId, useTLS, verifyTlsCertificate)
+    if (authType === "gcp-iam") registerGcpTokenRefresh(standaloneClient, connectionId, useTLS, verifyTlsCertificate, caCertPath)
     return standaloneClient
     
   } catch (err) {
@@ -491,42 +614,16 @@ export async function discoverTopology(
   payload: { discoveryId: string; connectionDetails: ConnectionDetails },
 ): Promise<void> {
   const { discoveryId, connectionDetails } = payload
-  const {
-    host, port, username, password, tls: useTLS,
-    verifyTlsCertificate, authType, awsRegion, awsReplicationGroupId,
-  } = connectionDetails
-  // VALKEY_CA_CERT_PATH is a server-side default: the UI has no CA field, so a
-  // UI-initiated discovery can only get a private CA from the environment.
-  // An empty persisted value counts as missing, hence `||` not `??`.
-  const caCertPath = connectionDetails.caCertPath || process.env.VALKEY_CA_CERT_PATH
 
-  const addresses = [{ host, port: Number(port) }]
-
-  let client: GlideClient | undefined
   try {
-    const credentials: ServerCredentials | undefined =
-      authType === "iam"
-        ? {
-          username: username!,
-          iamConfig: {
-            clusterName: awsReplicationGroupId!,
-            service: ServiceType.Elasticache,
-            region: awsRegion!,
-          },
-        }
-        : authType === "gcp-iam"
-          ? { username: "default", password: await mintGcpAccessToken(useTLS, verifyTlsCertificate) }
-          : password ? { username, password } : undefined
-
-    // Cluster discovery is read-only `CLUSTER SLOTS` against the seed node;
-    // database selection is irrelevant for cluster commands. Skip
-    // `databaseId` entirely so Glide does not issue `SELECT` (cluster nodes
-    // reject `SELECT` even for db 0).
-    client = await createStandaloneValkeyClient({ addresses, credentials, useTLS, verifyTlsCertificate, caCertPath })
-    const { discoveredClusterNodes } = await discoverCluster(client, { connectionDetails })
-    if (Object.keys(discoveredClusterNodes).length < 1) {
+    // The probe proves the credentials and reads `CLUSTER SLOTS` from the seed
+    // node. No client is kept: discovery creates no owner state.
+    const endpoint = normalizeEndpoint(connectionDetails.host, connectionDetails.port)
+    const probed = await proveCredentials(connectionDetails, endpoint)
+    if (!probed.cluster || Object.keys(probed.discoveredClusterNodes).length < 1) {
       throw new Error("Unable to discover cluster")
     }
+    const { discoveredClusterNodes } = probed
     ws.send(
       JSON.stringify({
         type: VALKEY.TOPOLOGY.discoveryEndpointFulfilled,
@@ -542,59 +639,42 @@ export async function discoverTopology(
         payload: { discoveryId, errorMessage },
       }),
     )
-  } finally {
-    client?.close()
   }
 }
 
-export async function belongsToCluster(client: GlideClient): Promise<boolean> {
+/** The node's `run_id` from `INFO server`, when it is 40 hex characters. A failed read gives undefined. */
+async function readRunId(client: Pick<GlideClient, "info">): Promise<string | undefined> {
+  try {
+    const runId = parseInfo(await client.info([InfoOptions.Server]))["run_id"]
+    return isRunId(runId) ? runId : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export async function belongsToCluster(client: Pick<GlideClient, "info">): Promise<boolean> {
   const response = await client.info([InfoOptions.Cluster])
   const parsed = parseInfo(response)
   return parsed["cluster_enabled"] === "1"
 }
 
-function updateClusterNodesClient(
-  clients: Map<string, {client: GlideClient | GlideClusterClient, clusterId?: string}>, 
-  existingClusterConnection: {client: GlideClient | GlideClusterClient, clusterId?: string},
-  newClusterClient: GlideClusterClient,
-) {
-  const sharedIds = [...clients.entries()]
-    .filter(([, entry]) => entry.client === existingClusterConnection.client)
-    .map(([id]) => id)
-
-  // Stop the GCP IAM token-refresh timer before closing so the stale client is
-  // released immediately rather than lingering until the next refresh interval.
-  unregisterGcpTokenRefresh(existingClusterConnection.client)
-  try { existingClusterConnection.client.close() } catch (error) {
-    console.error(`Error closing stale client for ${existingClusterConnection.clusterId}:`, error)
-  }
-  // Update map with new client
-  sharedIds.forEach((id) => clients.set(id, { client: newClusterClient!, clusterId: existingClusterConnection.clusterId }))
-}
-
 async function commitClusterConnection(
-  ctx: ConnectionContext,
+  ctx: OwnerState,
   ws: WebSocket,
   commit: ClusterCommit,
 ): Promise<GlideClusterClient> {
-  const { clients, connectedNodesByCluster, clusterNodesRegistry } = ctx
-  const { clusterClient, clusterId, connectionId, seedAddress, discoveredClusterNodes } = commit
+  const { clients } = ctx
+  const { clusterClient, clusterId, connectionId, seedAddress, discoveredClusterNodes, clientName, collectorName, valkeyUser, db } = commit
 
-  const [clusterSlotStatsEnabled, keyEvictionPolicy, jsonModuleAvailable, databasesCount] = await Promise.all([
-    getClusterSlotStatsEnabled(clusterClient),
+  const [keyEvictionPolicy, jsonModuleAvailable, databasesCount] = await Promise.all([
     getKeyEvictionPolicy(clusterClient),
     checkJsonModuleAvailability(clusterClient, connectionId),
     getDatabasesCount(clusterClient, ["cluster-databases", "databases"]),
   ])
 
-  clusterNodesRegistry.set(clusterId, discoveredClusterNodes)
-  clients.set(connectionId, { client: clusterClient, clusterId })
+  clients.set(connectionId, { client: clusterClient, clusterId, clientName, collectorName, valkeyUser, db })
 
-  const nodes = connectedNodesByCluster.get(clusterId)
-  if (nodes === undefined) connectedNodesByCluster.set(clusterId, [connectionId])
-  else if (!nodes.includes(connectionId)) nodes.push(connectionId)
-
-  subscribe(connectionId, ws)
+  subscribe(scopedId(ctx.ownerKey, connectionId), ws)
 
   sendAddCluster(ws, clusterId, discoveredClusterNodes)
   sendClusterConnectFulfilled(ws, {
@@ -603,7 +683,6 @@ async function commitClusterConnection(
     connectionDetails: {
       clusterId,
       keyEvictionPolicy,
-      clusterSlotStatsEnabled,
       jsonModuleAvailable,
       ...(databasesCount !== null && { databasesCount }),
     },
@@ -612,29 +691,89 @@ async function commitClusterConnection(
   return clusterClient
 }
 
+/**
+ * A reconnect reuses the client of a cluster connection. When no collector
+ * bound the connection at its first connect (the collector was in `error`,
+ * or still starting after the wait), choose and bind a collector again, with
+ * the same client and nonce. A bind that passes moves the connection to the
+ * collector's record, so its cluster id becomes the collector name, and ends
+ * its access sessions, which hold the state of no collector.
+ */
+async function bindAgain(
+  ctx: OwnerState,
+  connectionId: string,
+  entry: ClientEntry,
+  { seed, topology, valkeyUser }: { seed: Endpoint; topology: ClusterNodeMap; valkeyUser: string },
+): Promise<{ clusterId: string; collectorName: string | undefined }> {
+  const current = { clusterId: entry.clusterId!, collectorName: entry.collectorName }
+  if (entry.collectorName || !entry.clientName) return current
+  const resolved = await resolveClusterId({
+    scope: ctx.recordScope, valkeyUser, seed, topology, nonce: entry.clientName,
+  }, getCollectorDeps())
+  if (!resolved.collectorName || ctx.clients.get(connectionId) !== entry) return current
+  leaveRecord(ctx, connectionId, current.clusterId)
+  joinRecord(resolved.record, { owner: ctx, connectionId, seed })
+  accessSessions().releaseConnection(ctx, connectionId)
+  return { clusterId: resolved.clusterId, collectorName: resolved.collectorName }
+}
+
 function sendStandaloneConnectFulfilled(ws: WebSocket, payload: StandaloneConnectFulfilledPayload) {
   ws.send(JSON.stringify({ type: VALKEY.CONNECTION.standaloneConnectFulfilled, payload }))
 }
 
+/** One node entry of a `CLUSTER SLOTS` slot range: host, port and node id. */
+const readSlotNode = (raw: unknown): { host: string; port: number; id: string } => {
+  if (!Array.isArray(raw)) throw new Error("CLUSTER SLOTS node is not an array")
+  const [host, port, id] = raw
+  if (typeof host !== "string" || !Number.isInteger(port) || !isValkeyNodeId(id)) {
+    throw new Error("CLUSTER SLOTS node has an invalid host, port or node id")
+  }
+  return { host, port, id }
+}
+
+/**
+ * Read the cluster topology from `CLUSTER SLOTS`.
+ *
+ * Every node id must be 40 hex characters (`isValkeyNodeId`). One invalid
+ * entry rejects the whole reply, so no Valkey string becomes a key before
+ * it is checked.
+ *
+ * @returns the primaries keyed by `<host>-<port>` with their node id and
+ * replicas, the id of the first primary, and the set of all node ids.
+ */
 export async function discoverCluster(
-  client: GlideClient | GlideClusterClient, 
-  payload: { connectionDetails: NodeInfo, connectionId?: string;},
+  client: Pick<GlideClient | GlideClusterClient | AuthProbe, "customCommand">,
+  payload: { connectionDetails: DiscoveryDetails, connectionId?: string;},
 )  {
   try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const response = await client.customCommand(["CLUSTER", "SLOTS"]) as any[][]
-    // First primary node's ID
-    const clusterId = R.path([0, 2, 2], response)
+    const response = await client.customCommand(["CLUSTER", "SLOTS"])
+    if (!Array.isArray(response) || response.length === 0) throw new Error("Empty CLUSTER SLOTS reply")
 
-    const discoveredClusterNodes = response.reduce((acc, slotRange) => {
-      const [, , ...nodes] = slotRange
-      const [primaryHost, primaryPort] = nodes[0]
-      const primaryKey = sanitizeUrl(`${primaryHost}-${primaryPort}`)
+    const nodeIds = new Set<string>()
+    const discoveredClusterNodes: Record<string, {
+      id: string;
+      host: string;
+      port: number;
+      username?: string,
+      replicas: { id: string; host: string; port: number }[];
+    }> = {}
+    let clusterId: string | undefined
 
-      if (!acc[primaryKey]) {
-        acc[primaryKey] = {
-          host: primaryHost,
-          port: primaryPort,
+    for (const slotRange of response) {
+      if (!Array.isArray(slotRange) || slotRange.length < 3) throw new Error("CLUSTER SLOTS range has no node")
+      const [, , ...rawNodes] = slotRange
+      const [primary, ...replicas] = rawNodes.map(readSlotNode)
+      clusterId ??= primary.id
+      nodeIds.add(primary.id)
+      // The same key as the connection id and the collector node id: the
+      // normalized (lower-case) host and the port.
+      const primaryKey = nodeIdOf(primary.host, primary.port)
+
+      if (!Object.hasOwn(discoveredClusterNodes, primaryKey)) {
+        discoveredClusterNodes[primaryKey] = {
+          id: primary.id,
+          host: primary.host,
+          port: primary.port,
           username: payload.connectionDetails.username,
           ...(payload.connectionDetails.authType === "iam" && {
             authType: "iam" as const,
@@ -644,37 +783,19 @@ export async function discoverCluster(
           ...(payload.connectionDetails.authType === "gcp-iam" && {
             authType: "gcp-iam" as const,
           }),
-          tls: payload.connectionDetails.tls,
-          verifyTlsCertificate: payload.connectionDetails.verifyTlsCertificate,
-          caCertPath: payload.connectionDetails.caCertPath,
           replicas: [],
         }
       }
       // add replicas under their primary
-      nodes.slice(1).forEach(([host, port, id]) => {
-        const replica = { id, host, port }
+      replicas.forEach(({ host, port, id }) => {
+        nodeIds.add(id)
+        const known = discoveredClusterNodes[primaryKey].replicas
         // avoid duplicates
-        if (!acc[primaryKey].replicas.some((r) => r.id === id)) {
-          acc[primaryKey].replicas.push(replica)
-        }
+        if (!known.some((r) => r.id === id)) known.push({ id, host, port })
       })
+    }
 
-      if (Object.keys(acc).length < 1) {
-        throw new Error("Unable to discover cluster")
-      }
-
-      return acc
-    }, {} as Record<string, {
-      host: string;
-      port: number;
-      username?: string,
-      tls: boolean,
-      verifyTlsCertificate: boolean,
-      caCertPath?: string,
-      replicas: { id: string; host: string; port: number }[];
-    }>)
-
-    return { discoveredClusterNodes, clusterId }
+    return { discoveredClusterNodes, clusterId, nodeIds }
   } catch (err) {
     console.error("Error discovering cluster:", err)
     throw new Error("Failed to discover cluster") 
@@ -698,86 +819,34 @@ function sendClusterConnectFulfilled(ws: WebSocket, payload: ClusterConnectFulfi
   ws.send(JSON.stringify({ type: VALKEY.CONNECTION.clusterConnectFulfilled, payload }))
 }
 
-export async function getExistingConnection(
-  payload:{connectionId: string, connectionDetails: ConnectionDetails, isRetry?: boolean, sessionId: string},
-  clients: Map<string, {client: GlideClient | GlideClusterClient, clusterId?: string}>,
-) : Promise<{ client: GlideClient | GlideClusterClient; clusterId?: string | undefined; } | undefined>
-{
-  const { connectionId, connectionDetails, isRetry, sessionId } = payload
+/**
+ * The owner's existing client for this connectionId, if any. `clients` holds
+ * only the clients of one owner (one Valkey user on one deployment), so a hit
+ * is a client this identity already opened to this deployment. Reuse is by id
+ * only; the caller proved the credentials with a fresh AUTH first.
+ */
+export function getExistingConnection(
+  payload: { connectionId: string, isRetry?: boolean },
+  clients: OwnerState["clients"],
+): ReturnType<OwnerState["clients"]["get"]> {
   // If the frontend is retrying a broken connection, it's not a duplicate
-  if (isRetry) {
-    return undefined
-  }
-
-  const resolvedAddresses = (await resolveHostnameOrIpAddress(connectionDetails.host)).addresses
-  // Prevent duplicate connections:
-  // 1) True if any resolved host:port:db is already connected
-  // 2) Or if this connectionId already exists as a standalone connection
-
-  // Only reuse a cached client this session is authorized for. Otherwise a session
-  // could inherit another session's authenticated client by supplying a matching
-  // endpoint with the wrong/blank credentials (credential-blind reuse). The matched id
-  // is the exact node being (re)connected to; owning it is required to reuse its client.
-  if (clients.has(connectionId)) {
-    return isConnectionAuthorized(sessionId, connectionId) ? clients.get(connectionId) : undefined
-  }
-
-  const db = connectionDetails.db
-  const existingConnectionId = resolvedAddresses
-    .map((address) => buildConnectionId(address, connectionDetails.port, db))
-    .find((key) => clients.has(key))
-
-  if (!existingConnectionId) return undefined
-  return isConnectionAuthorized(sessionId, existingConnectionId) ? clients.get(existingConnectionId) : undefined
+  if (payload.isRetry) return undefined
+  return clients.get(payload.connectionId)
 }
 
-export async function closeMetricsServer(
-  connectionId: string,
-  metricsServerMap: MetricsServerMap,
-  clients: Map<string, { client: GlideClient | GlideClusterClient; clusterId?: string }>,
-) {
-  // Map Connection_Identifier → metrics-node-id at the boundary.
-  const nodeId = toNodeId(connectionId)
-
-  // N:1 invariant: many user-visible connections may share one metrics
-  // process for the same (host, port). Only close when this is the LAST
-  // sibling, otherwise we'd orphan still-active dbs on the same node.
-  // The `id !== connectionId` guard tolerates callers that haven't yet
-  // removed `connectionId` from `clients`; teardownConnection currently
-  // removes first, so this is belt-and-suspenders.
-  const stillReferenced = [...clients.keys()].some(
-    (id) => id !== connectionId && toNodeId(id) === nodeId,
-  )
-  if (stillReferenced) return
-
-  const metricsServerUri = metricsServerMap.get(nodeId)?.metricsURI
-  if (metricsServerUri) {
-    const res = await fetch(buildUrl(metricsServerUri, "/connection/close"), 
-      { method: "POST",
-        headers: { "Content-Type": "application/json" }, 
-        body: JSON.stringify({ connectionId: nodeId }), 
-      })
-    if (res.ok) {
-      metricsServerMap.delete(nodeId)
-      forgetCollectorKey(nodeId)
-      console.log(`Metrics server for ${nodeId} closed successfully`)
-    }
-    else console.warn("Could not kill metrics server process")
-  }
-}
-
+/**
+ * Close an owner's client for `connectionId` when no other entry shares it.
+ *
+ * The cluster record keeps the topology while another member uses it. The
+ * owner's CPU baselines go when the owner has no member left in the record.
+ * The access sessions of the connection end.
+ */
 export function teardownConnection(
-  ctx: Omit<ConnectionContext, "connectedNodesByCluster">,
+  ctx: OwnerState,
   connectionId: string,
 ) {
-  const { clients, clusterNodesRegistry, metricsServerMap } = ctx
-
-  // In web mode, metrics servers are managed by the orchestrator
-  if (!isWebMode) {
-    closeMetricsServer(connectionId, metricsServerMap, clients).catch((err) =>
-      console.error(`Error closing metrics server for ${connectionId}:`, err),
-    )
-  }
+  const { clients, ownerKey } = ctx
+  accessSessions().releaseConnection(ctx, connectionId)
 
   const connection = clients.get(connectionId)
   clients.delete(connectionId)
@@ -789,17 +858,15 @@ export function teardownConnection(
     } catch (error) {
       console.error(`Error closing connection ${connectionId}:`, error)
     }
+  }
 
-    if (connection.clusterId) {
-      // Polling ends with the client; drop all CPU baselines so a reconnect starts fresh
-      Object.keys(clusterNodesRegistry.get(connection.clusterId) ?? {}).forEach(
-        (nodeId) => clearCpuSamples(nodeId),
-      )
-
-      if (!isWebMode) {
-        clusterNodesRegistry.delete(connection.clusterId)
-        clusterCredentials.delete(connection.clusterId)
-      }
+  if (connection?.clusterId) {
+    const { clusterId } = connection
+    const topology = clusterRecordOf(ctx.recordScope, clusterId)?.topology
+    if (leaveRecord(ctx, connectionId, clusterId)) {
+      Object.keys(topology ?? {}).forEach((nodeId) => clearCpuSamples(scopedId(ownerKey, nodeId)))
     }
   }
+
+  removeOwnerStateIfUnused(ctx)
 }

@@ -13,8 +13,10 @@ import {
   type EndpointType
 } from "@common/src/constants"
 import * as R from "ramda"
+import { buildConnectionId, normalizeEndpoint } from "@common/src/connection-id.ts"
 import type { NodeRole } from "@/state/valkey-features/cluster/clusterSlice"
 import { secureStorage } from "@/utils/secureStorage"
+import { persistConnections } from "@/state/persistConnections"
 
 type ConnectionStatus =
   | typeof NOT_CONNECTED | typeof CONNECTED | typeof CONNECTING | typeof RECONNECTING
@@ -32,9 +34,7 @@ export interface ConnectionDetails {
   alias?: string;
   role?: NodeRole;
   clusterId?: string;
-  // Eviction policy required for getting hot keys using hot slots
   keyEvictionPolicy?: KeyEvictionPolicy;
-  clusterSlotStatsEnabled?: boolean
   // JSON module availability check
   jsonModuleAvailable?: boolean;
   endpointType: EndpointType
@@ -94,6 +94,19 @@ export const isAutoResumeEligible = (connection: ConnectionState): boolean => {
   return R.isNil(password)
 }
 
+/**
+ * True when the reconnect epics will send a connect for this connection after
+ * the WebSocket reconnects: `autoReconnectEpic` for a broken connection with
+ * a stored or empty password or IAM, and `autoResumeEpic` for the rest.
+ */
+export const willAutoConnect = (connection: ConnectionState): boolean => {
+  const { status, connectionDetails: { password, authType } } = connection
+  if (status === DISCONNECTED) {
+    return R.isNotNil(password) || authType === "iam" || authType === "gcp-iam"
+  }
+  return isAutoResumeEligible(connection)
+}
+
 // Drops a saved password that isn't known to be encrypted, so it re-prompts on next use.
 export const stripUnencryptedPassword = (connection: ConnectionState): ConnectionState =>
   connection.isPasswordEncrypted === true || !connection.connectionDetails?.password
@@ -106,6 +119,60 @@ const buildSearchableText = (connectionId: string, details: ConnectionDetails) =
     .join(" ")
     .toLowerCase()
 
+/**
+ * Re-key saved connections whose id no longer matches their normalized host and
+ * port. The server rejects a connect whose id differs from
+ * `buildConnectionId(normalizeEndpoint(host, port), db)`, and auto-resume
+ * resends the saved id, so an entry saved with an upper-case host before host
+ * normalization would never reconnect.
+ *
+ * Two saved entries can normalize to one key (the same ElastiCache node name
+ * typed once with capitals and once without was two entries before). Nothing is overwritten: the entry
+ * already stored under the normalized key wins, whatever its position, and any
+ * other entry that would land on a taken key stays under its original key with
+ * its details untouched, so the user can edit or delete it. Entries whose
+ * details do not normalize keep their key too. Returns whether anything changed.
+ */
+const rekeyNormalized = (
+  connections: Record<string, ConnectionState>,
+): { connections: Record<string, ConnectionState>; changed: boolean } => {
+  type Planned = { key: string; conn: ConnectionState; newKey: string | undefined; normalized: ConnectionState }
+  const planned: Planned[] = Object.entries(connections).map(([key, conn]) => {
+    try {
+      const endpoint = normalizeEndpoint(conn.connectionDetails.host, conn.connectionDetails.port)
+      const newKey = buildConnectionId(endpoint.host, endpoint.port, conn.connectionDetails.db)
+      const details = { ...conn.connectionDetails, host: endpoint.host, port: String(endpoint.port) }
+      return { key, conn, newKey, normalized: { ...conn, connectionDetails: details } }
+    } catch {
+      return { key, conn, newKey: undefined, normalized: conn }
+    }
+  })
+
+  const out: Record<string, ConnectionState> = {}
+  let changed = false
+  // Pass 1: entries that already sit under their normalized key, and entries
+  // that do not normalize. These never move.
+  for (const p of planned) {
+    if (p.newKey === undefined) out[p.key] = p.conn
+    else if (p.newKey === p.key) {
+      out[p.key] = p.normalized
+      if (p.normalized.connectionDetails.host !== p.conn.connectionDetails.host
+        || p.normalized.connectionDetails.port !== p.conn.connectionDetails.port) changed = true
+    }
+  }
+  // Pass 2: entries that need a new key. Move only onto a free key.
+  for (const p of planned) {
+    if (p.newKey === undefined || p.newKey === p.key) continue
+    if (p.newKey in out) {
+      out[p.key] = p.conn
+    } else {
+      out[p.newKey] = p.normalized
+      changed = true
+    }
+  }
+  return { connections: out, changed }
+}
+
 const currentConnections = R.pipe(
   (v: string) => localStorage.getItem(v),
   // Older payloads written before `db` existed deserialize without it. Parse
@@ -117,18 +184,26 @@ const currentConnections = R.pipe(
     : JSON.parse(s) as Record<string, ConnectionState & {
       connectionDetails: Omit<ConnectionDetails, "db"> & { db?: number };
     }>),
-  R.mapObjIndexed((conn): ConnectionState => {
-    const normalized: ConnectionState = {
+  (saved) => {
+    // Older builds can leave an incomplete row after a deleted connection finishes connecting.
+    const connections = R.filter((conn) => conn?.connectionDetails != null &&
+      typeof conn.connectionDetails === "object" && !Array.isArray(conn.connectionDetails), saved)
+    const normalized = R.mapObjIndexed((conn): ConnectionState => ({
       ...conn,
       connectionDetails: {
         ...conn.connectionDetails,
         db: conn.connectionDetails.db ?? 0,
       },
+    }), connections)
+    const rekeyed = rekeyNormalized(normalized)
+    if (rekeyed.changed || Object.keys(connections).length !== Object.keys(saved).length) {
+      persistConnections(rekeyed.connections)
     }
-    return isAutoResumeEligible(normalized)
-      ? { ...normalized, status: RECONNECTING }
-      : normalized
-  }),
+    return rekeyed.connections
+  },
+  R.mapObjIndexed((conn): ConnectionState =>
+    isAutoResumeEligible(conn) ? { ...conn, status: RECONNECTING } : conn,
+  ),
 )(LOCAL_STORAGE.VALKEY_CONNECTIONS)
 
 const connectionSlice = createSlice({
@@ -170,7 +245,6 @@ const connectionSlice = createSlice({
           password: (R.isNotNil(connectionDetails.password) && secureStorage.isElectron()) || R.isEmpty(connectionDetails.password)
             ? connectionDetails.password
             : undefined,
-          clusterSlotStatsEnabled: false,
           jsonModuleAvailable: false,
         },
         searchableText: buildSearchableText(connectionId, connectionDetails),
@@ -207,6 +281,7 @@ const connectionSlice = createSlice({
           connectionState.connectionDetails.databasesCount
         }
 
+        delete connectionState.reconnect
         connectionState.connectionHistory ??= []
         connectionState.connectionHistory.push({
           timestamp: Date.now(),
@@ -217,14 +292,14 @@ const connectionSlice = createSlice({
     },
     clusterConnectFulfilled: (state, action) => {
       const { connectionId, connectionDetails } = action.payload
-      const { clusterId, keyEvictionPolicy, clusterSlotStatsEnabled, jsonModuleAvailable, databasesCount } = connectionDetails
+      const { clusterId, keyEvictionPolicy, jsonModuleAvailable, databasesCount } = connectionDetails
 
       const connectionState = state.connections[connectionId]
+      if (!connectionState) return
       connectionState.status = CONNECTED
       connectionState.errorMessage = null
       connectionState.connectionDetails.clusterId = clusterId
       connectionState.connectionDetails.keyEvictionPolicy = keyEvictionPolicy
-      connectionState.connectionDetails.clusterSlotStatsEnabled = clusterSlotStatsEnabled
       connectionState.connectionDetails.jsonModuleAvailable = jsonModuleAvailable
       connectionState.connectionDetails.databasesCount = databasesCount ??
       connectionState.connectionDetails.databasesCount

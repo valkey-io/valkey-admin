@@ -18,6 +18,7 @@ export class WsClient {
     timer: NodeJS.Timeout
   }> = []
   private closed = false
+  private listeners: Array<(raw: string) => void> = []
 
   private constructor(socket: WebSocket) {
     this.socket = socket
@@ -108,6 +109,11 @@ export class WsClient {
     return results
   }
 
+  /** Call `listener` with the raw text of every inbound frame. */
+  onAnyMessage(listener: (raw: string) => void): void {
+    this.listeners.push(listener)
+  }
+
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
@@ -125,9 +131,11 @@ export class WsClient {
   }
 
   private onMessage(data: WebSocket.RawData): void {
+    const raw = data.toString()
+    for (const listener of this.listeners) listener(raw)
     let msg: InboundMessage
     try {
-      msg = JSON.parse(data.toString())
+      msg = JSON.parse(raw)
     } catch {
       return
     }

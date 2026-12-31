@@ -18,7 +18,7 @@ Overrides the WebSocket URL the frontend connects to. Read via `import.meta.env`
 
 When unset, the frontend chooses a URL automatically based on where it is running:
 
-- **Electron** (`window.location.protocol === "file:"`) → `ws://localhost:8080`
+- **Electron** (`window.location.protocol === "file:"`) → `ws://127.0.0.1:8080`. The URL uses the IPv4 loopback address that the server binds, not `localhost`. For `localhost`, Chromium tries `[::1]` first, and another local user could listen on that address.
 - **HTTPS browser** → `wss://${window.location.host}`
 - **HTTP browser** → `ws://${window.location.host}`
 

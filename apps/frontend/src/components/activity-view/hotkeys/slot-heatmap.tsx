@@ -11,7 +11,7 @@ import { StaticTableHeader } from "../../ui/sortable-table-header"
 import { HeatmapLegend } from "./heatmap-legend"
 import { NodeFilterDropdown } from "./node-filter-dropdown"
 import { getColor, snapToBucket, toRatio } from "./heatmap-scale"
-import type { HotKeyEntry } from "./hot-keys"
+import type { HotKeyEntry } from "@common/src/hotkeys"
 
 interface SlotGroup {
   slotId: number
@@ -115,7 +115,7 @@ function SlotDetails({ group, totalHotKeys, onKeyClick }: {
             <>
               {" "}in Node{" "}
               {clusterId ? (
-                <Link className="underline hover:text-primary" to={`/${clusterId}/${id}/cluster-topology`}>
+                <Link className="underline hover:text-primary" to={`/${clusterId}/${id}/nodes/${group.nodeId}/dashboard`}>
                   {nodeLabel}
                 </Link>
               ) : (
@@ -154,7 +154,7 @@ function SlotDetails({ group, totalHotKeys, onKeyClick }: {
               <Typography variant="bodySm">{size === null ? "—" : formatBytes(size)}</Typography>
             </td>
             <td className="px-4 py-2 w-1/4 text-center">
-              <Typography className="whitespace-nowrap" variant="bodySm">{convertTTL(ttl)}</Typography>
+              <Typography className="whitespace-nowrap" variant="bodySm">{ttl === null ? "—" : convertTTL(ttl)}</Typography>
             </td>
           </tr>
         ))}

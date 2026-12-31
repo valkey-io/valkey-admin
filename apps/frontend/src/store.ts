@@ -17,6 +17,8 @@ import cpuReducer from "@/state/valkey-features/cpu/cpuSlice.ts"
 import memoryReducer from "@/state/valkey-features/memory/memorySlice.ts"
 import monitorReducer from "@/state/valkey-features/monitor/monitorSlice.ts"
 import topologyReducer from "@/state/valkey-features/topology/topologySlice.ts"
+import actionRejectedReducer from "@/state/valkey-features/errors/actionRejectedSlice.ts"
+import collectorAccessReducer from "@/state/valkey-features/collectorAccess/collectorAccessSlice.ts"
 
 export const store = configureStore({
   reducer: {
@@ -34,6 +36,8 @@ export const store = configureStore({
     [VALKEY.MEMORY.name]: memoryReducer,
     [VALKEY.MONITOR.name]: monitorReducer,
     [VALKEY.TOPOLOGY.name]: topologyReducer,
+    [VALKEY.ERROR.name]: actionRejectedReducer,
+    [VALKEY.COLLECTOR_ACCESS.name]: collectorAccessReducer,
   },
   middleware: (getDefaultMiddleware) => {
     return getDefaultMiddleware({

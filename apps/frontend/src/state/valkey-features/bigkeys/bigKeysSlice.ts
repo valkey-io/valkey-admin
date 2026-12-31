@@ -1,20 +1,17 @@
-import { createSlice } from "@reduxjs/toolkit"
-import { type JSONObject } from "@common/src/json-utils"
+import { createSlice, type PayloadAction } from "@reduxjs/toolkit"
 import { ERROR, FULFILLED, PENDING, VALKEY } from "@common/src/constants.ts"
 import { toNodeId } from "@common/src/connection-id.ts"
 import * as R from "ramda"
+import type {
+  BigKey,
+  BigKeysErrorPayload,
+  BigKeysFulfilledPayload,
+  BigKeysRequestPayload
+} from "@common/src/bigkeys.ts"
+import type { NodeError } from "@common/src/node-results.ts"
 import type { RootState } from "@/store.ts"
 
 type BigKeysStatus = typeof PENDING | typeof FULFILLED | typeof ERROR
-
-export interface BigKey {
-  key: string
-  sizeBytes: number
-  type: string
-  ttl: number
-  freq: number | null
-  nodeId?: string
-}
 
 export const selectBigKeys = (targetId: string) => (state: RootState) =>
   R.pathOr<BigKey[]>([], [VALKEY.BIGKEYS.name, targetId, "keys"], state)
@@ -37,6 +34,12 @@ export const selectBigKeysTotalKeys = (targetId: string) => (state: RootState) =
 export const selectBigKeysLastScannedAt = (targetId: string) => (state: RootState) =>
   R.path([VALKEY.BIGKEYS.name, targetId, "lastScannedAt"], state) ?? null
 
+/** The collector settings of the last reply: the stored keys for each node, the scan interval, and the database. */
+export const selectBigKeysSettings = (targetId: string) => (state: RootState): { maxTopN?: number; intervalMs?: number; db?: number } => {
+  const entry = state[VALKEY.BIGKEYS.name]?.[targetId]
+  return { maxTopN: entry?.maxTopN, intervalMs: entry?.intervalMs, db: entry?.db }
+}
+
 interface BigKeysState {
   // Keyed by `targetId`: `clusterId` (cluster) or db-less `nodeId` (standalone).
   [targetId: string]: {
@@ -45,9 +48,12 @@ interface BigKeysState {
     totalKeys: number | null
     nodeId: string | null
     lastScannedAt: number | null
-    error?: JSONObject | null
-    nodeErrors?: { nodeId: string; error: string }[]
+    error?: string | null
+    nodeErrors?: NodeError[]
     status: BigKeysStatus
+    maxTopN?: number
+    intervalMs?: number
+    db?: number
   }
 }
 
@@ -66,7 +72,7 @@ const bigKeysSlice = createSlice({
   name: "bigKeys",
   initialState: initialBigKeysState,
   reducers: {
-    bigKeysRequested: (state, action) => {
+    bigKeysRequested: (state, action: PayloadAction<BigKeysRequestPayload>) => {
       const { connectionId, clusterId } = action.payload
       const targetId = clusterId ?? toNodeId(connectionId)
       if (!state[targetId]) {
@@ -77,9 +83,9 @@ const bigKeysSlice = createSlice({
         state[targetId].error = null
       }
     },
-    bigKeysFulfilled: (state, action) => {
-      const { keys, scanned, totalKeys, nodeId, scannedAt } = action.payload.parsedResponse
-      const targetId = action.payload.clusterId ?? action.payload.nodeId
+    bigKeysFulfilled: (state, action: PayloadAction<BigKeysFulfilledPayload>) => {
+      const { keys, scanned, totalKeys, nodeId, scannedAt, maxTopN, intervalMs, db } = action.payload.parsedResponse
+      const targetId = "clusterId" in action.payload ? action.payload.clusterId : action.payload.nodeId
       const nodeErrors = action.payload.nodeErrors ?? []
       state[targetId] = {
         keys,
@@ -89,9 +95,12 @@ const bigKeysSlice = createSlice({
         nodeErrors,
         lastScannedAt: scannedAt ?? null,
         status: FULFILLED,
+        maxTopN,
+        intervalMs,
+        db,
       }
     },
-    bigKeysError: (state, action) => {
+    bigKeysError: (state, action: PayloadAction<BigKeysErrorPayload>) => {
       const { error } = action.payload
       const targetId = action.payload.clusterId ?? action.payload.nodeId
       if (!state[targetId]) {

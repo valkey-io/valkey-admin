@@ -1,6 +1,8 @@
-import { createAction, createSlice } from "@reduxjs/toolkit"
+import { createAction, createSlice, type PayloadAction } from "@reduxjs/toolkit"
 import { VALKEY, METRICS_SERVER_NOT_READY } from "@common/src/constants.ts"
 import * as R from "ramda"
+import { nodeDataKey } from "../node-data-key"
+import type { StatsDataPayload, StatsErrorPayload } from "@common/src/stats.ts"
 
 interface ConnectionData {
   total_commands_processed: number | null
@@ -63,6 +65,7 @@ interface ConnectionState {
   data: ConnectionData
 }
 
+// Keyed by `nodeDataKey`: `clusterId|nodeId` for a node of a cluster, `connectionId` for standalone.
 interface InfoSliceState {
   [connectionId: string]: ConnectionState
 }
@@ -125,7 +128,8 @@ const createInitialConnectionState = (): ConnectionState => ({
   },
 })
 
-export const updateData = createAction<{connectionId: string, clusterId: string, address: { host: string, port: string }}>("updateData")
+/** Ask for the dashboard data of one node: the standalone node, or the `nodeId` of a cluster connection. */
+export const updateData = createAction<{ connectionId: string, clusterId?: string, nodeId?: string }>("updateData")
 
 const initialState: InfoSliceState = {}
 
@@ -140,8 +144,8 @@ const infoSlice = createSlice({
       }
       state[connectionId].lastUpdated = timestamp
     },
-    setData: (state, action) => {
-      const { connectionId } = action.payload
+    setData: (state, action: PayloadAction<StatsDataPayload>) => {
+      const connectionId = nodeDataKey(action.payload)
       if (!state[connectionId]) {
         state[connectionId] = createInitialConnectionState()
       }
@@ -201,8 +205,9 @@ const infoSlice = createSlice({
         pubsub_patterns : R.path(["info", "pubsub_patterns"]),
       })(action.payload)
     },
-    error: (state, action) => {
-      const { connectionId, error, errorKind } = action.payload
+    error: (state, action: PayloadAction<StatsErrorPayload>) => {
+      const { error, errorKind } = action.payload
+      const connectionId = nodeDataKey(action.payload)
       if (!state[connectionId]) {
         state[connectionId] = createInitialConnectionState()
       }

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest"
+import { describe, it, expect, beforeEach, vi } from "vitest"
 import { CONNECTED, CONNECTING, ERROR, DISCONNECTED, DISCONNECTING } from "@common/src/constants"
 import connectionReducer, {
   connectPending,
@@ -88,7 +88,6 @@ describe("connectionSlice", () => {
           tls: false,
           verifyTlsCertificate: false,
           alias: "Test",
-          clusterSlotStatsEnabled: false,
           jsonModuleAvailable: false,
         },
         searchableText: "conn-1 localhost 6379 admin test",
@@ -234,7 +233,6 @@ describe("connectionSlice", () => {
               password: "",
               tls:false,
               verifyTlsCertificate: false,
-              clusterSlotStatsEnabled: false,
               jsonModuleAvailable: false,
             },
           },
@@ -360,9 +358,41 @@ describe("connectionSlice", () => {
 
       expect(state.connections["conn-1"].connectionDetails.databasesCount).toBe(32)
     })
+
+    it("should clear reconnect state on successful connection", () => {
+      const previousState = {
+        connections: {
+          "conn-1": {
+            status: CONNECTING,
+            errorMessage: null,
+            connectionDetails: { host: "localhost", port: "6379", username: "", password: "", tls: false, verifyTlsCertificate: false },
+            reconnect: { isRetrying: true, currentAttempt: 2, maxRetries: 8 },
+          },
+        } as ValkeyConnectionsState,
+      }
+
+      const state = connectionReducer(
+        previousState,
+        standaloneConnectFulfilled({
+          connectionId: "conn-1",
+          connectionDetails: { host: "localhost", port: "6379", username: "", password: "", tls: false, verifyTlsCertificate: false },
+        }),
+      )
+
+      expect(state.connections["conn-1"].reconnect).toBeUndefined()
+    })
   })
 
   describe("clusterConnectFulfilled", () => {
+    it("ignores a success reply after the connection was deleted", () => {
+      const state = connectionReducer(initialState, clusterConnectFulfilled({
+        connectionId: "deleted",
+        connectionDetails: { clusterId: "cluster-1" },
+      }))
+
+      expect(state).toBe(initialState)
+    })
+
     it("should set status to CONNECTED and store cluster info", () => {
       const previousState = {
         connections: {
@@ -382,7 +412,6 @@ describe("connectionSlice", () => {
           connectionDetails: {
             clusterId: "cluster-1",
             keyEvictionPolicy: "allkeys-lru",
-            clusterSlotStatsEnabled: true,
             jsonModuleAvailable: true,
           },
         }),
@@ -392,7 +421,6 @@ describe("connectionSlice", () => {
       expect(state.connections["conn-1"].errorMessage).toBeNull()
       expect(state.connections["conn-1"].connectionDetails.clusterId).toBe("cluster-1")
       expect(state.connections["conn-1"].connectionDetails.keyEvictionPolicy).toBe("allkeys-lru")
-      expect(state.connections["conn-1"].connectionDetails.clusterSlotStatsEnabled).toBe(true)
       expect(state.connections["conn-1"].connectionDetails.jsonModuleAvailable).toBe(true)
     })
 
@@ -414,7 +442,6 @@ describe("connectionSlice", () => {
           connectionDetails: {
             clusterId: "cluster-1",
             keyEvictionPolicy: "allkeys-lru",
-            clusterSlotStatsEnabled: false,
             jsonModuleAvailable: false,
             databasesCount: 4,
           },
@@ -443,7 +470,6 @@ describe("connectionSlice", () => {
           connectionDetails: {
             clusterId: "cluster-1",
             keyEvictionPolicy: "allkeys-lru",
-            clusterSlotStatsEnabled: false,
             jsonModuleAvailable: false,
           },
         }),
@@ -471,7 +497,6 @@ describe("connectionSlice", () => {
           connectionDetails: {
             clusterId: "cluster-1",
             keyEvictionPolicy: "allkeys-lru",
-            clusterSlotStatsEnabled: false,
             jsonModuleAvailable: false,
           },
         }),
@@ -869,6 +894,101 @@ describe("connectionSlice", () => {
         }),
       )
       expect(state.connections["conn-1"].status).toBe(CONNECTED)
+    })
+  })
+
+  describe("saved connections load", () => {
+    // An ElastiCache node name typed with and without capitals. Distinct ids
+    // before host normalization, one id after.
+    const LOWER = "my-cache-001.abc123.0001.usw2.cache.amazonaws.com"
+    const MIXED = "My-Cache-001.Abc123.0001.usw2.cache.amazonaws.com"
+    const CAPS = "MY-CACHE-001.ABC123.0001.USW2.CACHE.AMAZONAWS.COM"
+    const LOWER_KEY = "my-cache-001-abc123-0001-usw2-cache-amazonaws-com-6379-db0"
+    const MIXED_KEY = "My-Cache-001-Abc123-0001-usw2-cache-amazonaws-com-6379-db0"
+    const CAPS_KEY = "MY-CACHE-001-ABC123-0001-USW2-CACHE-AMAZONAWS-COM-6379-db0"
+    const saved = (host: string, port: string) => ({
+      status: DISCONNECTED,
+      connectionDetails: { host, port, username: "u", tls: false, verifyTlsCertificate: false, db: 0 },
+    })
+
+    // Connections saved before host normalization carry ids the server now
+    // refuses. They are renamed on load so auto-resume keeps working.
+    it("renames entries whose key no longer matches the normalized endpoint", async () => {
+      localStorage.setItem("VALKEY_CONNECTIONS", JSON.stringify({
+        [MIXED_KEY]: saved(MIXED, "6379"),
+        "ok-6379-db0": saved("ok", "6379"),
+      }))
+      vi.resetModules()
+      const { default: reducer } = await import("./connectionSlice")
+      const state = reducer(undefined, { type: "@@init" })
+      expect(Object.keys(state.connections).sort()).toEqual([LOWER_KEY, "ok-6379-db0"])
+      expect(state.connections[LOWER_KEY].connectionDetails.host).toBe(LOWER)
+      // Persisted once, so the next load finds the new keys.
+      const persisted = JSON.parse(localStorage.getItem("VALKEY_CONNECTIONS") ?? "{}")
+      expect(Object.keys(persisted).sort()).toEqual([LOWER_KEY, "ok-6379-db0"])
+    })
+
+    // Two saved entries can normalize to one key (MIXED and LOWER above). The
+    // one already stored under the normalized key wins, whatever its position;
+    // the other keeps its original key with its own alias and history, so the
+    // user can edit or delete it.
+    it("does not overwrite an entry when two saved entries normalize to the same key", async () => {
+      const withAlias = (host: string, alias: string) => ({
+        ...saved(host, "6379"),
+        connectionDetails: { ...saved(host, "6379").connectionDetails, alias },
+        connectionHistory: [{ timestamp: 1, event: CONNECTED }],
+      })
+      // The colliding entry comes first in object order, the canonical one last.
+      localStorage.setItem("VALKEY_CONNECTIONS", JSON.stringify({
+        [MIXED_KEY]: withAlias(MIXED, "upper"),
+        [LOWER_KEY]: withAlias(LOWER, "lower"),
+      }))
+      vi.resetModules()
+      const { default: reducer } = await import("./connectionSlice")
+      const state = reducer(undefined, { type: "@@init" })
+      expect(Object.keys(state.connections).sort()).toEqual([MIXED_KEY, LOWER_KEY])
+      expect(state.connections[LOWER_KEY].connectionDetails.alias).toBe("lower")
+      expect(state.connections[MIXED_KEY].connectionDetails.alias).toBe("upper")
+      // The colliding entry is left exactly as saved: details unchanged, history kept.
+      expect(state.connections[MIXED_KEY].connectionDetails.host).toBe(MIXED)
+      expect(state.connections[MIXED_KEY].connectionHistory).toHaveLength(1)
+    })
+
+    it("keeps the first of two colliding entries when neither has the normalized key", async () => {
+      localStorage.setItem("VALKEY_CONNECTIONS", JSON.stringify({
+        [MIXED_KEY]: saved(MIXED, "6379"),
+        [CAPS_KEY]: saved(CAPS, "6379"),
+      }))
+      vi.resetModules()
+      const { default: reducer } = await import("./connectionSlice")
+      const state = reducer(undefined, { type: "@@init" })
+      expect(Object.keys(state.connections).sort()).toEqual([CAPS_KEY, LOWER_KEY])
+      expect(state.connections[LOWER_KEY].connectionDetails.host).toBe(LOWER)
+      expect(state.connections[CAPS_KEY].connectionDetails.host).toBe(CAPS)
+    })
+
+    it("drops incomplete saved entries and preserves valid connections", async () => {
+      localStorage.setItem("VALKEY_CONNECTIONS", JSON.stringify({
+        deleted: { status: DISCONNECTED },
+        empty: { status: DISCONNECTED, connectionDetails: null },
+        "ok-6379-db0": saved("ok", "6379"),
+      }))
+      vi.resetModules()
+      const { default: reducer } = await import("./connectionSlice")
+      const state = reducer(undefined, { type: "@@init" })
+
+      expect(Object.keys(state.connections)).toEqual(["ok-6379-db0"])
+      expect(state.connections["ok-6379-db0"].connectionDetails.host).toBe("ok")
+      const persisted = JSON.parse(localStorage.getItem("VALKEY_CONNECTIONS") ?? "{}")
+      expect(Object.keys(persisted)).toEqual(["ok-6379-db0"])
+    })
+
+    it("keeps an entry whose details do not normalize", async () => {
+      localStorage.setItem("VALKEY_CONNECTIONS", JSON.stringify({ "bad-abc-db0": saved("bad", "abc") }))
+      vi.resetModules()
+      const { default: reducer } = await import("./connectionSlice")
+      const state = reducer(undefined, { type: "@@init" })
+      expect(Object.keys(state.connections)).toEqual(["bad-abc-db0"])
     })
   })
 })

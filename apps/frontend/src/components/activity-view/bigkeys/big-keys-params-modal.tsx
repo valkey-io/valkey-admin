@@ -8,22 +8,32 @@ import { TooltipIcon } from "../../ui/tooltip-icon"
 interface BigKeysParamsModalProps {
   open: boolean
   onClose: () => void
-  scanLimit: number
   topN: number
-  onScan: (params: { scanLimit: number; topN: number }) => void
+  /** The keys that the collector stores for each node. Unknown before the first reply. */
+  maxTopN?: number
+  /** The `poll_ms` of the big keys scan. */
+  intervalMs?: number
+  /** The database of the scan. */
+  db?: number
+  onApply: (params: { topN: number }) => void
 }
 
-export function BigKeysParamsModal({ open, onClose, scanLimit, topN, onScan }: BigKeysParamsModalProps) {
-  const [draftScanLimit, setDraftScanLimit] = useState(scanLimit)
+const minutes = (ms: number | undefined) => (ms === undefined ? "—" : `${(ms / 60_000).toLocaleString()} min`)
+
+/**
+ * The big keys settings. The collector scans every key on its own schedule,
+ * and the operator sets the schedule in the collector file, so the dialog
+ * shows it read only. A user picks how many of the stored keys to show.
+ */
+export function BigKeysParamsModal({ open, onClose, topN, maxTopN, intervalMs, db, onApply }: BigKeysParamsModalProps) {
   const [draftTopN, setDraftTopN] = useState(topN)
 
   useEffect(() => {
-    setDraftScanLimit(scanLimit)
     setDraftTopN(topN)
-  }, [scanLimit, topN, open])
+  }, [topN, open])
 
-  const handleScan = () => {
-    onScan({ scanLimit: draftScanLimit, topN: draftTopN })
+  const handleApply = () => {
+    onApply({ topN: maxTopN === undefined ? draftTopN : Math.min(draftTopN, maxTopN) })
     onClose()
   }
 
@@ -31,39 +41,34 @@ export function BigKeysParamsModal({ open, onClose, scanLimit, topN, onScan }: B
     <ChartModal
       onClose={onClose}
       open={open}
-      subtitle="Adjust how the keyspace is scanned for the largest keys"
-      title="Scan Settings"
+      subtitle="The collector scans every key on a schedule. The operator sets the schedule in the collector file."
+      title="Big Keys Settings"
     >
       <div className="flex flex-col gap-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Typography variant="bodySm">Scan Limit</Typography>
-            <TooltipIcon
-              description={"Maximum number of keys to sample per node. Higher values scan more"
-                + " of the keyspace but take longer."}
-              size={16}
-            />
+        <dl className="flex flex-col gap-2">
+          <div className="flex items-center justify-between">
+            <dt><Typography variant="bodySm">Scan interval</Typography></dt>
+            <dd><Typography variant="bodySm">{minutes(intervalMs)}</Typography></dd>
           </div>
-          <NumberInput
-            aria-label="Scan Limit"
-            min={1}
-            onChange={setDraftScanLimit}
-            step={1000}
-            style={{ width: "120px" }}
-            value={draftScanLimit}
-          />
-        </div>
+          <div className="flex items-center justify-between">
+            <dt><Typography variant="bodySm">Database</Typography></dt>
+            <dd><Typography variant="bodySm">{db ?? "—"}</Typography></dd>
+          </div>
+        </dl>
 
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Typography variant="bodySm">Top N</Typography>
             <TooltipIcon
-              description="Number of largest keys to return from the scan."
+              description={maxTopN === undefined
+                ? "Number of largest keys to show."
+                : `Number of largest keys to show, up to ${maxTopN}: the number that the collector stores for each node.`}
               size={16}
             />
           </div>
           <NumberInput
             aria-label="Top N"
+            max={maxTopN}
             min={1}
             onChange={setDraftTopN}
             step={10}
@@ -76,8 +81,8 @@ export function BigKeysParamsModal({ open, onClose, scanLimit, topN, onScan }: B
           <Button onClick={onClose} size="sm" type="button" variant="ghost">
             Cancel
           </Button>
-          <Button onClick={handleScan} size="sm" type="button" variant="default">
-            Scan
+          <Button onClick={handleApply} size="sm" type="button" variant="default">
+            Apply
           </Button>
         </div>
       </div>

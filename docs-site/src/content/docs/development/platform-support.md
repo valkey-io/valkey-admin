@@ -9,7 +9,7 @@ Valkey Admin is designed to work across multiple platforms with varying levels o
 
 Valkey Admin uses [Valkey GLIDE](https://github.com/valkey-io/valkey-glide) as its client library and works with all versions of Valkey. Some features require newer Valkey versions:
 
-When inspecting `CLIENT LIST` or `CLIENT INFO`, operators can identify Valkey Admin connections by the reported `lib-name`, for example `GlideJS(valkey-admin-web:1.2.0)` for the server or `GlideJS(valkey-admin-metrics-k8s:1.2.0)` for a Kubernetes metrics collector. The deployment suffix is `electron`, `web`, or `k8s`.
+When inspecting `CLIENT LIST` or `CLIENT INFO`, operators can identify Valkey Admin connections by the reported `lib-name`, for example `GlideJS(valkey-admin-web:1.2.0)` for the server or `GlideJS(valkey-admin-metrics-k8s:1.2.0)` for a collector in a Kubernetes pod. The deployment suffix is `electron`, `web`, or `k8s` (when the process runs in a pod, `KUBERNETES_SERVICE_HOST` is set).
 
 | Feature | Minimum Version | Additional Requirement |
 |---------|----------------|----------------------|
@@ -62,6 +62,8 @@ There is no native Windows desktop build. Windows users run the Docker image ins
 
 ### Docker (Web Deployment)
 
+Running the web server directly on a host (bare metal or a VM, without a container) is not supported. Use the Docker image or Kubernetes.
+
 - **Support Method:** Docker image on any platform
 - **Deployment:** Web interface only, served at port `8080`
 - **Images:** `valkey/valkey-admin`, `ghcr.io/valkey-io/valkey-admin`, `public.ecr.aws/valkey/valkey-admin`
@@ -69,17 +71,15 @@ There is no native Windows desktop build. Windows users run the Docker image ins
 **Features:**
 - Web interface with all core features
 - Hot Keys monitoring and Command Logs (Valkey 8.0+/8.1+)
-- Pre-configured cluster connection via environment variables
+- Metrics collection from a [collector file](/configuration/collectors/)
 
 ### Kubernetes (Web Deployment)
 
-- **Support Method:** Sidecar pattern — metrics servers run inside each Valkey pod
-- **Recommended for:** Large clusters (50+ primaries)
+- **Support Method:** The Docker image in `DEPLOYMENT_MODE=Web`, with the collector file from a ConfigMap
+- **Recommended for:** Teams that run their Valkey clusters in Kubernetes
 
 **Features:**
-- Web interface with all core features
-- Lower memory usage on the main Valkey Admin pod compared to Docker mode
-- Hot Keys monitoring and Command Logs (Valkey 8.0+/8.1+)
+- The same features as Docker. The collectors run in the app pod. See [Kubernetes deployment](/deployment/kubernetes/).
 
 ## Desktop vs Web Features
 
@@ -89,12 +89,12 @@ The desktop application built with Electron provides the complete Valkey Admin e
 
 | Feature | Desktop | Docker / Kubernetes |
 |---------|---------|-----|
-| Dashboard & Metrics | ✅ | ✅ |
+| Dashboard & Metrics | ✅ | ✅ (Kubernetes: cluster dashboard only, in this release) |
 | Key Browser | ✅ | ✅ |
 | Send Command Interface | ✅ | ✅ |
 | Cluster Topology | ✅ | ✅ |
-| Hot Keys Monitoring | ✅ | ✅ |
-| Command Logs | ✅ | ✅ |
+| Hot Keys Monitoring | ✅ | ✅ (not available in Kubernetes in this release) |
+| Command Logs | ✅ | ✅ (not available in Kubernetes in this release) |
 
 ### Web Application (All Platforms)
 
@@ -163,5 +163,5 @@ Pick the installation guide for your platform:
 
 - [Desktop](/deployment/desktop/) — native app for macOS and Linux
 - [Docker](/deployment/docker/) — web deployment on any host (and the WSL path on Windows)
-- [Kubernetes](/deployment/kubernetes/) — sidecar deployment for large clusters
+- [Kubernetes](/deployment/kubernetes/) — deployment in a Kubernetes cluster
 - [AWS ElastiCache](/deployment/aws-elasticache/) — managed Valkey on AWS

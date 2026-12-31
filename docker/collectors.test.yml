@@ -1,0 +1,9 @@
+# The collector file of the integration stack (docker-compose.test.yml).
+# The second cluster (valkey-u7011..7013) has no collector on purpose.
+collectors:
+  - name: integration
+    seed: { host: valkey-7001, port: 7001 }
+    auth: { type: password, username: va_collector, passwordEnv: INTEGRATION_COLLECTOR_PASSWORD }
+  - name: standalone
+    seed: { host: valkey-standalone, port: 6379 }
+    auth: { type: password, username: va_collector, passwordEnv: INTEGRATION_COLLECTOR_PASSWORD }

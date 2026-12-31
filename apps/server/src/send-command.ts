@@ -1,7 +1,7 @@
-import { GlideClient, GlideClusterClient, ConnectionError, ClosingError, TimeoutError } from "@valkey/valkey-glide"
+import { GlideClient, GlideClusterClient, ConnectionError, ClosingError, TimeoutError, Decoder } from "@valkey/valkey-glide"
 import WebSocket from "ws"
-import { VALKEY, parseCommandArgs } from "valkey-common"
-import { parseResponse } from "./utils"
+import { VALKEY, parseCommandArgBytes, parseCommandArgs } from "valkey-common"
+import { decodeValkeyBytes, parseResponse } from "./utils"
 
 export const isRequestError = (x: unknown): x is Error | string =>
   x instanceof Error ||
@@ -9,32 +9,67 @@ export const isRequestError = (x: unknown): x is Error | string =>
 
 export { parseCommandArgs }
 
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+
+/**
+ * Splits a command like valkey-cli and keeps the exact bytes: valid UTF-8 arguments are sent
+ * as strings, and arguments with raw bytes such as "\xff" are sent as Buffers.
+ */
+export const toCommandArgs = (command: string): (string | Buffer)[] =>
+  parseCommandArgBytes(command).map((bytes) => {
+    try {
+      return strictUtf8.decode(bytes)
+    } catch {
+      return Buffer.from(bytes)
+    }
+  })
+
+function normalizeCommandReply(reply: unknown): unknown {
+  if (reply instanceof Uint8Array) return decodeValkeyBytes(reply).value
+  if (reply instanceof Error) return reply.message
+  if (typeof reply === "bigint") return reply.toString()
+  if (Array.isArray(reply)) return reply.map(normalizeCommandReply)
+  if (reply !== null && typeof reply === "object") {
+    return Object.fromEntries(Object.entries(reply).map(([key, value]) => [key, normalizeCommandReply(value)]))
+  }
+  return reply
+}
+
 export async function sendValkeyRunCommand(
   client: GlideClient | GlideClusterClient,
   ws: WebSocket,
-  payload: { command: string; connectionId: string },
+  payload: { command: string; connectionId: string; nodeId?: string; route?: { host: string; port: number } },
 ) {
   let startTime: number | undefined
+  // A node page names its node. Glide still sends a key command to the node that serves the key's slot.
+  const nodeMeta = payload.nodeId !== undefined ? { nodeId: payload.nodeId } : {}
   try {
-    const commandArgs = parseCommandArgs(payload.command)
+    const commandArgs = toCommandArgs(payload.command)
     startTime = performance.now()
-    const response = await client.customCommand(commandArgs)
+    const route = payload.route && client instanceof GlideClusterClient
+      ? { route: { type: "routeByAddress" as const, ...payload.route } }
+      : {}
+    // A write command may already have run when the string decoder encounters binary data.
+    const response = await client.customCommand(commandArgs, { decoder: Decoder.Bytes, ...route })
     const durationMs = performance.now() - startTime
     const isError = isRequestError(response)
+    const reply = normalizeCommandReply(response)
 
     ws.send(
       JSON.stringify({
         meta: {
           command: payload.command,
           connectionId: payload.connectionId,
+          ...nodeMeta,
           durationMs,
         },
         type: isError
           ? VALKEY.COMMAND.sendFailed
           : VALKEY.COMMAND.sendFulfilled,
-        payload: isError
-          ? response
-          : parseResponse(response),
+        // INFO formatting would reinterpret colons in an ordinary value or hash field.
+        payload: !isError && typeof commandArgs[0] === "string" && commandArgs[0].toUpperCase() === "INFO"
+          ? parseResponse(reply)
+          : reply,
       }),
     )
 
@@ -48,10 +83,11 @@ export async function sendValkeyRunCommand(
         meta: {
           connectionId: payload.connectionId,
           command: payload.command,
+          ...nodeMeta,
           ...(durationMs !== undefined && { durationMs }),
         },
         type: VALKEY.COMMAND.sendFailed,
-        payload: err,
+        payload: err instanceof Error ? err.message : String(err),
       }),
     )
 

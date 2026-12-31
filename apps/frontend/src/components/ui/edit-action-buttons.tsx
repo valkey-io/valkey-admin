@@ -9,6 +9,7 @@ interface EditActionButtonsProps {
   onEdit: () => void
   disabled?: boolean
   disabledTooltip?: string
+  saveDisabled?: boolean
 }
 
 export function EditActionButtons({
@@ -18,6 +19,7 @@ export function EditActionButtons({
   onEdit,
   disabled = false,
   disabledTooltip,
+  saveDisabled = false,
 }: EditActionButtonsProps) {
   if (readOnly) return null
 
@@ -28,6 +30,7 @@ export function EditActionButtons({
           <Button
             aria-label="Save changes"
             className="text-primary hover:text-primary"
+            disabled={saveDisabled}
             onClick={onSave}
             variant="secondary"
           >

@@ -1,16 +1,31 @@
 import { type GlideClient, type GlideClusterClient } from "@valkey/valkey-glide"
-import { FETCH_TIMEOUT_MS } from "valkey-common"
-import { ClusterNodeMap, MetricsServerMap } from "../metrics-orchestrator"
+import {
+  FETCH_TIMEOUT_MS,
+  ORCHESTRATOR_AUTH_HEADER,
+  ORCHESTRATOR_AUTH_TIMESTAMP_HEADER,
+  createRequestCredential,
+  hashRequestBody,
+  toNodeId
+} from "valkey-common"
+import { isPrimaryOf, seedNodeIdOf, topologyOf } from "../cluster-records"
+import type { OwnerState } from "../owner"
+import type { SocketBinding } from "../socket-binding"
 import type WebSocket from "ws"
 
 export type Deps = {
   ws: WebSocket
   clients: Map<string, {client: GlideClient | GlideClusterClient, clusterId?: string}>
   connectionId: string,
-  metricsServerMap: MetricsServerMap,
-  connectedNodesByCluster: Map<string, string[]>,
-  clusterNodesRegistry: Map<string, ClusterNodeMap>,
-  sessionId?: string,
+  /**
+   * Owner the action runs as. `clients` is this owner's. Undefined for
+   * a connect or a discovery: those pick the owner after the AUTH probe. Every
+   * other action is rejected before it reaches a handler when no owner is bound.
+   */
+  ownerKey: string | undefined,
+  /** The owner's state. Undefined exactly when `ownerKey` is. */
+  ownerState: OwnerState | undefined,
+  /** What the requesting socket may act on. */
+  binding: SocketBinding,
 }
 
 export type ReduxAction = {
@@ -85,4 +100,83 @@ export async function fetchWithTimeout(
   } finally {
     clearTimeout(timeout)
   }
+}
+
+/** Where a collector listens, and the key that signs requests to it. */
+export type CollectorTarget = {
+  uri: string | undefined
+  key: string | undefined
+}
+
+/**
+ * Send one signed request to a collector.
+ *
+ * Every server call to a collector goes through this function. The credential
+ * covers the method, the path, the query, the body and a timestamp, so a
+ * captured request cannot be sent again with other values. It throws when
+ * there is no key, so no request goes out unsigned.
+ *
+ * Callers log only `path`, never the URI or the query.
+ */
+export async function collectorFetch(
+  { uri, key }: CollectorTarget,
+  method: "GET" | "POST",
+  path: string,
+  query: Record<string, string | number> = {},
+  body?: unknown,
+  options: { timeoutMs?: number | null; signal?: AbortSignal } = {},
+): Promise<Response> {
+  if (!uri) throw new Error("Metrics server URI not found")
+  const url = new URL(path, uri)
+  for (const [name, value] of Object.entries(query)) url.searchParams.set(name, String(value))
+  const rawBody = body === undefined ? undefined : JSON.stringify(body)
+  const timestamp = Date.now()
+  const credential = key
+    ? createRequestCredential(key, {
+      method,
+      path: url.pathname,
+      query: url.search.slice(1),
+      bodySha256: hashRequestBody(rawBody),
+      timestamp,
+    })
+    : null
+  if (!credential) throw new Error("Collector key not found")
+  const init: RequestInit = {
+    method,
+    headers: {
+      [ORCHESTRATOR_AUTH_HEADER]: credential,
+      [ORCHESTRATOR_AUTH_TIMESTAMP_HEADER]: String(timestamp),
+      ...(rawBody === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+    body: rawBody,
+  }
+  // `null` keeps a long request (a big keys scan) open with no timeout.
+  if (options.timeoutMs === null) return await fetch(url.toString(), { ...init, signal: options.signal })
+  return await fetchWithTimeout(url.toString(), init, options.timeoutMs ?? FETCH_TIMEOUT_MS, options.signal)
+}
+
+/**
+ * The node that a dashboard action reads, and the ids its reply carries.
+ *
+ * - Standalone: the db-less node id of the connection. The reply carries only
+ *   the `connectionId`.
+ * - Cluster: the `nodeId` of the payload, which `resolveAction` checked
+ *   against the cluster's topology, or the seed node when there is none. The
+ *   reply carries `connectionId`, `clusterId` and `nodeId`.
+ */
+export type NodeTarget = {
+  nodeId: string
+  replyId: { connectionId: string } | { connectionId: string; clusterId: string; nodeId: string }
+}
+
+export const nodeTargetOf = (
+  connectionId: string,
+  payloadNodeId: unknown,
+  ownerState: OwnerState | undefined,
+): NodeTarget => {
+  const clusterId = ownerState?.clients.get(connectionId)?.clusterId
+  if (!clusterId || !ownerState) return { nodeId: toNodeId(connectionId), replyId: { connectionId } }
+  const topology = topologyOf(ownerState, clusterId)
+  const nodeId = isPrimaryOf(topology, payloadNodeId) ? payloadNodeId : seedNodeIdOf(topology, connectionId) ?? toNodeId(connectionId)
+  return { nodeId, replyId: { connectionId, clusterId, nodeId } }
 }

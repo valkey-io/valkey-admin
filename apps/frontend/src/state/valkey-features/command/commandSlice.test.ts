@@ -3,6 +3,7 @@ import { VALKEY } from "@common/src/constants.ts"
 import commandReducer, {
   sendRequested,
   setCommandHistoryLimit,
+  commandHistoryKey,
   type CommandState
 } from "./commandSlice"
 
@@ -65,5 +66,23 @@ describe("commandSlice", () => {
   it("updates history limit", () => {
     const state = commandReducer(initialState, setCommandHistoryLimit(25))
     expect(state.limit).toBe(25)
+  })
+
+  describe("node pages", () => {
+    it("keys the history of a node page by connectionId and nodeId", () => {
+      let state = commandReducer(initialState, sendRequested({ command: "INFO", connectionId: "c-7001-db0", nodeId: "n-7002" }))
+      expect(state.connections["c-7001-db0|n-7002"].pending).toBe(true)
+      const fulfilled = (command: string, meta: Record<string, string>) =>
+        ({ type: VALKEY.COMMAND.sendFulfilled, payload: "ok", meta: { command, ...meta } })
+      state = commandReducer(state, fulfilled("INFO", { connectionId: "c-7001-db0", nodeId: "n-7002" }))
+      state = commandReducer(state, fulfilled("PING", { connectionId: "c-7001-db0" }))
+      expect(state.connections["c-7001-db0|n-7002"].commands.map((c) => c.command)).toEqual(["INFO"])
+      expect(state.connections["c-7001-db0"].commands.map((c) => c.command)).toEqual(["PING"])
+    })
+
+    it("selects the history of a node page with commandHistoryKey", () => {
+      expect(commandHistoryKey("c-7001-db0", "n-7002")).toBe("c-7001-db0|n-7002")
+      expect(commandHistoryKey("c-7001-db0")).toBe("c-7001-db0")
+    })
   })
 })

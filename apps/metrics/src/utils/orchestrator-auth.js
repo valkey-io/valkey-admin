@@ -32,19 +32,9 @@ export const buildRegisterRequest = ({
   timestamp = Date.now(),
 }) => withCredential(
   createOrchestratorAuthCredential(key ?? "", ORCHESTRATOR_AUTH_DOMAIN.REGISTER, {
-    nodeId,
+    subject: nodeId,
     metricsServerUri,
     timestamp,
   }),
   { metricsServerUri, nodeId, timestamp },
-)
-
-/**
- * Build the signed `POST /orchestrator/ping` payload, or `null` when no
- * credential can be produced. Signed under a distinct domain so this
- * credential cannot be presented as a registration.
- */
-export const buildPingRequest = ({ key, nodeId, timestamp = Date.now() }) => withCredential(
-  createOrchestratorAuthCredential(key ?? "", ORCHESTRATOR_AUTH_DOMAIN.PING, { nodeId, timestamp }),
-  { nodeId, timestamp },
 )

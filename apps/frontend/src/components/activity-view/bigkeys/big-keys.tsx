@@ -10,7 +10,7 @@ import { NodeErrorsBanner } from "../hotkeys/hot-keys-banners"
 import { NodeFilterDropdown } from "../hotkeys/node-filter-dropdown"
 import { BigKeysTable, type BigKeysSortKey } from "./big-keys-table"
 import { BigKeysDistributionModal } from "./big-keys-distribution"
-import type { BigKey } from "@/state/valkey-features/bigkeys/bigKeysSlice"
+import type { BigKey } from "@common/src/bigkeys"
 import { Button } from "@/components/ui/button"
 
 interface BigKeysProps {
@@ -39,7 +39,7 @@ export function BigKeys({
     }
   }
 
-  if (status === "Pending") return <LoadingState message="Scanning for big keys..." />
+  if (status === "Pending") return <LoadingState message="Loading big keys..." />
 
   const allKeys = R.defaultTo([], data)
   const showFrequency = allKeys.some((bigKey) => bigKey.freq !== null)

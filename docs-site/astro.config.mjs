@@ -8,6 +8,7 @@ export default defineConfig({
 	integrations: [
 		starlight({
 			title: 'Valkey Admin',
+			components: { Search: './src/components/Search.astro' },
 			head: [
 				{
 					tag: 'script',
@@ -35,6 +36,8 @@ export default defineConfig({
 						{ label: 'Send Command', slug: 'features/send-command' },
 						{ label: 'Cluster Topology', slug: 'features/cluster-topology' },
 						{ label: 'Activity', slug: 'features/activity' },
+						{ label: 'OpenTelemetry Export', slug: 'features/otel-export' },
+						{ label: 'AI Assistants (MCP)', slug: 'features/mcp' },
 					],
 				},
 				{
@@ -53,6 +56,7 @@ export default defineConfig({
 						{ label: 'Overview', slug: 'configuration' },
 						{ label: 'Server', slug: 'configuration/server' },
 						{ label: 'Metrics', slug: 'configuration/metrics' },
+						{ label: 'Collectors', slug: 'configuration/collectors' },
 						{ label: 'Frontend', slug: 'configuration/frontend' },
 						{ label: 'Shared Constants', slug: 'configuration/shared' },
 					],

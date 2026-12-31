@@ -6,7 +6,7 @@ import { DISCONNECTED, LOCAL_STORAGE, NOT_CONNECTED, RETRY_CONFIG, retryDelay,
   METRICS_SERVER_NOT_READY, METRICS_MAX_RETRIES, METRICS_RETRY_INTERVAL_MS, SESSION_STORAGE,
   CLUSTER_DATA_POLL_INTERVAL_MS, MILLISECONDS_IN_AN_HOUR, VALKEY } from "@common/src/constants.ts"
 import { toast } from "sonner"
-import { buildConnectionId } from "@common/src/connection-id"
+import { buildNormalizedConnectionId } from "@common/src/connection-id"
 import { getSocket } from "./wsEpics"
 import {
   standaloneConnectFulfilled,
@@ -30,44 +30,34 @@ import {
 } from "../valkey-features/topology/topologySlice"
 import { sendRequested, sendFulfilled, sendFailed, setCommandHistoryLimit, type CommandState } from "../valkey-features/command/commandSlice"
 import { setData, setError, updateData } from "../valkey-features/info/infoSlice"
+import { nodeDataKey } from "../valkey-features/node-data-key"
 import { selectMetricsStarting, selectError } from "../valkey-features/info/infoSelectors.ts"
 import { action$, select, selectMany } from "../middleware/rxjsMiddleware/rxjsMiddleware.ts"
 import { connectFulfilled as wsConnectFulfilled } from "../wsconnection/wsConnectionSlice"
 import { hotKeysRequested } from "../valkey-features/hotkeys/hotKeysSlice.ts"
 import { bigKeysRequested } from "../valkey-features/bigkeys/bigKeysSlice.ts"
 import { commandLogsRequested } from "../valkey-features/commandlogs/commandLogsSlice.ts"
-import history, { wasRefreshedFrom } from "../../history.ts"
+import history, { wasRefreshedFrom, withClusterId } from "../../history.ts"
 import { setClusterData, updateClusterData, stopClusterDataPolling } from "../valkey-features/cluster/clusterSlice.ts"
-import { setConfig, updateConfig, updateConfigFulfilled } from "../valkey-features/config/configSlice.ts"
+import { actionRejected } from "../valkey-features/errors/actionRejectedSlice"
+import { setConfig, collectorSettingsRequested } from "../valkey-features/config/configSlice.ts"
+import { collectorAccessReleased, collectorAccessRequested } from "../valkey-features/collectorAccess/collectorAccessSlice.ts"
 import { cpuUsageRequested } from "../valkey-features/cpu/cpuSlice.ts"
 import { memoryUsageRequested } from "../valkey-features/memory/memorySlice.ts"
 import { monitorRequested } from "../valkey-features/monitor/monitorSlice.ts"
 import { secureStorage } from "../../utils/secureStorage.ts"
-import { selectIsAtConnectionLimit, selectConnectionDetails } from "../valkey-features/connection/connectionSelectors.ts"
-import type { Store } from "@reduxjs/toolkit"
+import { selectIsAtConnectionLimit } from "../valkey-features/connection/connectionSelectors.ts"
+import { persistConnections } from "../persistConnections"
+import type { HotKeysRequestPayload } from "@common/src/hotkeys.ts"
+import type { PayloadAction, Store } from "@reduxjs/toolkit"
 
 const getCurrentConnections = () => R.pipe(
   (v: string) => localStorage.getItem(v),
   (s) => (s === null ? {} : JSON.parse(s)),
 )(LOCAL_STORAGE.VALKEY_CONNECTIONS)
 
-// Single write path to localStorage. A password that could not be encrypted
-// (isPasswordEncrypted === false) is never written to disk: it is dropped to
-// undefined so the connection re-prompts on next use, and the transient flag is
-// not persisted either. All persistence writes must go through this.
-export const persistConnections = (connections: Record<string, ConnectionState>) => {
-  const safe = Object.fromEntries(
-    Object.entries(connections).map(([id, conn]) => {
-      if (conn?.isPasswordEncrypted === false) {
-        const stripped = { ...conn, connectionDetails: { ...conn.connectionDetails, password: undefined } }
-        delete stripped.isPasswordEncrypted
-        return [id, stripped]
-      }
-      return [id, conn]
-    }),
-  )
-  localStorage.setItem(LOCAL_STORAGE.VALKEY_CONNECTIONS, JSON.stringify(safe))
-}
+// The single write path to localStorage lives in `../persistConnections`.
+export { persistConnections }
 
 export const connectionEpic = (store: Store) =>
   merge(
@@ -102,26 +92,20 @@ export const connectionEpic = (store: Store) =>
       ),
       tap(({ payload }) => {
         try {
+          const connection = store.getState().valkeyConnection?.connections?.[payload.connectionId]
+          if (!connection) return
+
           const currentConnections = getCurrentConnections()
-
-          const state = store.getState()
-          // TODO: remove extra defensiveness
-          const connection = state.valkeyConnection?.connections?.[payload.connectionId]
-
-          const baseConnectionDetails = connection?.connectionDetails
-
-          const connectionToSave = {
-            connectionDetails: baseConnectionDetails,
+          currentConnections[payload.connectionId] = {
+            connectionDetails: connection.connectionDetails,
             status: NOT_CONNECTED,
-            connectionHistory: connection?.connectionHistory ?? [],
-            searchableText: connection?.searchableText ?? "",
-            isPasswordEncrypted: connection?.isPasswordEncrypted,
+            connectionHistory: connection.connectionHistory ?? [],
+            searchableText: connection.searchableText ?? "",
+            isPasswordEncrypted: connection.isPasswordEncrypted,
           }
-
-          currentConnections[payload.connectionId] = connectionToSave
           persistConnections(currentConnections)
 
-          if (baseConnectionDetails?.host?.includes(".serverless.")) {
+          if (connection.connectionDetails.host.includes(".serverless.")) {
             toast.warning(
               `Connected to an ElastiCache Serverless cache. 
               Some features like Dashboard metrics, Command Logs, and Monitor are not available. 
@@ -166,7 +150,7 @@ export const connectionEpic = (store: Store) =>
         const firstNode = Object.values(clusterNodes)[0]
         if (!firstNode) return
 
-        const connectionId = buildConnectionId(firstNode.host, firstNode.port, discovery.connectionDetails.db)
+        const connectionId = buildNormalizedConnectionId(firstNode.host, firstNode.port, discovery.connectionDetails.db)
         store.dispatch(connectPending({
           connectionId,
           connectionDetails: {
@@ -192,7 +176,7 @@ export const connectionEpic = (store: Store) =>
         const alias = import.meta.env.VITE_LOCAL_VALKEY_NAME
 
         if (host && port) {
-          const connectionId = buildConnectionId(host, port, 0)
+          const connectionId = buildNormalizedConnectionId(host, port, 0)
 
           store.dispatch(connectPending({
             connectionDetails: {
@@ -486,15 +470,14 @@ export const setDataEpic = (store: Store) =>
           type === updateClusterData.type, // Temporary fix until we refactor this to metrics server
     ),
     tap((action) => {
-      const socket = getSocket()
       if (action.type === updateClusterData.type) {
         const { connectionId, clusterId } = action.payload as unknown as {connectionId: string, clusterId: string}
-        socket.next({ type: setClusterData.type, payload: { clusterId, connectionId } })
+        getSocket().next({ type: setClusterData.type, payload: { clusterId, connectionId } })
         return
       }
 
       if (action.type === updateData.type) {
-        socket.next({ type: setData.type, payload: action.payload })
+        getSocket().next({ type: setData.type, payload: action.payload })
         return
       }
 
@@ -503,17 +486,22 @@ export const setDataEpic = (store: Store) =>
         connectionDetails: { clusterId },
       } = action.payload as unknown as { connectionId:string, connectionDetails: { clusterId?: string } }
 
+      const connection = store.getState().valkeyConnection?.connections?.[connectionId]
+      if (!connection) return
+      const socket = getSocket()
+
       store.dispatch(setConfig(action.payload))
 
+      // A cluster connect asks for the topology data. Its node dashboards ask for their own node data.
       if (action.type === clusterConnectFulfilled.type) {
         socket.next({ type: setClusterData.type, payload: { clusterId, connectionId } })
+      } else {
+        socket.next({ type: setData.type, payload: action.payload })
       }
-      socket.next({ type: setData.type, payload: action.payload })
 
-      const isAutoConnect = store.getState().valkeyConnection?.connections?.[connectionId]?.autoConnect
-      if (isAutoConnect) {
+      if (connection.autoConnect) {
         if (wasRefreshedFrom(connectionId)) {
-          const refreshedFrom = history.refreshedFrom!
+          const refreshedFrom = withClusterId(history.refreshedFrom!, connectionId, clusterId)
           history.refreshedFrom = null
           history.navigate(refreshedFrom, { replace: true })
         }
@@ -531,20 +519,17 @@ export const setDataEpic = (store: Store) =>
     }),
   )
 
-export const getHotKeysEpic = (store: Store) =>
+export const getHotKeysEpic = () =>
   action$.pipe(
     select(hotKeysRequested),
     tap((action) => {
       const { connectionId, clusterId, count } = action.payload
       const socket = getSocket()
-      const state = store.getState()
-      const connection = state.valkeyConnection.connections[connectionId]
-      const lfuEnabled = connection.connectionDetails.keyEvictionPolicy?.includes("lfu") ?? false
-      const clusterSlotStatsEnabled = connection.connectionDetails.clusterSlotStatsEnabled ?? false
-
+      // The server picks hot slots or MONITOR from the collector.
+      const payload: HotKeysRequestPayload = { connectionId, clusterId, count }
       socket.next({
         type: action.type,
-        payload: { connectionId, clusterId, lfuEnabled, clusterSlotStatsEnabled, count },
+        payload,
       })
 
     }),
@@ -573,11 +558,11 @@ export const getBigKeysEpic = () =>
     select(bigKeysRequested),
     tap((action) => {
       try {
-        const { connectionId, clusterId, scanLimit, topN } = action.payload
+        const { connectionId, clusterId, topN } = action.payload
         const socket = getSocket()
         socket.next({
           type: action.type,
-          payload: { connectionId, clusterId, scanLimit, topN },
+          payload: { connectionId, clusterId, topN },
         })
       } catch (error) {
         console.error("[getBigKeysEpic] Error sending action:", error)
@@ -586,34 +571,40 @@ export const getBigKeysEpic = () =>
     ignoreElements(),
   )
 
-export const updateConfigEpic = () =>
+/** Send one action with a payload. The socket subject is typed with no payload. */
+const sendToServer = (type: string, payload: Record<string, unknown>) =>
+  getSocket().next({ type, payload } as unknown as PayloadAction)
+
+/** The access check of a page that shows collector data: the request when the page opens, and the release when it closes. */
+export const collectorAccessEpic = () =>
   action$.pipe(
-    select(updateConfig),
+    selectMany(collectorAccessRequested, collectorAccessReleased),
     tap((action) => {
       try {
-        const { connectionId, clusterId, config, monitorAction } = action.payload
-        const socket = getSocket()
-
-        socket.next({
-          type: action.type,
-          payload: { connectionId, clusterId, config, monitorAction },
-        })
+        const { connectionId, clusterId, page, nodeId } = action.payload as {
+          connectionId: string; clusterId?: string; page: string; nodeId?: string
+        }
+        sendToServer(action.type, { connectionId, ...(clusterId && { clusterId }), page, ...(nodeId && { nodeId }) })
       } catch (error) {
-        console.error("[updateConfigEpic] Error sending action:", error)
+        console.error("[collectorAccessEpic] Error sending action:", error)
       }
     }),
     ignoreElements(),
   )
 
-// TODO: Add frontend component to dispatch this
-export const enableClusterSlotStatsEpic = () =>
+/** The read-only MONITOR settings of the collector, for the Monitoring dialog. */
+export const collectorSettingsEpic = () =>
   action$.pipe(
-    select(updateConfigFulfilled),
+    select(collectorSettingsRequested),
     tap((action) => {
-      const { clusterId, connectionId } = action.payload
-      const socket = getSocket()
-      socket.next({ type: "config/enableClusterSlotStats", payload: { connectionId, clusterId } })
+      try {
+        const { connectionId, clusterId } = action.payload
+        sendToServer(action.type, { connectionId, ...(clusterId && { clusterId }) })
+      } catch (error) {
+        console.error("[collectorSettingsEpic] Error sending action:", error)
+      }
     }),
+    ignoreElements(),
   )
 
 export const getCpuUsageEpic = () =>
@@ -621,12 +612,12 @@ export const getCpuUsageEpic = () =>
     select(cpuUsageRequested),
     tap((action) => {
       try {
-        const { timeRange, connectionId, clusterId } = action.payload
+        const { timeRange, connectionId, clusterId, nodeId, requestId } = action.payload
         const socket = getSocket()
 
         socket.next({
           type: action.type,
-          payload: { connectionId, clusterId, timeRange },
+          payload: { connectionId, ...(nodeId && { clusterId, nodeId }), timeRange, requestId },
         })
       } catch (error) {
         console.error("[getCpuUsageEpic] Error sending action:", error)
@@ -640,12 +631,12 @@ export const getMemoryUsageEpic = () =>
     select(memoryUsageRequested),
     tap((action) => {
       try {
-        const { timeRange, connectionId, clusterId } = action.payload
+        const { timeRange, connectionId, clusterId, nodeId, requestId } = action.payload
         const socket = getSocket()
 
         socket.next({
           type: action.type,
-          payload: { connectionId, timeRange, clusterId },
+          payload: { connectionId, ...(nodeId && { clusterId, nodeId }), timeRange, requestId },
         })
       } catch (error) {
         console.error("[getMemoryUsageEpic] Error sending action:", error)
@@ -664,7 +655,7 @@ export const monitorEpic = () =>
 
         socket.next({
           type: action.type,
-          payload: { connectionId, clusterId, monitorAction },
+          payload: { connectionId, ...(clusterId && { clusterId }), monitorAction },
         })
       } catch (error) {
         console.error("[getMonitorStatusEpic] Error sending action:", error)
@@ -673,7 +664,13 @@ export const monitorEpic = () =>
     ignoreElements(),
   )
 
-// Epic to poll cluster data every 5 seconds for a given clusterId 
+/**
+ * Poll the cluster data every 5 s for a cluster page. Stop when the page
+ * stops it, or when the server rejects the request of this connection, for
+ * example for a cluster id in the address that is not the connection's own.
+ * The same request can only get the same rejection. The next page visit
+ * starts the polling again.
+ */
 export const clusterDataPollingEpic = () =>
   action$.pipe(
     select(updateClusterData),
@@ -686,9 +683,15 @@ export const clusterDataPollingEpic = () =>
               getSocket().next({ type: setClusterData.type, payload: { clusterId, connectionId } })
             }),
             takeUntil(
-              action$.pipe(
-                select(stopClusterDataPolling),
-                filter((a) => a.payload.clusterId === clusterId),
+              merge(
+                action$.pipe(
+                  select(stopClusterDataPolling),
+                  filter((a) => a.payload.clusterId === clusterId),
+                ),
+                action$.pipe(
+                  select(actionRejected),
+                  filter((a) => a.payload.actionType === setClusterData.type && a.payload.connectionId === connectionId),
+                ),
               ),
             ),
             ignoreElements(),
@@ -698,54 +701,50 @@ export const clusterDataPollingEpic = () =>
     ),
   )
 
-// metric server not ready retry epic for dashboad data
+// Retry the dashboard data while the collector of the node starts, for each connection and node.
 export const metricsReadinessRetryEpic = (store: Store) =>
   action$.pipe(
     select(setError),
     filter((action) =>
       action.payload.errorKind === METRICS_SERVER_NOT_READY &&
-      // Don't start retries if there's already an error for this connection
-      !selectError(action.payload.connectionId)(store.getState()),
+      // Don't start retries if there's already an error for this node
+      !selectError(nodeDataKey(action.payload))(store.getState()),
     ),
-    groupBy((action) => action.payload.connectionId),
-    // Already retrying this connection? Ignore repeat errors so the count doesn't reset.
+    groupBy((action) => `${action.payload.connectionId}|${action.payload.nodeId ?? ""}`),
+    // Already retrying this node? Ignore repeat errors so the count doesn't reset.
     mergeMap((group$) =>
       group$.pipe(
-        exhaustMap(({ payload: { connectionId } }) =>
-          timer(METRICS_RETRY_INTERVAL_MS, METRICS_RETRY_INTERVAL_MS).pipe(
+        exhaustMap(({ payload }) => {
+          const { connectionId, clusterId, nodeId } = payload
+          const node = clusterId && nodeId ? { clusterId, nodeId } : {}
+          const dataKey = nodeDataKey(payload)
+          return timer(METRICS_RETRY_INTERVAL_MS, METRICS_RETRY_INTERVAL_MS).pipe(
             take(METRICS_MAX_RETRIES),
-            tap(() => {
-              const details = selectConnectionDetails(connectionId)(store.getState())
-              store.dispatch(updateData({
-                connectionId,
-                clusterId: details?.clusterId ?? "",
-                address: { host: details?.host ?? "", port: details?.port ?? "" },
-              }))
-            }),
+            tap(() => store.dispatch(updateData({ connectionId, ...node }))),
             // Stop once data loads, and re-fetch CPU/memory usage
             takeUntil(
               action$.pipe(
                 select(setData),
-                filter((a) => a.payload.connectionId === connectionId),
+                filter((a) => nodeDataKey(a.payload) === dataKey),
                 tap(() => {
-                  const clusterId = selectConnectionDetails(connectionId)(store.getState())?.clusterId
-                  store.dispatch(cpuUsageRequested({ connectionId, clusterId, timeRange: MILLISECONDS_IN_AN_HOUR }))
-                  store.dispatch(memoryUsageRequested({ connectionId, clusterId, timeRange: MILLISECONDS_IN_AN_HOUR }))
+                  store.dispatch(cpuUsageRequested({ connectionId, ...node, timeRange: MILLISECONDS_IN_AN_HOUR }))
+                  store.dispatch(memoryUsageRequested({ connectionId, ...node, timeRange: MILLISECONDS_IN_AN_HOUR }))
                 }),
               ),
             ),
             // After max retries, if metrics still isn't ready, show an error
             finalize(() => {
-              if (selectMetricsStarting(connectionId)(store.getState())) {
+              if (selectMetricsStarting(dataKey)(store.getState())) {
                 store.dispatch(setError({
                   connectionId,
+                  ...node,
                   error: "Could not register metrics server. Please try reconnecting.",
                 }))
               }
             }),
             ignoreElements(),
-          ),
-        ),
+          )
+        }),
       ),
     ),
   )

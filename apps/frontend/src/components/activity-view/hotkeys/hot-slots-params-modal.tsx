@@ -9,10 +9,12 @@ interface HotSlotsParamsModalProps {
   open: boolean
   onClose: () => void
   topN: number
+  /** The hot keys that the collector stores for each node. Unknown before the first reply. */
+  maxTopN?: number
   onApply: (params: { topN: number }) => void
 }
 
-export function HotSlotsParamsModal({ open, onClose, topN, onApply }: HotSlotsParamsModalProps) {
+export function HotSlotsParamsModal({ open, onClose, topN, maxTopN, onApply }: HotSlotsParamsModalProps) {
   const [draftTopN, setDraftTopN] = useState(topN)
 
   useEffect(() => {
@@ -20,7 +22,7 @@ export function HotSlotsParamsModal({ open, onClose, topN, onApply }: HotSlotsPa
   }, [topN, open])
 
   const handleApply = () => {
-    onApply({ topN: draftTopN })
+    onApply({ topN: maxTopN === undefined ? draftTopN : Math.min(draftTopN, maxTopN) })
     onClose()
   }
 
@@ -28,7 +30,7 @@ export function HotSlotsParamsModal({ open, onClose, topN, onApply }: HotSlotsPa
     <ChartModal
       onClose={onClose}
       open={open}
-      subtitle="Adjust how many hot keys are fetched from slot statistics"
+      subtitle="Adjust how many of the hot keys that the collector stores are shown"
       title="Hot Slots Config"
     >
       <div className="flex flex-col gap-4">
@@ -36,12 +38,15 @@ export function HotSlotsParamsModal({ open, onClose, topN, onApply }: HotSlotsPa
           <div className="flex items-center gap-2">
             <Typography variant="bodySm">Top N</Typography>
             <TooltipIcon
-              description="Number of hottest keys to return from slot statistics."
+              description={maxTopN === undefined
+                ? "Number of hottest keys to show."
+                : `Number of hottest keys to show, up to ${maxTopN}: the number that the collector stores for each node.`}
               size={16}
             />
           </div>
           <NumberInput
             aria-label="Top N"
+            max={maxTopN}
             min={1}
             onChange={setDraftTopN}
             step={10}

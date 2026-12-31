@@ -1,11 +1,13 @@
 import { GlideClusterClient } from "@valkey/valkey-glide"
-import { EndpointType, toNodeId } from "valkey-common"
+import { EndpointType, buildConnectionId, normalizeEndpoint } from "valkey-common"
 import { VALKEY } from "valkey-common"
-import { connectToValkey, teardownConnection  } from "../connection"
-import { unsubscribe, getWatcherCount } from "../node-watchers"
+import { connectToValkey, proveCredentials, teardownConnection, type ProbedTopology } from "../connection"
+import { unsubscribe, getWatcherCount, scopedId } from "../node-watchers"
+import { bindConnection, scheduleRelease, unbindConnection } from "../socket-binding"
+import { findOwnerState, getOwnerState, removeOwnerStateIfUnused } from "../owner"
+import { clientProfileOf, serverCaCertPath } from "../client-profile"
 import { type Deps, withDeps } from "./utils"
 import { setClusterDashboardData } from "../set-dashboard-data"
-import { authorizeConnection, isConnectionAuthorized, revokeConnection, hasAuthorizedSession } from "../session"
 
 export interface ConnectionDetails {
   host: string;
@@ -14,7 +16,11 @@ export interface ConnectionDetails {
   password?: string;
   tls: boolean;
   verifyTlsCertificate: boolean;
-  //TODO: Add handling and UI for uploading cert
+  /**
+   * @deprecated Ignored by the server, which always uses `VALKEY_CA_CERT_PATH`.
+   * A client must not pick a file on the server's disk as a trust root. A future
+   * CA upload feature needs a new field that carries PEM content, not a path.
+   */
   caCertPath?: string;
   endpointType: EndpointType;
   authType?: "password" | "iam" | "gcp-iam";
@@ -33,60 +39,97 @@ type ConnectPayload = {
   isResume?: boolean,
 }
 
+const isPasswordAuth = (details: ConnectionDetails) =>
+  details.authType !== "iam" && details.authType !== "gcp-iam"
+
+export const CONNECTION_ID_MISMATCH_MESSAGE =
+  "Connection id does not match the host and port. Edit the connection and connect again."
+
 export const connectPending = withDeps<Deps, void>(
-  async ({ ws, clients, action, connectedNodesByCluster, metricsServerMap, clusterNodesRegistry, sessionId }) => {
+  async ({ ws, action, binding }) => {
     const payload = action.payload as ConnectPayload
-    const { connectionId } = payload
-
-    // ws.sessionId is assigned for every upgrade (ensureSession), so this is a defensive
-    // invariant, not the expiry path (expiry is handled by isConnectionAuthorized returning
-    // false because the session record is gone). Fail closed rather than connect without a
-    // session to scope client reuse to.
-    if (!sessionId) {
+    const { connectionId, connectionDetails } = payload
+    const reject = (errorMessage: string, extra: Record<string, unknown> = {}) =>
       ws.send(JSON.stringify({
         type: VALKEY.CONNECTION.connectRejected,
-        payload: { connectionId, errorMessage: "Unable to establish a session. Please reload and try again.", requiresAuth: true },
+        payload: { connectionId, errorMessage, ...extra },
       }))
+
+    // A resume without a password cannot prove the identity, and no server-side
+    // session remembers it, so the user must enter the password again.
+    if (payload.isResume && isPasswordAuth(connectionDetails) && !connectionDetails.password) {
+      reject("Enter the password to reconnect.", { requiresAuth: true })
       return
     }
 
-    // if connection is being resumed, check if the session is still valid and if the connection exists
-    if (payload.isResume && (!isConnectionAuthorized(sessionId, connectionId) || !clients.has(connectionId))) {
-      ws.send(JSON.stringify({
-        type: VALKEY.CONNECTION.connectRejected,
-        payload: { connectionId, errorMessage: "Session expired. Please sign in again.", requiresAuth: true },
-      }))
+    // The id must name the endpoint the credentials are proven against. The
+    // frontend builds it from the same normalized values.
+    let endpoint: ReturnType<typeof normalizeEndpoint>
+    try {
+      endpoint = normalizeEndpoint(connectionDetails.host, connectionDetails.port)
+    } catch (err) {
+      reject(err instanceof Error ? err.message : String(err))
+      return
+    }
+    if (connectionId !== buildConnectionId(endpoint.host, endpoint.port, connectionDetails.db)) {
+      reject(CONNECTION_ID_MISMATCH_MESSAGE)
       return
     }
 
-    // A retry reconnects an existing connection and (for clusters) closes + repoints the shared
-    // client, so require ownership — same rule as resume. The frontend only retries connections it
-    // previously established, so this never rejects a legitimate retry; it prevents one session's
-    // retry from closing or repointing a connection another session owns (e.g. a same-endpoint
-    // collision on a shared instance).
-    if (payload.isRetry && !isConnectionAuthorized(sessionId, connectionId)) {
-      ws.send(JSON.stringify({
-        type: VALKEY.CONNECTION.connectRejected,
-        payload: { connectionId, errorMessage: "Session expired. Please sign in again.", requiresAuth: true },
-      }))
+    // The client settings of this connect. The probe, the owner key and the
+    // clients all use this one value.
+    const profile = clientProfileOf(connectionDetails, serverCaCertPath())
+
+    // Prove the credentials before anything is created for the owner, so a
+    // request that Valkey rejects leaves no owner state behind. The probe also
+    // tells us whether this is a cluster node and what topology it reports.
+    let probed: ProbedTopology
+    try {
+      probed = await proveCredentials(connectionDetails, endpoint, profile)
+    } catch (err) {
+      reject(err instanceof Error ? err.message : String(err))
       return
     }
 
-    const client = await connectToValkey(
-      { clients, connectedNodesByCluster, clusterNodesRegistry, metricsServerMap },
-      ws,
-      { ...payload, sessionId },
-    )
+    // The owner is this identity on the endpoint that the probe proved, with
+    // these client settings. A connect with other settings (for example
+    // without certificate verification) is another owner, so it never gets
+    // or replaces this owner's clients. A cluster connection shares its
+    // cluster's topology through the cluster record, never an owner.
+    const ownerState = getOwnerState(connectionDetails, endpoint, profile)
+    const { ownerKey } = ownerState
+    const client = await connectToValkey(ownerState, ws, payload, { probed, endpoint, profile })
+    if (!client) {
+      // The connect failed after AUTH (for example a bad database index).
+      removeOwnerStateIfUnused(ownerState)
+      return
+    }
 
-    if (client) {
-      authorizeConnection(sessionId, connectionId)
-      authorizeConnection(sessionId, toNodeId(connectionId))
+    // Case if the socket closed while the connect ran.
+    if (ws.readyState !== ws.OPEN) {
+      unsubscribe(scopedId(ownerKey, connectionId), ws)
+      scheduleRelease(ownerState, connectionId)
+      return
+    }
+
+    // Valkey accepted the credentials: the socket may now act on this connection.
+    const previousOwner = bindConnection(binding, ownerKey, connectionId)
+    if (previousOwner !== undefined) {
+      // The socket connected the same connectionId again as another Valkey
+      // user, or with other client settings and no close first (the
+      // new-connection form can do this; the Edit form closes the old
+      // connection first). Release the old owner's watch, so its client is
+      // torn down after the teardown delay.
+      const previousState = findOwnerState(previousOwner)
+      if (unsubscribe(scopedId(previousOwner, connectionId), ws) && previousState) {
+        scheduleRelease(previousState, connectionId)
+      }
     }
   },
 )
 
 export const resetConnection = withDeps<Deps, void>(
-  async ({ ws, connectionId, clients, action, clusterNodesRegistry }) => {
+  async ({ ws, connectionId, clients, action, ownerState }) => {
     const entry = clients.get(connectionId)
 
     if (!entry) {
@@ -97,20 +140,20 @@ export const resetConnection = withDeps<Deps, void>(
 
     const { clusterId } = action.payload as unknown as { clusterId: string }
 
-    if (client instanceof GlideClusterClient) {
-      await setClusterDashboardData(clusterId, client, ws, connectionId, clusterNodesRegistry)
+    if (ownerState && client instanceof GlideClusterClient) {
+      await setClusterDashboardData(clusterId, client, ws, connectionId, ownerState)
     }
   },
 )
 
 export const closeConnection = withDeps<Deps, void>(
-  async ({ ws, clients, action, metricsServerMap, connectedNodesByCluster, clusterNodesRegistry, sessionId }) => {
+  async ({ ws, action, ownerKey, ownerState, binding }) => {
+    // Resolved against a bound connection, so the owner is known.
+    if (ownerKey === undefined) return
     const { connectionId } = action.payload
-    const connection = clients.get(connectionId)
-    const clusterId = connection?.clusterId
 
-    revokeConnection(sessionId, connectionId)
-    unsubscribe(connectionId, ws)
+    unbindConnection(binding, connectionId)
+    unsubscribe(scopedId(ownerKey, connectionId), ws)
 
     // Always ack the requesting client — UI needs confirmation
     ws.send(JSON.stringify({
@@ -118,26 +161,9 @@ export const closeConnection = withDeps<Deps, void>(
       payload: { connectionId },
     }))
 
-    // Don't tear down a shared connection another session still owns
-    if (getWatcherCount(connectionId) > 0 || hasAuthorizedSession(connectionId)) {
-      return
-    }
-    const nodes = connectedNodesByCluster.get(clusterId!)
+    // Don't tear down a connection another socket of the same owner still uses
+    if (getWatcherCount(scopedId(ownerKey, connectionId)) > 0) return
 
-    // Remove node from cluster map accordingly
-    if (clusterId && nodes) {
-      if (nodes.length === 1) {
-        connectedNodesByCluster.delete(clusterId)
-      } else {
-        const index = nodes.indexOf(connectionId)
-        if (index !== -1) {
-          nodes.splice(index, 1)
-        }
-      }
-    }
-    teardownConnection(
-      { clients, clusterNodesRegistry, metricsServerMap },
-      connectionId,
-    )
+    if (ownerState) teardownConnection(ownerState, connectionId)
   },
 )

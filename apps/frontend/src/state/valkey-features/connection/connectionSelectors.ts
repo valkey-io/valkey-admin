@@ -18,21 +18,6 @@ export const selectIsAnyConnecting = (state: RootState) =>
   Object.values(selectConnections(state)).some((c) => c.status === CONNECTING)
 export const selectJsonModuleAvailable = (id: string) => (state: RootState) =>
   atId(id, state)?.connectionDetails?.jsonModuleAvailable ?? false
-export const selectClusterPassword = (clusterId: string) => (state: RootState) => {
-  const source = Object.values(state.valkeyConnection?.connections ?? {}).find(
-    (c) => c.connectionDetails?.clusterId === clusterId && R.isNotNil(c.connectionDetails?.password),
-  )
-  if (!source) return undefined
-  // Conservative default: an absent marker (e.g. a connection restored from
-  // localStorage) is treated as unencrypted so reuse can never persist plaintext.
-  return { password: source.connectionDetails.password, isPasswordEncrypted: source.isPasswordEncrypted ?? false }
-}
-
-export const selectClusterDb = (clusterId: string) => (state: RootState) =>
-  Object.values(state.valkeyConnection?.connections ?? {}).find(
-    (c) => c.connectionDetails?.clusterId === clusterId,
-  )?.connectionDetails?.db ?? 0
-
 export const selectClusterAlias = (id: string) => (state: RootState) =>
   atId(id, state)?.connectionDetails?.alias
 

@@ -4,6 +4,7 @@ import { createMockValkeyClient } from "../__tests__/test-helpers.js"
 // Mock @valkey/valkey-glide
 vi.mock("@valkey/valkey-glide", () => ({
   Batch: class { constructor() { this.commands = [] } customCommand(args) { this.commands.push(args); return this } },
+  Decoder: { Bytes: 0, String: 1 },
 }))
 
 // Mock get-hot-slots
@@ -277,6 +278,36 @@ describe("calculate-hot-keys (calculateHotKeysFromHotSlots)", () => {
       const keys = result.map(([key]) => key)
       expect(keys).toContain("key5")
       expect(keys).toContain("key4")
+    })
+  })
+
+  describe("keys that are not UTF-8", () => {
+    it("reads SCAN as bytes and sends each key back as the same bytes", async () => {
+      getHotSlots.mockResolvedValue([{ slotId: 7, cpuUsec: 100 }])
+      const badKey = Buffer.from([0xff, 0xfe])
+      const scanOptions = []
+      const freqKeys = []
+      client.customCommand.mockImplementation(async (cmd, options) => {
+        if (cmd[0] === "SCAN") {
+          scanOptions.push(options)
+          return [Buffer.from("0"), [badKey, Buffer.from("ok")]]
+        }
+        if (cmd[0] === "OBJECT") {
+          freqKeys.push(cmd[2])
+          return 9
+        }
+      })
+
+      const { calculateHotKeysFromHotSlots } = await import("./calculate-hot-keys.js")
+      const result = await calculateHotKeysFromHotSlots(client, { count: 5 })
+
+      expect(scanOptions.length).toBeGreaterThan(0)
+      expect(scanOptions.every((options) => options?.decoder === 0)).toBe(true)
+      expect(freqKeys.some((key) => Buffer.isBuffer(key) && key.equals(badKey))).toBe(true)
+      // Valid UTF-8 becomes a string. Other bytes stay a Buffer for the lookups that follow.
+      const keys = result.map(([key]) => key)
+      expect(keys).toContain("ok")
+      expect(keys.some((key) => Buffer.isBuffer(key) && key.equals(badKey))).toBe(true)
     })
   })
 })

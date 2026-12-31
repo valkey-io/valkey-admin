@@ -1,0 +1,3 @@
+# Ports and passwords that start.sh writes for local runs.
+.env
+.env.latency

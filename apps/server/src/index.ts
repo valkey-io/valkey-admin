@@ -1,3 +1,4 @@
+import "./legacy-env-init"
 import { WebSocket, WebSocketServer } from "ws"
 import express from "express"
 import helmet from "helmet"
@@ -5,9 +6,6 @@ import path from "path"
 import http from "http"
 import {
   VALKEY,
-  CONNECTION_TEARDOWN_DELAY_MS,
-  isNodeId,
-  toNodeId,
   ORCHESTRATOR_RATE_LIMIT_MAX_ENV,
   resolveOrchestratorRateLimitMax
 } from "valkey-common"
@@ -23,44 +21,42 @@ import {
   deleteKeyRequested,
   getKeysRequested,
   getKeyTypeRequested,
+  getKeyElementsRequested,
+  getKeyMetadataRequested,
   updateKeyRequested
 } from "./actions/keys"
 import { hotKeysRequested } from "./actions/hotkeys"
 import { bigKeysRequested } from "./actions/bigkeys"
 import { commandLogsRequested } from "./actions/commandLogs"
-import { updateConfig, enableClusterSlotStats, abortConfigSessionsForSocket } from "./actions/config"
+import { collectorSettingsRequested, enableClusterSlotStats } from "./actions/config"
+import { collectorAccessReleased, collectorAccessRequested } from "./actions/collectorAccess"
 import { cpuUsageRequested } from "./actions/cpuUsage"
 import { memoryUsageRequested } from "./actions/memoryUsage"
 import { monitorRequested } from "./actions/monitorAction"
-import { unsubscribeAll, getWatcherCount } from "./node-watchers"
-import { teardownConnection } from "./connection"
+import { unsubscribeAll } from "./node-watchers"
+import { replyToRejectedAction } from "./action-rejected"
 import { Handler, ReduxAction, safeSend, unknownHandler, type WsActionMessage } from "./actions/utils"
+import { createMetricsOrchestratorRouter } from "./metrics-orchestrator"
+import { bindHttpServer } from "./server-listen"
+import { ALLOW_ANY_HOST_ENV, isAllowAnyHost, isAllowedWebSocketOrigin } from "./websocket-origin"
+import { MCP_PATHS, proxyMcpRequest, startMcpServer, stopMcpServer } from "./mcp-process"
+import { CollectorFileError, loadConfiguredCollectors, startConfiguredCollectors, stopConfiguredCollectors } from "./collectors"
+import { allOwnerStates, findOwnerState } from "./owner"
+import { allClusterRecords, setTopology, type ClusterNodeMap } from "./cluster-records"
+import { accessSessions } from "./user-collectors"
+import { discoverCluster } from "./connection"
 import {
-  createMetricsOrchestratorRouter,
-  startPreconfiguredMetricsServers,
-  metricsServerMap,
-  clusterNodesRegistry,
-  initialConnectionDetails,
-  cleanupOrchestratorResources,
-  clients,
-  isKubernetes,
-  preConfiguredConnection,
-  getInitialClient,
-  updateClusterNodeRegistry,
-  resolveClusterRefreshTarget,
-  setPreconfiguredClusterId
-} from "./metrics-orchestrator"
-import { isAllowedWebSocketOrigin } from "./websocket-origin"
-import { ensureSession, hasAuthorizedSession, isConnectionAuthorized, setSessionExpiryListener } from "./session"
+  createSocketBinding,
+  resolveAction,
+  scheduleRelease,
+  type SocketBinding
+} from "./socket-binding"
 import type { Request, Response } from "express"
-import type { IncomingMessage } from "http"
 
 interface AliveWebSocket extends WebSocket {
   isAlive: boolean
-  sessionId?: string
+  binding: SocketBinding
 }
-
-type SessionRequest = IncomingMessage & { sessionSetCookie?: string }
 
 interface MetricsServerMessage {
   type: string
@@ -82,15 +78,11 @@ const limiter = rateLimit({
 /**
  * Dedicated limit for the collector control plane.
  *
- * `/orchestrator/*` gets its own bucket rather than sharing the UI limiter 
- * because the UI limit is per browser, while this one is effectively per cluster.
- *
- * Spawned collectors all call back to `SERVER_HOST` from the same host, so
- * express-rate-limit's per-address keying puts an entire cluster's collectors
- * into a single loopback bucket. At a 10s ping interval that is 6 requests per
- * minute per node, so the UI's 100/min ceiling would begin throttling
- * legitimate collectors at around 16 nodes. Sizing this separately keeps the
- * two tunable independently.
+ * `/orchestrator/*` gets its own bucket rather than sharing the UI limiter.
+ * The router checks the credential first, and a request with a verified
+ * register credential does not count (`createMetricsOrchestratorRouter`). So
+ * this limit bounds unauthenticated traffic from one address, and a flood of
+ * it cannot block a collector's register.
  */
 const orchestratorLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -107,10 +99,13 @@ const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 const frontendDist = path.join(__dirname, "../../frontend/dist")
 
+// `/orchestrator` applies its own limit, after it checks the credential.
 app.use((req, res, next) => {
-  if (req.path.startsWith("/orchestrator")) return orchestratorLimiter(req, res, next)
+  if (req.path.startsWith("/orchestrator")) return next()
   return limiter(req, res, next)
 })
+
+app.all(MCP_PATHS, proxyMcpRequest)
 
 // Content Security Policy via helmet
 app.use(helmet({
@@ -131,9 +126,10 @@ app.use(helmet({
 }))
 
 app.use(express.static(frontendDist))
-app.use(express.json())
-const metricsRouter = createMetricsOrchestratorRouter()
+// Before the global JSON parser, which has a larger limit. The router parses its own body.
+const metricsRouter = createMetricsOrchestratorRouter(orchestratorLimiter)
 app.use("/orchestrator", metricsRouter)
+app.use(express.json())
 
 // Fallback to index.html for SPA routing
 app.get("*", (_req: Request, res: Response) => {
@@ -149,54 +145,51 @@ const delay = (ms: number) => new Promise((res) => setTimeout(res, ms))
 // for every cluster, not just the unresponsive one.
 const TOPOLOGY_REDISCOVERY_TIMEOUT_MS = 10_000
 
-async function refreshAllClusterRegistries() {
-  // Group live connections by cluster once; used both to pick a client to
-  // re-discover each cluster's topology and to target the broadcast below.
-  const connectionIdsByCluster = new Map<string, string[]>()
-  for (const [connectionId, entry] of clients) {
-    if (!entry.clusterId) continue
-    const ids = connectionIdsByCluster.get(entry.clusterId) ?? []
-    ids.push(connectionId)
-    connectionIdsByCluster.set(entry.clusterId, ids)
-  }
-
-  // Re-discover each tracked cluster before broadcasting. User-connected clusters
-  // use their own client + node metadata; a preconfigured cluster (K8s / headless
-  // Web) has no entry in `clients`, so it falls back to the initial client so
-  // scaled-in nodes are picked up without a UI session. Time-bounded so one hung
-  // node can't stall the whole loop.
-  await Promise.all(
-    [...clusterNodesRegistry.entries()].map(async ([clusterId, clusterNodes]) => {
-      const connectionId = connectionIdsByCluster.get(clusterId)?.[0]
-      const userClient = connectionId ? clients.get(connectionId)?.client : undefined
-
-      const target = await resolveClusterRefreshTarget(clusterId, clusterNodes, userClient)
-      if (!target) return
-
-      await Promise.race([
-        updateClusterNodeRegistry(target.client, target.nodeInfo, clusterId),
-        delay(TOPOLOGY_REDISCOVERY_TIMEOUT_MS).then(() =>
-          console.warn(`Topology re-discovery for cluster ${clusterId} timed out; broadcasting last known nodes.`),
-        ),
-      ])
+/** Race a refresh against the rediscovery timeout, so one hung cluster cannot stall the others. */
+const withRediscoveryTimeout = async (clusterId: string, work: Promise<unknown>) => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([
+    work,
+    new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        console.warn(`Topology re-discovery for cluster ${clusterId} timed out; broadcasting last known nodes.`)
+        resolve()
+      }, TOPOLOGY_REDISCOVERY_TIMEOUT_MS)
     }),
-  )
+  ]).finally(() => clearTimeout(timer))
+}
 
-  for (const [clusterId, clusterNodes] of clusterNodesRegistry) {
-    const connectionIds = connectionIdsByCluster.get(clusterId)
-    if (!connectionIds) continue
-  
-    const message = JSON.stringify({
-      type: VALKEY.CLUSTER.updateClusterInfo,
-      payload: { clusterId, clusterNodes },
-    })
-  
-    for (const ws of wss.clients) {
-      const { sessionId } = ws as AliveWebSocket
-      if (!connectionIds.some((id) => isConnectionAuthorized(sessionId, id))) continue
-      safeSend(ws, message)
-    }
+/** Send `updateClusterInfo` to every socket that has one of these connections of these owners bound. */
+const broadcastClusterInfo = (clusterId: string, clusterNodes: ClusterNodeMap, members: Array<{ ownerKey: string; connectionId: string }>) => {
+  const message = JSON.stringify({ type: VALKEY.CLUSTER.updateClusterInfo, payload: { clusterId, clusterNodes } })
+  for (const ws of wss.clients) {
+    const { binding } = ws as AliveWebSocket
+    if (!members.some(({ ownerKey, connectionId }) => binding?.connections.get(connectionId) === ownerKey)) continue
+    safeSend(ws, message)
   }
+}
+
+async function refreshAllClusterRegistries() {
+  // Each cluster record is refreshed once, with the client of one member, and
+  // its topology goes to every socket with a member bound.
+  await Promise.all(allClusterRecords().map(async (record) => {
+    const member = [...record.members.values()].find((m) => m.owner.clients.get(m.connectionId)?.clusterId === record.clusterId)
+    const client = member?.owner.clients.get(member.connectionId)?.client
+    if (!client) return
+    const nodeInfo = Object.values(record.topology)[0]
+    if (nodeInfo) {
+      await withRediscoveryTimeout(record.clusterId, (async () => {
+        try {
+          const { discoveredClusterNodes } = await discoverCluster(client, { connectionDetails: nodeInfo })
+          setTopology(record, discoveredClusterNodes)
+        } catch (err) {
+          console.warn(`Unable to refresh the topology of cluster ${record.clusterId}:`, (err as Error).message)
+        }
+      })())
+    }
+    broadcastClusterInfo(record.clusterId, record.topology,
+      [...record.members.values()].map((m) => ({ ownerKey: m.owner.ownerKey, connectionId: m.connectionId })))
+  }))
 }
 
 async function refreshAllClusterRegistriesLoop() {
@@ -212,29 +205,47 @@ async function refreshAllClusterRegistriesLoop() {
   }
 }
 
-async function updateRegistryforK8() {
-  const client = await getInitialClient()
-  const clusterId = await updateClusterNodeRegistry(client, initialConnectionDetails)
-  setPreconfiguredClusterId(clusterId)
-}
-
 // Default to loopback so an unauthenticated Web server isn't reachable off-host;
 // containers (Docker/K8s) set SERVER_BIND_HOST=0.0.0.0 explicitly.
-const bindHost =
-  process.env.SERVER_BIND_HOST ?? (isKubernetes ? "0.0.0.0" : "127.0.0.1")
-server.listen(port, bindHost, () => {
-  console.log(`Server running at http://${bindHost}:${port}`)
-  if (process.send) { // Check if process.send is available (i.e., if forked)
-    process.send({ type: "websocket-ready" }) // Send a ready message to the parent process
-  }
-  refreshAllClusterRegistriesLoop()
+const bindHost = process.env.SERVER_BIND_HOST ?? "127.0.0.1"
 
-  if (preConfiguredConnection) {
-    startPreconfiguredMetricsServers()
+// Check the collector file before the server listens, so a file that is not
+// valid stops the server before any window or child opens.
+let collectorFile: ReturnType<typeof loadConfiguredCollectors>
+try {
+  collectorFile = loadConfiguredCollectors()
+} catch (err) {
+  if (err instanceof CollectorFileError) {
+    console.error(err.message)
+    process.exit(1)
   }
-  if (isKubernetes) {
-    updateRegistryforK8()
-  }
+  throw err
+}
+
+bindHttpServer(server, {
+  port,
+  bindHost,
+  onListening: () => {
+    console.log(`Server running at http://${bindHost}:${port}`)
+    if (isAllowAnyHost()) {
+      console.warn(
+        `WARNING: ${ALLOW_ANY_HOST_ENV} is set. The server accepts WebSocket upgrades from any Host header, `
+          + "which leaves it open to DNS rebinding. Use VALKEY_ADMIN_ALLOWED_WS_ORIGINS instead where possible.",
+      )
+    }
+    if (process.send) { // Check if process.send is available (i.e., if forked)
+      process.send({ type: "websocket-ready" }) // Send a ready message to the parent process
+    }
+    startConfiguredCollectors(port, { loaded: collectorFile })
+    refreshAllClusterRegistriesLoop()
+    startMcpServer(bindHost, port)
+  },
+  // Exit on a bind failure. If another process holds the port, the desktop app must not
+  // open a window that connects to that process.
+  onError: (err) => {
+    console.error(`Could not listen on ${bindHost}:${port}: ${err.code ?? err.message}. Is another process using the port?`)
+    process.exit(1)
+  },
 })
 
 const interval = setInterval(() => {
@@ -246,34 +257,14 @@ const interval = setInterval(() => {
   })
 }, 30000)
 
-wss.on("headers", (headers, req: SessionRequest) => {
-  if (req.sessionSetCookie) headers.push(`Set-Cookie: ${req.sessionSetCookie}`)
-})
-
-// when a session expires, check if any of its connections are still authorized by other sessions, and if not, tear them down
-setSessionExpiryListener((connectionIds) => {
-  for (const connectionId of connectionIds) {
-    if (getWatcherCount(connectionId) === 0) {
-      teardownConnection(
-        { clients, clusterNodesRegistry, metricsServerMap },
-        connectionId,
-      )
-    }
-  }
-})
-
-server.on("upgrade", (req: SessionRequest, socket, head) => {
+server.on("upgrade", (req, socket, head) => {
   if (!isAllowedWebSocketOrigin(req)) {
     socket.write("HTTP/1.1 403 Forbidden\r\n\r\n")
     socket.destroy()
     return
   }
 
-  const { sessionId, setCookie } = ensureSession(req)
-  req.sessionSetCookie = setCookie
-
   wss.handleUpgrade(req, socket, head, (ws) => {
-    ;(ws as AliveWebSocket).sessionId = sessionId
     wss.emit("connection", ws, req)
   })
 })
@@ -282,20 +273,25 @@ wss.on("connection", (ws: AliveWebSocket) => {
   console.log("Client connected.")
   ws.isAlive = true
   ws.on("pong", () => {ws.isAlive = true})
-  // This is a simplified cluster node map that stores clusterIds and their corresponding nodeIds
-  const connectedNodesByCluster: Map<string, string[]> = new Map()
+  // The Valkey connections this socket opened, each with the owner identity it
+  // authenticated as.
+  ws.binding = createSocketBinding()
 
   const handlers: Record<string, Handler> = {
     [VALKEY.CONNECTION.connectPending]: connectPending,
     [VALKEY.CONNECTION.resetConnection]: resetConnection,
     [VALKEY.CONNECTION.closeConnection]: closeConnection,
     [VALKEY.TOPOLOGY.discoveryEndpointPending]: topologyDiscoveryEndpointPending,
-    [VALKEY.CONFIG.updateConfig]: updateConfig,
+    [VALKEY.CONFIG.collectorSettingsRequested]: collectorSettingsRequested,
+    [VALKEY.COLLECTOR_ACCESS.collectorAccessRequested]: collectorAccessRequested,
+    [VALKEY.COLLECTOR_ACCESS.collectorAccessReleased]: collectorAccessReleased,
     [VALKEY.CLUSTER.setClusterData]: setClusterData,
     [VALKEY.COMMAND.sendRequested]: sendRequested,
     [VALKEY.STATS.setData]: setData,
     [VALKEY.KEYS.getKeysRequested]: getKeysRequested,
     [VALKEY.KEYS.getKeyTypeRequested]: getKeyTypeRequested,
+    [VALKEY.KEYS.getKeyElementsRequested]: getKeyElementsRequested,
+    [VALKEY.KEYS.getKeyMetadataRequested]: getKeyMetadataRequested,
     [VALKEY.KEYS.deleteKeyRequested]: deleteKeyRequested,
     [VALKEY.KEYS.addKeyRequested]: addKeyRequested,
     [VALKEY.KEYS.updateKeyRequested]: updateKeyRequested,
@@ -349,53 +345,25 @@ wss.on("connection", (ws: AliveWebSocket) => {
     try {
       const handler = handlers[action.type] ?? unknownHandler
 
-      // Enforce session ownership: reject actions targeting a connection this session doesn't own.
-      // Connection-establishing actions are exempt (authorization happens after successful connect).
-      const exempt = action.type === VALKEY.CONNECTION.connectPending
-        || action.type === VALKEY.TOPOLOGY.discoveryEndpointPending
-
-      if (!exempt) {
-        const targetClusterId = action.payload?.clusterId
-
-        if (connectionId && !isConnectionAuthorized(ws.sessionId, connectionId)) {
-          console.warn(`Rejected: session does not own connection ${connectionId}`)
-          return
-        }
-
-        // clusterId only legitimate if it's the cluster of the connection the session proved it owns
-        if (targetClusterId) {
-          if (!connectionId) {
-            console.warn(`Rejected: session does not have connectionId for clusterId ${targetClusterId}`)
-            return
-          }
-
-          let connectionIdClient = clients.get(connectionId)
-          if (!connectionIdClient?.clusterId && isNodeId(connectionId)) { // connectionId is a nodeId (which is not stored in clients)
-            for (const id of clients.keys()) {
-              if (toNodeId(id) !== connectionId) continue
-              const entry = clients.get(id)
-              if (entry?.clusterId) {
-                connectionIdClient = entry
-                break
-              }
-            }
-          }
-  
-          if (connectionIdClient?.clusterId !== targetClusterId) {
-            console.warn(`Rejected: connection ${connectionId} is not part of cluster ${targetClusterId}`)
-            return
-          }
-        }
+      // A socket may act only on connections it opened with credentials that
+      // Valkey accepted. Connects resolve to the owner named by their details.
+      const resolved = resolveAction(ws.binding, action)
+      if (!resolved.ok) {
+        console.warn(`Rejected ${action.type}: ${resolved.reason}`)
+        replyToRejectedAction(ws, action, resolved.reason)
+        return
       }
-      
+      const { ownerKey, state } = resolved
+
+      // `state` is undefined for a connect or a discovery: the owner is known
+      // only after the AUTH probe, and `connectPending` picks it.
       await handler(
         { ws,
-          clients,
+          clients: state?.clients ?? new Map(),
           connectionId: connectionId!,
-          metricsServerMap,
-          connectedNodesByCluster,
-          clusterNodesRegistry,
-          sessionId: ws.sessionId })(action as ReduxAction)
+          ownerKey,
+          ownerState: state,
+          binding: ws.binding })(action as ReduxAction)
     } catch (error) {
       console.error(`Error handling action ${action.type}:`, error)
     }
@@ -404,36 +372,25 @@ wss.on("connection", (ws: AliveWebSocket) => {
     console.error("WebSocket error:", err)
   })
   ws.on("close", (code, reason) => {
-    abortConfigSessionsForSocket(ws)
-    const removedIds = unsubscribeAll(ws)
+    accessSessions().releaseSocket(ws)
+    unsubscribeAll(ws)
     console.log("Client disconnected. Reason:", code, reason.toString())
 
-    const scheduled = new Set(removedIds)
-    for (const connectionId of removedIds) {
-      setTimeout(() => {
-        if (getWatcherCount(connectionId) === 0 && !hasAuthorizedSession(connectionId)) {
-          teardownConnection(
-            { clients, clusterNodesRegistry, metricsServerMap },
-            connectionId,
-          )
-        }
-      }, CONNECTION_TEARDOWN_DELAY_MS)
+    // Release every connection this socket bound. Each one is torn down after
+    // the teardown delay unless another socket of the same owner watches it.
+    for (const [connectionId, ownerKey] of ws.binding.connections) {
+      const state = findOwnerState(ownerKey)
+      if (state) scheduleRelease(state, connectionId)
     }
-
-    for (const [id] of clients) {
-      if (!scheduled.has(id) && getWatcherCount(id) === 0 && !hasAuthorizedSession(id)) {
-        teardownConnection(
-          { clients, clusterNodesRegistry, metricsServerMap },
-          id,
-        )
-      }
-    }
+    ws.binding = createSocketBinding()
   })
 })
 
 function shutdown() {
   console.log("Shutdown signal received")
   clearInterval(interval)
+  stopMcpServer()
+  stopConfiguredCollectors()
 
   const forceExitTimeout = setTimeout(() => {
     console.error("Graceful shutdown timed out, forcing exit")
@@ -443,13 +400,8 @@ function shutdown() {
 
   // Step 1: Stop accepting new connections (non-blocking, sets up drain callback)
   server.close(async () => {
-    // Step 4: All connections drained — kill metrics servers and exit
+    // Step 4: All connections drained. The collectors stopped in step 0.
     console.log("HTTP server closed")
-    try {
-      await cleanupOrchestratorResources()
-    } catch (err) {
-      console.error("Error during orchestrator resource cleanup", err)
-    }
     process.exit(0)
   })
 
@@ -462,12 +414,14 @@ function shutdown() {
     }
   })
 
-  // Step 3: Close all Valkey clients (releases connections on the Valkey side)
-  for (const [, { client }] of clients) {
-    try {
-      client.close()
-    } catch (err) {
-      console.error("Error closing Valkey client:", err)
+  // Step 3: Close every owner's Valkey clients (releases connections on the Valkey side)
+  for (const state of allOwnerStates()) {
+    for (const [, { client }] of state.clients) {
+      try {
+        client.close()
+      } catch (err) {
+        console.error("Error closing Valkey client:", err)
+      }
     }
   }
 }

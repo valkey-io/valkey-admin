@@ -7,7 +7,7 @@ export const selectKeys = (id: string) => (state: RootState) =>
   R.pathOr(defaultConnectionState.keys, [VALKEY.KEYS.name, id, "keys"], state)
 
 export const selectTotalKeys = (id: string) => (state: RootState) =>
-  R.pathOr(defaultConnectionState.keys, [VALKEY.KEYS.name, id, "totalKeys"], state)
+  R.pathOr(defaultConnectionState.totalKeys, [VALKEY.KEYS.name, id, "totalKeys"], state)
 
 export const selectCursor = (id: string) => (state: RootState) =>
   R.pathOr(defaultConnectionState.cursor, [VALKEY.KEYS.name, id, "cursor"], state)
@@ -55,3 +55,6 @@ export const selectKeyCollectionSize = (id: string, keyName: string | null | und
   const keys = selectKeys(id)(state)
   return keys.find((k) => k.name === keyName)?.collectionSize
 }
+
+export const selectElementsLoadingForKey = (id: string, key: string) => (state: RootState) =>
+  R.pathOr(false, [VALKEY.KEYS.name, id, "elementsLoading", key], state)

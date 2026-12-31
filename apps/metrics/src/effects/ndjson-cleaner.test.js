@@ -47,6 +47,20 @@ describe("ndjson-cleaner", () => {
   })
 
   describe("retention policy", () => {
+    it("keeps a fresh file whose filesystem records no creation time, as in Docker", async () => {
+      fs.promises.readdir.mockResolvedValue(["memory_20250615_0.ndjson"])
+      fs.promises.stat.mockResolvedValue({ birthtime: new Date(0), mtime: new Date("2025-06-15T11:00:00.000Z") })
+
+      const { setupNdjsonCleaner, stopNdjsonCleaner } = await import("./ndjson-cleaner.js")
+      setupNdjsonCleaner(cfg)
+
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(fs.promises.unlink).not.toHaveBeenCalled()
+
+      stopNdjsonCleaner()
+    })
+
     it("deletes only expired .ndjson files", async () => {
       // 2025-06-15 now, 30-day retention → cutoff = 2025-05-16
       // memory has old birthtime (expired), cpu has recent birthtime (kept)
@@ -139,6 +153,36 @@ describe("ndjson-cleaner", () => {
 
       expect(fs.promises.unlink).not.toHaveBeenCalled()
 
+      stopNdjsonCleaner()
+    })
+  })
+
+  describe("node directories", () => {
+    it("deletes expired files in every node directory under the data dir", async () => {
+      const dirent = (name, dir) => ({ name, isDirectory: () => dir })
+      fs.promises.readdir.mockImplementation(async (dir, options) => {
+        if (dir === "/app/data" && options?.withFileTypes) {
+          return [dirent("10-0-0-1-7001", true), dirent("10-0-0-2-7002", true), dirent("memory_20250101_0.ndjson", false)]
+        }
+        if (dir === "/app/data") return ["memory_20250101_0.ndjson"]
+        if (dir === "/app/data/10-0-0-1-7001") return ["memory_20250101_0.ndjson", "cpu_20250615_0.ndjson"]
+        if (dir === "/app/data/10-0-0-2-7002") return ["cpu_20250101_0.ndjson"]
+        return []
+      })
+      fs.promises.stat.mockImplementation(async (file) => ({
+        birthtime: file.includes("20250101") ? new Date("2025-01-01") : new Date("2025-06-15"),
+      }))
+
+      const { setupNdjsonCleaner, stopNdjsonCleaner } = await import("./ndjson-cleaner.js")
+      setupNdjsonCleaner({ ...cfg, nodeDirs: true })
+      await vi.advanceTimersByTimeAsync(0)
+
+      const deleted = fs.promises.unlink.mock.calls.map(([file]) => file).sort()
+      expect(deleted).toEqual([
+        "/app/data/10-0-0-1-7001/memory_20250101_0.ndjson",
+        "/app/data/10-0-0-2-7002/cpu_20250101_0.ndjson",
+        "/app/data/memory_20250101_0.ndjson",
+      ])
       stopNdjsonCleaner()
     })
   })

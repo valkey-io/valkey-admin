@@ -27,10 +27,11 @@ import {
 let socket$: WebSocketSubject<PayloadAction> | null = null
 
 const getWebsocketURL = () => {
-  // If it's an Electron deployment
+  // If it's an Electron deployment. Dial the address that the server binds, not `localhost`:
+  // Chromium tries `[::1]` first for `localhost`, and another local user can listen there (#662).
   if (window.location.protocol === "file:") {
     const token = window.valkeyAdminRuntime?.wsToken
-    return token ? `ws://localhost:8080?token=${encodeURIComponent(token)}` : "ws://localhost:8080"
+    return token ? `ws://127.0.0.1:8080?token=${encodeURIComponent(token)}` : "ws://127.0.0.1:8080"
   }
   
   const protocol = window.location.protocol === "https:" ? "wss" : "ws"

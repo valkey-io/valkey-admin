@@ -13,7 +13,7 @@ describe("commandLogsSlice", () => {
     it("keys the standalone pending entry by the db-less nodeId", () => {
       const state = commandLogsReducer(
         initialState,
-        commandLogsRequested({ connectionId: "host-6379-db0" }),
+        commandLogsRequested({ connectionId: "host-6379-db0", commandLogType: COMMANDLOG_TYPE.SLOW }),
       )
 
       expect(state["host-6379"]).toBeDefined()
@@ -24,11 +24,11 @@ describe("commandLogsSlice", () => {
     it("collapses two connections to the same node on different dbs into one entry", () => {
       const afterDb0 = commandLogsReducer(
         initialState,
-        commandLogsRequested({ connectionId: "host-6379-db0" }),
+        commandLogsRequested({ connectionId: "host-6379-db0", commandLogType: COMMANDLOG_TYPE.SLOW }),
       )
       const afterDb1 = commandLogsReducer(
         afterDb0,
-        commandLogsRequested({ connectionId: "host-6379-db1" }),
+        commandLogsRequested({ connectionId: "host-6379-db1", commandLogType: COMMANDLOG_TYPE.SLOW }),
       )
 
       expect(Object.keys(afterDb1)).toEqual(["host-6379"])
@@ -37,7 +37,7 @@ describe("commandLogsSlice", () => {
     it("keys the cluster pending entry by clusterId", () => {
       const state = commandLogsReducer(
         initialState,
-        commandLogsRequested({ connectionId: "node-1-db0", clusterId: "cluster-1" }),
+        commandLogsRequested({ connectionId: "node-1-db0", clusterId: "cluster-1", commandLogType: COMMANDLOG_TYPE.SLOW }),
       )
 
       expect(state["cluster-1"]).toBeDefined()
@@ -83,28 +83,28 @@ describe("commandLogsSlice", () => {
     it("keys a standalone error by nodeId", () => {
       const seeded = commandLogsReducer(
         initialState,
-        commandLogsRequested({ connectionId: "host-6379-db0" }),
+        commandLogsRequested({ connectionId: "host-6379-db0", commandLogType: COMMANDLOG_TYPE.SLOW }),
       )
       const state = commandLogsReducer(
         seeded,
-        commandLogsError({ nodeId: "host-6379", error: { message: "boom" } }),
+        commandLogsError({ nodeId: "host-6379", error: "boom" }),
       )
 
-      expect(state["host-6379"].error).toEqual({ message: "boom" })
+      expect(state["host-6379"].error).toBe("boom")
       expect(state["host-6379"].loading).toBe(false)
     })
 
     it("keys a cluster error by clusterId", () => {
       const seeded = commandLogsReducer(
         initialState,
-        commandLogsRequested({ connectionId: "node-1-db0", clusterId: "cluster-1" }),
+        commandLogsRequested({ connectionId: "node-1-db0", clusterId: "cluster-1", commandLogType: COMMANDLOG_TYPE.SLOW }),
       )
       const state = commandLogsReducer(
         seeded,
-        commandLogsError({ clusterId: "cluster-1", error: { message: "boom" } }),
+        commandLogsError({ nodeId: "node-1", clusterId: "cluster-1", error: "boom" }),
       )
 
-      expect(state["cluster-1"].error).toEqual({ message: "boom" })
+      expect(state["cluster-1"].error).toBe("boom")
     })
   })
 })

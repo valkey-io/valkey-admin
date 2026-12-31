@@ -15,10 +15,11 @@ describe("ndjson-writer", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   })
 
-  const listFiles = (prefix) =>
-    fs.readdirSync(tmpDir)
+  const listFilesIn = (dir, prefix) =>
+    fs.readdirSync(dir)
       .filter((f) => f.startsWith(`${prefix}_`) && f.endsWith(".ndjson"))
       .sort()
+  const listFiles = (prefix) => listFilesIn(tmpDir, prefix)
 
   describe("path containment", () => {
     it("refuses to write outside the data dir", async () => {
@@ -279,6 +280,51 @@ describe("ndjson-writer", () => {
 
       // The "other" prefix file should still exist
       expect(fs.existsSync(path.join(tmpDir, "other_20250615_0.ndjson"))).toBe(true)
+    })
+  })
+
+  describe("file modes", () => {
+    const mode = (p) => fs.statSync(p).mode & 0o777
+    let oldUmask
+
+    beforeEach(() => { oldUmask = process.umask(0o000) })
+    afterEach(() => { process.umask(oldUmask) })
+
+    it("creates the data dir with mode 0700 and files with mode 0600, under a umask of 000", async () => {
+      const dataDir = path.join(tmpDir, "nested", "node")
+      const writer = makeNdjsonWriter({ dataDir, filePrefix: "memory", maxFiles: 5, maxFileSize: 1024 })
+      await writer.appendRows([{ ts: Date.now(), v: 1 }])
+      expect(mode(dataDir)).toBe(0o700)
+      expect(mode(path.join(tmpDir, "nested"))).toBe(0o700)
+      const [file] = listFilesIn(dataDir, "memory")
+      expect(mode(path.join(dataDir, file))).toBe(0o600)
+    })
+
+    it("gives a rotated file mode 0600", async () => {
+      const writer = makeNdjsonWriter({ dataDir: tmpDir, filePrefix: "cpu", maxFiles: 5, maxFileSize: 30 })
+      await writer.appendRows([{ ts: Date.now(), v: "x".repeat(20) }])
+      await writer.appendRows([{ ts: Date.now(), v: "y".repeat(20) }])
+      const files = listFiles("cpu")
+      expect(files.length).toBeGreaterThan(1)
+      files.forEach((f) => expect(mode(path.join(tmpDir, f))).toBe(0o600))
+    })
+
+    it("restricts an existing file from an older version when it appends to it", async () => {
+      const writer = makeNdjsonWriter({ dataDir: tmpDir, filePrefix: "memory", maxFiles: 5, maxFileSize: 1024 })
+      await writer.appendRows([{ ts: Date.now(), v: 1 }])
+      const [file] = listFiles("memory")
+      fs.chmodSync(path.join(tmpDir, file), 0o644)
+      const next = makeNdjsonWriter({ dataDir: tmpDir, filePrefix: "memory", maxFiles: 5, maxFileSize: 1024 })
+      await next.appendRows([{ ts: Date.now(), v: 2 }])
+      expect(listFiles("memory")).toEqual([file])
+      expect(mode(path.join(tmpDir, file))).toBe(0o600)
+    })
+
+    it("restricts an existing data dir that is open to other users", async () => {
+      fs.chmodSync(tmpDir, 0o755)
+      const writer = makeNdjsonWriter({ dataDir: tmpDir, filePrefix: "memory", maxFiles: 5, maxFileSize: 1024 })
+      await writer.appendRows([{ ts: Date.now(), v: 1 }])
+      expect(mode(tmpDir)).toBe(0o700)
     })
   })
 })

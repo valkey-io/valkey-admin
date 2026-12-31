@@ -66,9 +66,12 @@ The page refreshes node metrics, utilization levels, and the cluster statistics 
 
 Each primary row includes action icons on the right side:
 
-- **Power**: Connect to the primary node
-- **Dashboard**: Go to dashboard of the node
-- **Terminal**: Open the Send Command interface for the node
+- **Dashboard**: Open the dashboard of the node
+- **Terminal**: Open Send Command on the node
+
+Both pages use the connection that you opened to the cluster. A node row opens no new connection and asks for no password. The buttons are off while the cluster connection is not connected. Replica rows have no actions.
+
+On a node page, the node switcher in the page header lists every primary. Pick a node to open the same page for that node.
 
 ## Replication Structure
 

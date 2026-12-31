@@ -8,9 +8,11 @@ Full documentation lives at **[valkey-admin.valkey.io](https://valkey-admin.valk
 
 - **[Dashboard](https://valkey-admin.valkey.io/features/dashboard/)** — Real-time metrics for memory, CPU, connected clients, hit ratio, and command throughput.
 - **[Key Browser](https://valkey-admin.valkey.io/features/key-browser/)** — Browse, search, inspect, and edit keys across all data types (String, Hash, List, Set, Sorted Set, Stream, JSON).
-- **[Send Command](https://valkey-admin.valkey.io/features/send-command/)** — Execute Valkey commands with response formatting and command history.
+- **[Send Command](https://valkey-admin.valkey.io/features/send-command/)** — Execute Valkey commands, view text and escaped binary replies, and revisit command history.
 - **[Cluster Topology](https://valkey-admin.valkey.io/features/cluster-topology/)** — Visual map of shards, primaries, and replicas with per-node metrics.
 - **[Activity](https://valkey-admin.valkey.io/features/activity/)** — Hot Keys monitoring plus Command Logs (slow commands, large requests, large replies) aggregated across the cluster.
+- **[OpenTelemetry Export](https://valkey-admin.valkey.io/features/otel-export/)** — Push memory, keyspace and CPU metrics over OTLP to Prometheus and other backends. Turn it on with `METRICS_OTEL_ENABLED=true`.
+- **[AI Assistants (MCP)](https://valkey-admin.valkey.io/features/mcp/)** — Read-only MCP server that lets assistants such as Claude Code and Cursor read server info, big keys, hot keys, command logs, cluster topology, and key metadata.
 
 ## Compatibility
 
@@ -29,18 +31,18 @@ For the full walkthrough see the [connection docs](https://valkey-admin.valkey.i
 
 ## Getting Started
 
-**Documentation:** [valkey-admin.valkey.io](https://valkey-admin.valkey.io/introduction/)
+**Documentation:** [valkey-admin.valkey.io](https://valkey-admin.valkey.io/)
 
 **Install:**
 
 - **Desktop (macOS / Linux)** — On macOS, install with [Homebrew](https://brew.sh): `brew install --cask valkey-admin`. Otherwise download from [GitHub Releases](https://github.com/valkey-io/valkey-admin/releases). See the [Desktop deployment guide](https://valkey-admin.valkey.io/deployment/desktop/).
 - **Docker** — Images published to GHCR, Docker Hub, and ECR Public. See the [Docker deployment guide](https://valkey-admin.valkey.io/deployment/docker/).
-- **Kubernetes** — Sidecar-based deployment for cluster-scale collection. See the [Kubernetes deployment guide](https://valkey-admin.valkey.io/deployment/kubernetes/).
+- **Kubernetes** — The same image as Docker, as one pod, with the collector file from a ConfigMap. See the [Kubernetes deployment guide](https://valkey-admin.valkey.io/deployment/kubernetes/).
 - **AWS ElastiCache** — See the [AWS ElastiCache guide](https://valkey-admin.valkey.io/deployment/aws-elasticache/).
 
 ## Releases
 
-Latest: **v1.2.0**. See [GitHub Releases](https://github.com/valkey-io/valkey-admin/releases) for the full changelog.
+Latest: **v1.5.0**. See [GitHub Releases](https://github.com/valkey-io/valkey-admin/releases) for the full changelog.
 
 ## Getting Help
 

@@ -1,4 +1,5 @@
 import * as R from "ramda"
+import { KEYS_COUNT_PREFIX } from "../utils/constants.js"
 import { downsampleMinMaxOrdered } from "../utils/helpers.js"
 
 export const MEMORY_METRICS = {
@@ -51,11 +52,11 @@ export const MEMORY_METRICS = {
   // keyspace
   keys_count: {
     key: "keys_count",
-    description: "How many keys are currently stored in Valkey.",
+    description: "How many keys are currently stored in the database of this connection.",
   },
   keys_bytes_per_key: {
     key: "bytes_per_key",
-    description: "On average, how much memory each key consumes.",
+    description: "On average, how much memory each key of the node consumes, in all databases.",
   },
 }
 
@@ -67,16 +68,28 @@ const seed = () =>
     return acc
   }, {})
 
+/**
+ * The raw metric of a row, with the key count of database `db` as
+ * `keys_count`. A row from an older version has `keys_count`, which was the
+ * count of database 0, so database 0 reads it too. The count of another
+ * database is dropped.
+ */
+const metricOf = (db) => (metric) => {
+  if (metric === `${KEYS_COUNT_PREFIX}${db}`) return "keys_count"
+  if (metric === "keys_count") return db === 0 ? metric : null
+  return metric
+}
+
 const filterFn =
-  ({ since, until } = {}) =>
+  ({ since, until, db } = {}) =>
     ({ metric, ts }) =>
-      allowedRawMetrics.has(metric) &&
+      allowedRawMetrics.has(metricOf(db)(metric)) &&
       (R.isNil(since) || Number(ts) >= Number(since)) &&
       (R.isNil(until) || Number(ts) <= Number(until))
 
-const mapFn = ({ ts, metric, value }) =>
+const mapFn = (db) => ({ ts, metric, value }) =>
   R.pipe(
-    R.prop(metric),
+    R.prop(metricOf(db)(metric)),
     R.unless(
       R.isNil,
       ({ key }) => ({ key, timestamp: Number(ts), value: Number(value) }), // Ensure numbers
@@ -101,10 +114,11 @@ export const finalizeDownsample = ({ maxPoints = 120 } = {}) => (acc) => {
   return acc
 }
 
-const memoryFold = ({ maxPoints, since, until } = {}) => ({
+/** The memory series of one node. `keys_count` is the key count of database `db` (default 0). */
+const memoryFold = ({ maxPoints, since, until, db = 0 } = {}) => ({
   seed: seed(),
-  filterFn: filterFn({ since, until }),
-  mapFn,
+  filterFn: filterFn({ since, until, db }),
+  mapFn: mapFn(db),
   reducer,
   finalize: R.isNil(maxPoints) ? R.identity : finalizeDownsample({ maxPoints }),
 })

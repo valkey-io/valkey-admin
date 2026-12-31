@@ -1,34 +1,33 @@
 import * as R from "ramda"
 import { GlideClusterClient, ConnectionError, ClosingError, TimeoutError } from "@valkey/valkey-glide"
 import WebSocket from "ws"
-import { VALKEY, METRICS_SERVER_NOT_READY, buildUrl } from "valkey-common"
+import { VALKEY, METRICS_SERVER_NOT_READY, type ClusterDataPayload } from "valkey-common"
 import { type ParsedClusterInfo, parseClusterInfo } from "./utils"
 import { computeClusterUtilization, type NodeUtilization } from "./node-utilization"
-import { fetchWithTimeout } from "./actions/utils"
+import { collectorFetch, type CollectorTarget, type NodeTarget } from "./actions/utils"
 import { discoverCluster } from "./connection"
-import { type ConnectionDetails } from "./actions/connection"
-import {
-  isWebMode,
-  metricsServerMap,
-  reconcileClusterMetricsServers,
-  type ClusterNodeMap
-} from "./metrics-orchestrator"
+import { clusterRecordOf, setTopology } from "./cluster-records"
+import type { ClusterNodeMap } from "./cluster-records"
+import type { OwnerState } from "./owner"
 
 type DashboardInfo = {
   info: Record<string, string>
   memory: Record<string, string>
 }
 
+/** `{ connectionId }` for a standalone node, `{ connectionId, clusterId, nodeId }` for a node of a cluster. */
+type DashboardReplyId = NodeTarget["replyId"]
+
 const sendSetDataFulfilled = (
   ws: WebSocket,
-  connectionId: string,
+  replyId: DashboardReplyId,
   { info, memory }: DashboardInfo,
 ) => {
   ws.send(
     JSON.stringify({
       type: VALKEY.STATS.setData,
       payload: {
-        connectionId,
+        ...replyId,
         info,
         memory,
       },
@@ -36,76 +35,69 @@ const sendSetDataFulfilled = (
   )
 }
 
-const sendSetDataError = (
+export const sendSetDataError = (
   ws: WebSocket,
-  connectionId: string,
+  replyId: DashboardReplyId,
   error: unknown,
   errorKind?: string, // distinguish "not ready yet" from "real error" for better UI handling
+  accessState?: string,
 ) => {
-  // The metrics server registers a moment after connect, so an early stats request
-  // expectedly finds no URI. The frontend retries up to METRICS_MAX_RETRIES and surfaces
-  // the error itself, so logging a stack trace here is just noise. Real failures still log.
-  if (errorKind !== METRICS_SERVER_NOT_READY) console.error(error)
+  // The collector registers a moment after start-up, so an early stats request
+  // expectedly finds it not ready. The frontend retries up to METRICS_MAX_RETRIES and
+  // surfaces the error itself, so a stack trace here is noise. Real failures still log.
+  if (errorKind !== METRICS_SERVER_NOT_READY && !accessState) console.error(error)
   ws.send(
     JSON.stringify({
       type: VALKEY.STATS.setError,
       payload: {
-        connectionId,
+        ...replyId,
         error: error instanceof Error ? error.message : String(error),
         errorKind,
+        ...(accessState && { accessState }),
       },
     }),
   )
 }
 
+/** The `INFO` and `MEMORY STATS` of one collected node, from its collector. */
 export async function setDashboardData(
-  connectionId: string,
-  metricsServerURI: string | undefined,
+  replyId: DashboardReplyId,
+  target: CollectorTarget,
+  collectorNodeId: string,
   ws: WebSocket,
 ) {
-  if (!metricsServerURI) {
-    sendSetDataError(ws, connectionId, new Error("Metrics server URI not found"), METRICS_SERVER_NOT_READY)
-    return
-  }
-
   try {
-    const response = await fetchWithTimeout(buildUrl(metricsServerURI, "/info"))
+    const response = await collectorFetch(target, "GET", `/nodes/${encodeURIComponent(collectorNodeId)}/info`)
     if (!response.ok) {
       throw new Error(`Metrics server responded with ${response.status}`)
     }
     const parsedResponse = (await response.json()) as DashboardInfo
 
-    sendSetDataFulfilled(ws, connectionId, parsedResponse)
+    sendSetDataFulfilled(ws, replyId, parsedResponse)
   } catch (error) {
-    sendSetDataError(ws, connectionId, error)
+    sendSetDataError(ws, replyId, error)
   }
 }
 
 // Never let utilization math break the dashboard payload.
 const safeComputeClusterUtilization = (
   clusterInfo: ParsedClusterInfo,
+  scope: string,
 ): Record<string, NodeUtilization> => {
   try {
-    return computeClusterUtilization(clusterInfo)
+    return computeClusterUtilization(clusterInfo, Date.now(), scope)
   } catch (error) {
     console.error("Unable to compute cluster utilization:", error)
     return {}
   }
 }
 
-// discoverCluster only reads the auth and TLS fields, copying them onto every rediscovered node;
-// host, port, endpointType and db are placeholders required by ConnectionDetails.
-const toDiscoveryDetails = (node: ClusterNodeMap[string]): ConnectionDetails => ({
-  host: node.host,
-  port: String(node.port),
+// discoverCluster only reads the auth fields, copying them onto every rediscovered node.
+const toDiscoveryDetails = (node: ClusterNodeMap[string]) => ({
   username: node.username,
-  tls: node.tls,
-  verifyTlsCertificate: node.verifyTlsCertificate,
   authType: node.authType,
   awsRegion: node.awsRegion,
   awsReplicationGroupId: node.awsReplicationGroupId,
-  endpointType: "cluster-endpoint",
-  db: 0,
 })
 
 type ClusterNodesRefresh = {
@@ -116,9 +108,9 @@ type ClusterNodesRefresh = {
 const refreshClusterNodes = async (
   clusterId: string,
   client: GlideClusterClient,
-  clusterNodesRegistry: Map<string, ClusterNodeMap>,
+  state: OwnerState,
 ): Promise<ClusterNodesRefresh> => {
-  const current = clusterNodesRegistry.get(clusterId)
+  const current = clusterRecordOf(state.recordScope, clusterId)?.topology
   const template = current && Object.values(current)[0]
   if (!template) return { clusterNodes: undefined, topologyError: "No stored topology for this cluster" }
 
@@ -127,12 +119,10 @@ const refreshClusterNodes = async (
       connectionDetails: toDiscoveryDetails(template),
     })
     if (!R.equals<ClusterNodeMap | undefined>(discoveredClusterNodes, current)) {
-      clusterNodesRegistry.set(clusterId, discoveredClusterNodes)
-      if (isWebMode) {
-        reconcileClusterMetricsServers(metricsServerMap).catch((err) =>
-          console.error(`Metrics server reconcile failed for cluster ${clusterId}:`, err),
-        )
-      }
+      // The record holds the topology for every member owner. Without one
+      // (the env owner's preconfigured cluster), the owner's view is the store.
+      const record = clusterRecordOf(state.recordScope, clusterId)
+      if (record) setTopology(record, discoveredClusterNodes)
     }
     return { clusterNodes: discoveredClusterNodes }
   } catch (err) {
@@ -149,27 +139,24 @@ export async function setClusterDashboardData(
   client: GlideClusterClient,
   ws: WebSocket,
   connectionId: string,
-  clusterNodesRegistry: Map<string, ClusterNodeMap>,
+  state: OwnerState,
 ) {
   try {
     const [rawInfo, { clusterNodes, topologyError }] = await Promise.all([
+      // GLIDE-2.7: use infoWithPartialResults, so one slow node does not fail the cluster dashboard.
       client.info(),
-      refreshClusterNodes(clusterId, client, clusterNodesRegistry),
+      refreshClusterNodes(clusterId, client, state),
     ])
     const clusterInfo = parseClusterInfo(rawInfo)
+    const payload: ClusterDataPayload = {
+      clusterId,
+      info: clusterInfo,
+      utilization: safeComputeClusterUtilization(clusterInfo, state.ownerKey),
+      clusterNodes,
+      topologyError,
+    }
 
-    ws.send(
-      JSON.stringify({
-        type: VALKEY.CLUSTER.setClusterData,
-        payload: {
-          clusterId,
-          info: clusterInfo,
-          utilization: safeComputeClusterUtilization(clusterInfo),
-          clusterNodes,
-          topologyError,
-        },
-      }),
-    )
+    ws.send(JSON.stringify({ type: VALKEY.CLUSTER.setClusterData, payload }))
   } catch (err) {
     if (
       err instanceof ConnectionError || err instanceof TimeoutError || err instanceof ClosingError
@@ -185,6 +172,15 @@ export async function setClusterDashboardData(
           },
         }),
       )
+    } else {
+      console.error(`Failed to fetch cluster data for ${connectionId}:`, err)
+      const payload: ClusterDataPayload = {
+        clusterId,
+        info: {},
+        utilization: {},
+        topologyError: `Failed to fetch cluster data: ${err instanceof Error ? err.message : String(err)}`,
+      }
+      ws.send(JSON.stringify({ type: VALKEY.CLUSTER.setClusterData, payload }))
     }
 
   }

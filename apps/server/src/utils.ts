@@ -6,33 +6,23 @@ import {
 
 } from "@valkey/valkey-glide"
 import * as R from "ramda"
-import { lookup, reverse } from "node:dns/promises"
-import { KEY_EVICTION_POLICY, KeyEvictionPolicy, sanitizeUrl } from "valkey-common"
-import { ClusterNodeMap } from "./metrics-orchestrator"
-import { isConnectionAuthorized } from "./session"
-export const dns = {
-  lookup,
-  reverse,
-}
-
-export type ParsedClusterInfo = {
-  [host: string]: {
-    [section: string]: {
-      [key: string]: string
-    }
-  }
-}
+import { KEY_EVICTION_POLICY, KeyEvictionPolicy, sanitizeUrl, type ParsedClusterInfo } from "valkey-common"
+export type { ParsedClusterInfo }
 
 type FanoutItem = { key: string; value: string }
 
 // detect that a response from cluster is for a list of nodes like [{key, value}]
+// A fanout reply is keyed by node address (`host:port`). A CONFIG GET reply has
+// the same `{ key, value }` shape, but its keys are config names, with no `:`.
 const isFanout = (x: unknown): x is FanoutItem[] =>
   Array.isArray(x) &&
+  x.length > 0 &&
   x.every(
     (e) =>
       e &&
       typeof e === "object" &&
       typeof e.key === "string" &&
+      e.key.includes(":") &&
       typeof e.value === "string",
   )
 
@@ -64,6 +54,23 @@ const looksLikeInfo = (x: unknown): x is string =>
 type ParsedInfo = Record<string, string>
 type ParsedFanout = Array<{ key: string; value: ParsedInfo }>
 type ParseResponseOut = ParsedInfo | ParsedFanout | unknown
+
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+
+/**
+ * Valkey strings are binary-safe, so a value may not be valid UTF-8. Strict decoding tells
+ * text apart from binary: binary is escaped for display and flagged so edits can be blocked.
+ */
+export function decodeValkeyBytes(bytes: Uint8Array): { value: string; isBinary: boolean } {
+  try {
+    return { value: utf8Decoder.decode(bytes), isBinary: false }
+  } catch {
+    const value = bytes.reduce((text, byte) =>
+      text + (byte >= 0x20 && byte <= 0x7e ? String.fromCharCode(byte) : "\\x" + byte.toString(16).padStart(2, "0")), "",
+    )
+    return { value, isBinary: true }
+  }
+}
 
 export const parseResponse = (x: unknown): ParseResponseOut =>
   isFanout(x)
@@ -122,63 +129,6 @@ export const parseClusterInfo = (rawInfo: ClusterResponse<string>): ParsedCluste
   )(rawInfo) as ParsedClusterInfo
 }
 
-// Helps avoid duplicate connections
-// If user connects with IP address and then connects with hostname, we want a single connection
-export async function resolveHostnameOrIpAddress(hostnameOrIP: string) {
-  const isIP = /^[0-9:.]+$/.test(hostnameOrIP)
-  const hostnameType = isIP ? "ip" : "hostname"
-  try {
-    const addresses = isIP
-      ? await dns.reverse(hostnameOrIP)
-      : (await dns.lookup(hostnameOrIP, { family: 4, all: true })).map((result) => result.address)
-
-    return { input: hostnameOrIP, hostnameType, addresses }
-  } catch (err) {
-    console.warn("Unable to resolve hostname or IP:", err)
-    return { input: hostnameOrIP, hostnameType, addresses: [hostnameOrIP] }
-  }
-}
-
-export async function isLastConnectedClusterNode(
-  connectionId: string, 
-  clients: Map<string, {client: GlideClient | GlideClusterClient, clusterId? :string }>,
-  connectedNodesByCluster: Map<string, string[]>) 
-{
-  const connection = clients.get(connectionId)
-  const currentClusterId = connection?.clusterId
-  return connectedNodesByCluster.get(currentClusterId!)?.length === 1
-}
-
-function isClusterClientEntry(
-  entry: { client: GlideClient | GlideClusterClient; clusterId?: string } | undefined,
-): entry is { client: GlideClusterClient; clusterId?: string } {
-  return !!entry && entry.client instanceof GlideClusterClient
-}
-
-export async function getExistingClusterClient(
-  discoveredClusterNodes: ClusterNodeMap, 
-  clients: Map<string, {client: GlideClient | GlideClusterClient, clusterId?: string}>,
-  sessionId: string,
-) {
-  // Check if we've already connected to this cluster before 
-  const existingKey = Object.keys(discoveredClusterNodes).find(
-    (key) => isClusterClientEntry(clients.get(key)),
-  )
-
-  // Only reuse the shared cluster client if the calling session owns the matched
-  // sibling node (e.g. the node it connected to earlier). Otherwise a different
-  // session could inherit this cluster's authenticated client without authenticating.
-  if (existingKey && !isConnectionAuthorized(sessionId, existingKey)) {
-    return undefined
-  }
-
-  const existingConnection = existingKey
-    ? clients.get(existingKey) as { client: GlideClusterClient; clusterId?: string }
-    : undefined
-
-  return existingConnection
-}
-
 export async function getKeyEvictionPolicy(client: GlideClient | GlideClusterClient) {
   let keyEvictionPolicy: KeyEvictionPolicy = KEY_EVICTION_POLICY.NO_EVICTION
   try {
@@ -193,17 +143,6 @@ export async function getKeyEvictionPolicy(client: GlideClient | GlideClusterCli
     console.warn("Unable to get key eviction policy: ", err)
   }
   return keyEvictionPolicy
-}
-
-export async function getClusterSlotStatsEnabled(clusterClient: GlideClusterClient) {
-  try {
-    const result = await clusterClient.customCommand(["CLUSTER", "SLOT-STATS", "ORDERBY", "KEY-COUNT", "LIMIT", "1"])
-    // cpu-usec is only present when cluster-slot-stats-enabled is yes
-    return JSON.stringify(result).includes("cpu-usec")
-  } catch {
-    console.warn("Cluster slot-stats is not enabled.")
-    return false
-  }
 }
 
 /**

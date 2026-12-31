@@ -9,6 +9,12 @@ The Send Command interface provides a powerful terminal-like environment for exe
 
 Execute any Valkey command with syntax highlighting and command history.
 
+### Cluster connections
+
+**Send Command** in the sidebar sends each command with no node route: Valkey Admin sends a key command to the node that serves the key's slot, and a keyless command to one node.
+
+**Terminal** on a node row of the [Cluster Topology](/features/cluster-topology/) opens Send Command on that node. A keyless command such as `INFO`, `CONFIG GET`, `DBSIZE` or `SCAN` runs on that node. A key command still goes to the node that serves the key's slot. Each node page keeps its own command history.
+
 ![Send Command interface](../../../assets/command.png)
 
 ## Basic Usage
@@ -25,6 +31,21 @@ LPUSH mylist "item1" "item2"
 ```
 
 Press `Enter` to execute. Results are displayed below the command input.
+Replies that contain invalid UTF-8 use byte escapes such as `\xff`, including values returned from commands that remove them.
+
+Use quotes for arguments that contain spaces, quotes, or special characters:
+
+```
+SET "my key" "Hello World"
+DEL "user:o'neil"
+SET k 'it\'s'
+SET k "line1\nline2"
+SET p 'C:\tmp'
+```
+
+Inside double quotes, `\n`, `\t` and `\xHH` are escapes, so `"line1\nline2"` is stored as two lines. Inside single quotes, backslashes are kept as typed, so `SET p` stores `C:\tmp`.
+
+If the quotes are unbalanced, as in `DEL user:o'neil`, the command is rejected with `Invalid argument(s)` and nothing runs.
 
 ### Command Autocomplete
 
@@ -34,7 +55,7 @@ As you type, Valkey Admin suggests matching commands from a built-in list of 396
 
 Some commands are restricted to prevent accidental server disruption.
 
-**Blocked commands** — cannot be executed through Send Command on standalone or cluster connections:
+**Blocked commands** — cannot be executed through Send Command on standalone or cluster connections. Send Command uses the connection that the other views of the connection (Key Browser, dashboard, MCP) also use, so a command that changes the state of that connection is blocked:
 
 | Command | Reason |
 |---------|--------|
@@ -43,10 +64,18 @@ Some commands are restricted to prevent accidental server disruption.
 | `HELLO` | Can change the protocol, authentication, and name of the shared connection |
 | `RESET` | Resets the shared connection's state |
 | `QUIT` | Closes the shared connection |
+| `MULTI`, `EXEC`, `DISCARD`, `WATCH`, `UNWATCH` | Change the transaction state of the shared connection. After `MULTI`, the commands of the other views are queued. |
+| `BLPOP`, `BRPOP`, `BRPOPLPUSH`, `BLMOVE`, `BLMPOP`, `BZPOPMIN`, `BZPOPMAX`, `BZMPOP`, `WAIT`, `WAITAOF` | Can block the shared connection. The other views wait, time out, and reconnect. |
+| `SUBSCRIBE`, `PSUBSCRIBE`, `SSUBSCRIBE`, `MONITOR`, `CLIENT REPLY` | Put the shared connection in a mode that the other views cannot use |
+| `CLIENT SETNAME`, `CLIENT SETINFO` | Change the name of the shared connection, which the [collector access check](/configuration/collectors/#access-check) uses |
+| `READONLY`, `READWRITE` | Change how the shared connection reads from replicas |
+| `CLIENT TRACKING`, `CLIENT NO-EVICT` | Change the mode of the shared connection |
 | `SHUTDOWN` | Stops the server and cannot be undone remotely |
 | `DEBUG` | Can cause crashes or data corruption |
 | `FLUSHALL` | Deletes all keys in all databases |
 | `FLUSHDB` | Deletes all keys in the current database |
+
+`XREAD` and `XREADGROUP` with `BLOCK` are not blocked yet. They also block the shared connection until data arrives or the timeout ends, so use a short timeout or no `BLOCK`.
 
 **Confirmation-required commands** — prompt for confirmation before executing:
 

@@ -6,6 +6,8 @@ import { Input } from "../../ui/input"
 import { EditActionButtons } from "../../ui/edit-action-buttons"
 import DeleteModal from "../../ui/delete-modal"
 import { Typography } from "../../ui/typography"
+import LoadMoreElements from "./load-more-elements"
+import { BinaryNotice, BinaryValue } from "./binary-value"
 import { useAppDispatch } from "@/hooks/hooks"
 import { updateKeyRequested } from "@/state/valkey-features/keys/keyBrowserSlice"
 import { cn } from "@/lib/utils"
@@ -19,6 +21,8 @@ interface KeyDetailsSetProps {
     size: number;
     collectionSize?: number;
     elements: string[];
+    cursor?: string;
+    binaryIndexes?: number[];
   };
   connectionId: string;
   readOnly: boolean;
@@ -29,6 +33,9 @@ interface NewItem {
   value: string;
 }
 
+/**
+ * Shows and edits a set's members; binary members are badged and read-only.
+ */
 export default function KeyDetailsSet(
   { selectedKey, selectedKeyInfo, connectionId, readOnly = false }: KeyDetailsSetProps,
 ) {
@@ -38,6 +45,7 @@ export default function KeyDetailsSet(
   const [deletedValues, setDeletedValues] = useState<Set<string>>(new Set())
   const [pendingDeleteValue, setPendingDeleteValue] = useState<string | null>(null)
   const [newItems, setNewItems] = useState<NewItem[]>([])
+  const binaryIndexes = new Set(selectedKeyInfo.binaryIndexes)
 
   const handleEdit = () => {
     if (isEditable) {
@@ -80,6 +88,7 @@ export default function KeyDetailsSet(
       setUpdates,
       deletedSetItems,
       newSetItems,
+      count: selectedKeyInfo.elements.length + newSetItems.length,
     }))
     setIsEditable(false)
     setEditedSetValues([])
@@ -130,18 +139,25 @@ export default function KeyDetailsSet(
   return (
     <div className="flex items-center justify-center w-full p-4">
       <div className="w-full">
-        <div className={cn("grid grid-cols-4 gap-4 items-center py-1 px-4", "bg-muted/60 text-foreground")}>
-          <Typography className="text-left" variant="label">Index</Typography>
-          <Typography className="col-span-2 text-left" variant="label">Value</Typography>
-          <div className="flex justify-end gap-1">
-            <EditActionButtons
-              isEditable={isEditable}
-              onEdit={handleEdit}
-              onSave={handleSave}
-              readOnly={readOnly}
-            />
+        <div className="sticky top-0 z-10 bg-background">
+          <div className={cn("grid grid-cols-4 gap-4 items-center py-1 px-4", "bg-muted/60 text-foreground")}>
+            <Typography className="text-left" variant="label">Index</Typography>
+            <Typography className="col-span-2 text-left" variant="label">Value</Typography>
+            <div className="flex justify-end gap-1">
+              <EditActionButtons
+                isEditable={isEditable}
+                onEdit={handleEdit}
+                onSave={handleSave}
+                readOnly={readOnly}
+              />
+            </div>
           </div>
         </div>
+        {binaryIndexes.size > 0 && (
+          <div className="px-4 pt-3">
+            <BinaryNotice count={binaryIndexes.size} noun="members" total={selectedKeyInfo.elements.length} />
+          </div>
+        )}
         {selectedKeyInfo.elements
           .map((element: string, index: number) => ({ element, index }))
           .filter(({ element }) => !deletedValues.has(element))
@@ -149,7 +165,7 @@ export default function KeyDetailsSet(
             <div className={cn("grid grid-cols-4 gap-4 py-3 px-4 border-b border-border text-foreground")} key={index}>
               <Typography variant="bodySm">{index}</Typography>
               <div className="col-span-3">
-                {isEditable ? (
+                {isEditable && !binaryIndexes.has(index) ? (
                   <div className="flex gap-2 relative">
                     <Input
                       aria-label="Edit set value"
@@ -176,7 +192,7 @@ export default function KeyDetailsSet(
                     )}
                   </div>
                 ) : (
-                  <Typography variant="code">{String(element)}</Typography>
+                  <BinaryValue isBinary={binaryIndexes.has(index)} value={element} />
                 )}
               </div>
             </div>
@@ -216,6 +232,7 @@ export default function KeyDetailsSet(
             </Button>
           </div>
         )}
+        {!isEditable && <LoadMoreElements connectionId={connectionId} keyInfo={selectedKeyInfo} />}
       </div>
     </div>
   )

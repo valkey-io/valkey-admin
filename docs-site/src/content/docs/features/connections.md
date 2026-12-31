@@ -32,6 +32,10 @@ Valkey Admin discovers the full cluster topology from whichever node the DNS res
 
 :::note
 Both endpoint types result in the same cluster experience when connecting to a cluster node. The difference is how the initial connection is established, not what you see after connecting.
+
+### One connection for each cluster
+
+A cluster connection has one client, which reaches every node. The node pages (the node dashboard and Send Command on a node) use that client, so you connect to a cluster once. A second connection to the same cluster, in another database or through another node that you type, is a separate connection with its own client. Node connections that an earlier version saved stay in the connection list. Each one is now a cluster connection through that node.
 :::
 
 ## Numbered Databases
@@ -57,7 +61,25 @@ Valkey Admin supports three authentication methods:
 
 ### Password Authentication
 
-Provide a username and password. If no username is specified, the default ACL user is used.
+Provide a username and password. If no username is specified, the default ACL user is used. If you give a username without a password, Valkey Admin sends no credentials and the connection runs as the `default` user.
+
+Every command runs as the Valkey user you connected with, and the metrics you see were collected with your credentials. Valkey Admin checks your credentials with the node you name on every connect, also when another user already connected to the same node, and it reaches only the state of your Valkey user on that node. Host names are case-insensitive, and a trailing dot is ignored. The port must be a plain number from 1 to 65535 with no leading zeros. Connections saved by an earlier version with a differently spelled host are renamed when the app loads, so they keep reconnecting. If two saved connections now spell the same host (for example `My-Cache-001.abc123.0001.usw2.cache.amazonaws.com` and `my-cache-001.abc123.0001.usw2.cache.amazonaws.com`), the one already saved under the new spelling is kept as is and the other keeps its old name; edit or delete it. If a saved entry has no connection details, the app removes it on load. See [Users and Valkey identities](/configuration/server/#users-and-valkey-identities).
+
+In the web app, the browser does not keep the password across a page reload. After a reload, or in a new tab, enter the password again to reconnect. The desktop app with an OS keystore reconnects without asking. IAM, GCP IAM and passwordless connections reconnect automatically.
+
+### Saved pages after a reconnect
+
+A cluster page has the cluster id in its address (`/<clusterId>/<connectionId>/...`). The cluster id is the name of the cluster's [configured collector](/configuration/collectors/), or a server id such as `~k3x9a0bq` when no collector covers the cluster ([Cluster ids](/configuration/server/#users-and-valkey-identities)). A server id can change between two connects. So Valkey Admin opens a saved cluster page with the cluster id from the connect reply.
+
+- **After a page reload**, Valkey Admin shows the connection page at once. When the connection reconnects automatically, the saved page opens after the connect reply. If the connection does not reconnect automatically, you stay on the connection page.
+- **After the connection to the Valkey Admin server comes back**, the reconnect page waits for the connect reply, then opens the saved page. It opens the connection page in place of the saved page when:
+  - the connection does not reconnect automatically,
+  - the server rejects the connect, for example because the web app needs the password again, or
+  - no connect reply comes in 10 seconds.
+
+  If you open another page during the wait, Valkey Admin keeps that page.
+
+When the server rejects a request on a page, for example a request for a connection that the browser tab did not open, the page shows the reason from the server. The message goes away when you close it, when the connection connects again, or when cluster data for the connection arrives.
 
 ### AWS IAM Authentication
 
@@ -66,11 +88,11 @@ For ElastiCache clusters with IAM authentication enabled, provide:
 - **AWS Region**: The region where the cluster is deployed
 - **Replication Group ID**: The ElastiCache cluster name
 
-Valkey Admin generates short-lived IAM auth tokens automatically.
+Valkey Admin generates short-lived IAM auth tokens automatically. The server signs each token with its own AWS credentials (from the default AWS credential provider chain: environment variables, shared config files, or the instance or task role) and sends it as the AUTH password to the host you enter, so TLS **with certificate verification** is required; a connection with TLS off is refused. ElastiCache requires in-transit encryption for IAM in any case.
 
 ### GCP IAM Authentication
 
-For Memorystore for Valkey instances with IAM authentication enabled, select **GCP IAM**. No username or password is required — Valkey Admin mints a short-lived OAuth2 access token from the ambient Application Default Credentials (Workload Identity in GKE, the metadata server on GCE, or `GOOGLE_APPLICATION_CREDENTIALS` locally) and rotates it before expiry, including across every cluster node. Connections authenticate as the `default` user, which is the only username Memorystore for Valkey supports. TLS **with certificate verification** is required (the token is a bearer credential); supply the instance's server CA via `VALKEY_CA_CERT_PATH`.
+For Memorystore for Valkey instances with IAM authentication enabled, select **GCP IAM**. No username or password is required — Valkey Admin mints a short-lived OAuth2 access token from the ambient Application Default Credentials (Workload Identity in GKE, the metadata server on GCE, or `GOOGLE_APPLICATION_CREDENTIALS` locally) and rotates it before expiry, including across every cluster node. Connections authenticate as the `default` user, which is the only username Memorystore for Valkey supports. TLS **with certificate verification** is required, and the operator must set `VALKEY_CA_CERT_PATH` to the instance's server CA. The token is a bearer credential for the server's whole Google Cloud identity, and that CA file is what limits it to your Memorystore instance: Valkey Admin trusts only that CA, so the token cannot be sent to a host that presents some other certificate. A GCP IAM connection is refused when the variable is not set. The UI has no CA field; a `caCertPath` in a connection request is ignored.
 
 ## TLS
 
