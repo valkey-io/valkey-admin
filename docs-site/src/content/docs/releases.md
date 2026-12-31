@@ -5,6 +5,49 @@ sidebar:
   order: 0
 ---
 
+## v1.5.1
+
+Release Date: December 2026
+
+### Key Features
+
+**Raw mode for string values**: The string editor keeps the line breaks of the value. Before, a save changed every CRLF and CR line break to LF. The header shows **Line breaks: CRLF**, **Line breaks: CR** or **Line breaks: mixed**, and new lines use the style of the value. Turn on **Raw** to see the value with `valkey-cli` style escapes, such as `\r\n`, `\t` and `\x00`. Values with mixed line breaks always open in Raw mode. A save with no changes writes nothing to the key. See [Line Breaks and Raw Mode in String Values](/features/key-browser/#line-breaks-and-raw-mode-in-string-values). ([#613](https://github.com/valkey-io/valkey-admin/issues/613), [#653](https://github.com/valkey-io/valkey-admin/pull/653))
+
+![Key Browser Raw mode](../../assets/releases/v1.5.1/key_browser_raw_mode.png)
+
+### Upgrade Notes
+
+- **Docker Compose:** `docker/docker-compose.yml` and the Docker examples now publish the port on loopback only (`127.0.0.1:8080:8080`). To open the UI from another machine, remove `127.0.0.1:` from the port line, and put an authenticating proxy in front of the server. In Web mode, the server logs a warning at startup when it listens on an address that is not loopback and `VALKEY_ADMIN_ALLOWED_WS_ORIGINS` is not set. The Docker image logs this warning also on a loopback publish, because the server cannot see the `-p` host address. See [Docker Compose](/deployment/docker/#docker-compose) ([#674](https://github.com/valkey-io/valkey-admin/pull/674))
+- **Desktop app:** the server of the desktop app always listens on `127.0.0.1:8080`, and ignores `PORT` and `SERVER_BIND_HOST`. When another process holds the port, the app quits at startup and shows no message. See [The desktop app quits at startup](/reference/troubleshooting/#the-desktop-app-quits-at-startup) ([#662](https://github.com/valkey-io/valkey-admin/issues/662), [#667](https://github.com/valkey-io/valkey-admin/pull/667))
+- **DNS failover without certificate verification:** a standalone connection with no TLS certificate verification stays on the IP address that the host name had at connect. After a DNS failover, writes fail with `READONLY`. Close the connection and connect again. See [Limitations](/reference/limitations/#authentication--access-control) ([#673](https://github.com/valkey-io/valkey-admin/pull/673))
+
+### Fixes
+
+- The desktop window connected to `ws://localhost:8080`, but the server listens on `127.0.0.1` only. Chromium tries `[::1]` first, so another local user who listened on `[::1]:8080` got the WebSocket token and the passwords. The window now connects to `ws://127.0.0.1:8080`, and the app quits when its server cannot start or stops ([#662](https://github.com/valkey-io/valkey-admin/issues/662), [#667](https://github.com/valkey-io/valkey-admin/pull/667))
+- The failed authentication limit counted each spelling of a host separately. `127.1`, `2130706433`, `localhost` and any DNS name of a node each got 10 attempts, and a wildcard DNS name gave an unlimited number. The limit now counts by the IP address that the connection reached. Without TLS certificate verification, the working client also connects to that IP address, so a DNS answer that changes after the check cannot send the password to another node ([#673](https://github.com/valkey-io/valkey-admin/pull/673))
+- The shipped Docker examples published port 8080 on every host interface. Web mode has no authentication, so any host that could reach the machine could use the server. On Linux, a published port also skips `ufw` rules. The examples now publish on `127.0.0.1` only ([#674](https://github.com/valkey-io/valkey-admin/pull/674))
+- A connect that verified TLS certificates could get the client of a connect with no verification. A retry with no verification could also replace the verified client of other tabs. The server now keeps separate clients and cluster records for each set of TLS, certificate verification and CA file settings ([#644](https://github.com/valkey-io/valkey-admin/issues/644), [#666](https://github.com/valkey-io/valkey-admin/pull/666))
+- A list save wrote edits and deletes to other rows when another client changed the list after the Key Browser loaded it. The server now compares each edited or deleted element with the loaded value. When a value is different, the save writes nothing and shows "The list changed after it was loaded". See [Saving List Edits](/features/key-browser/#saving-list-edits) ([#629](https://github.com/valkey-io/valkey-admin/issues/629), [#670](https://github.com/valkey-io/valkey-admin/pull/670))
+- Send Command failed on replies that are not valid UTF-8. `LPOP` and `GETDEL` removed the value and showed an empty reply, so the value was lost. Replies now show binary bytes as `\xNN` escapes ([#614](https://github.com/valkey-io/valkey-admin/issues/614), [#620](https://github.com/valkey-io/valkey-admin/pull/620))
+- Send Command showed the reply of an older command when the page had a frame ([#647](https://github.com/valkey-io/valkey-admin/issues/647), [#654](https://github.com/valkey-io/valkey-admin/pull/654))
+- A connection deleted during its connect attempt saved a broken entry, and then the UI did not load. The app now ignores late results for deleted connections, and removes saved entries with no connection details on load ([#615](https://github.com/valkey-io/valkey-admin/issues/615), [#619](https://github.com/valkey-io/valkey-admin/pull/619))
+- A collector `/memory` or `/cpu` request with a very large `until` made the collector run out of heap. The collector now limits `since` and `until` to the retention window ([#646](https://github.com/valkey-io/valkey-admin/issues/646), [#669](https://github.com/valkey-io/valkey-admin/pull/669))
+
+### Contributors
+
+@ArgusLi, @CodingDutchman, @RajGahoi, @jwc1love
+
+**Full Changelog**: [v1.5.0...v1.5.1](https://github.com/valkey-io/valkey-admin/compare/v1.5.0...v1.5.1)
+
+**Release**: [GitHub Releases](https://github.com/valkey-io/valkey-admin/releases/tag/v1.5.1)
+
+**Container Images**:
+- Docker Hub: `docker pull valkey/valkey-admin:1.5.1`
+- GHCR: `docker pull ghcr.io/valkey-io/valkey-admin:1.5.1`
+- ECR Public: `docker pull public.ecr.aws/valkey/valkey-admin:1.5.1`
+
+---
+
 ## v1.5.0
 
 Release Date: December 2026
@@ -60,7 +103,6 @@ Review these before upgrading. See the [collectors](/configuration/collectors/),
 
 ### Fixes
 
-- The failed authentication limit counted each spelling of a host separately. `127.1`, `2130706433`, `localhost` and any DNS name of a node each got 10 attempts, and a wildcard DNS name gave an unlimited number. The limit now counts by the IP address that the connection reached. Without TLS certificate verification, the working client also connects to that IP address, so a DNS answer that changes after the check cannot send the password to another node
 - The collector HTTP API had no authentication and no `Host` check. The server now signs every request with the key of the collector. The signature covers the method, the path, the query, the body and a timestamp. The collector binds to `127.0.0.1`, and answers `421` to a `Host` that is not a loopback address ([#633](https://github.com/valkey-io/valkey-admin/issues/633), [#640](https://github.com/valkey-io/valkey-admin/pull/640))
 - Hot keys from MONITOR split the arguments on spaces. A key with a space counted as two keys, and escaped bytes counted under their escaped text. The collector now counts keys from the argument array, by their bytes ([#635](https://github.com/valkey-io/valkey-admin/issues/635), [#640](https://github.com/valkey-io/valkey-admin/pull/640))
 - A key name or a logged argument that was not valid UTF-8 stopped the command log collection and the big keys scan of the node. The collector now reads them as bytes, and shows them with `\x` escapes ([#636](https://github.com/valkey-io/valkey-admin/issues/636), [#640](https://github.com/valkey-io/valkey-admin/pull/640))
