@@ -11,21 +11,24 @@ If you already have an EC2 instance (or ECS, Fargate, etc.) with network access 
 
 ```bash
 docker run -d --name valkey-admin \
-  -p 8080:8080 \
+  -p 127.0.0.1:8080:8080 \
   -e DEPLOYMENT_MODE=Web \
   --restart unless-stopped \
   public.ecr.aws/valkey/valkey-admin:latest
 ```
 
-Open `http://<your-instance-ip>:8080` and add a connection to your ElastiCache endpoint through the UI.
+The port is published on the instance's loopback address only. Open an SSH tunnel from your machine, then open `http://localhost:8080` and add a connection to your ElastiCache endpoint through the UI:
 
-:::caution[This publishes an unauthenticated service on a routable interface]
-Web mode has **no authentication**, and `-p 8080:8080` publishes it on all
-interfaces — anyone who can reach `<your-instance-ip>:8080` can access your
-ElastiCache cluster through it. For anything beyond a throwaway test, use the
-**Production Deployment** below (HTTPS + Cognito), keep the port bound to loopback
-(`-p 127.0.0.1:8080:8080`), and restrict access with security groups. Treat
-external exposure as a deliberate decision.
+```bash
+ssh -L 8080:localhost:8080 ec2-user@<your-instance-ip>
+```
+
+:::caution[Do not publish the port on a routable interface]
+Web mode has **no authentication**. With `-p 8080:8080`, the port is published on all
+interfaces, and anyone who can reach `<your-instance-ip>:8080` can access your
+ElastiCache cluster through it. Docker's published ports also skip host firewalls
+such as `ufw`. For access without a tunnel, use the **Production Deployment** below
+(HTTPS + Cognito), and restrict access with security groups.
 :::
 
 For IAM authentication, ensure the instance's IAM role has `elasticache:Connect` permission scoped to your replication group and user. IAM connections require TLS with certificate verification (`VALKEY_TLS=true`, `VALKEY_VERIFY_CERT` not `false`); the server refuses to sign a connect token for a plain channel.
@@ -394,6 +397,8 @@ Resources:
           set -e
           yum install -y docker
           systemctl enable docker && systemctl start docker
+          # All interfaces: the ALB connects to the instance address. EC2SecurityGroup
+          # accepts port 8080 from the ALB only (published-port-check: allow).
           docker run -d --name valkey-admin \
             -p 8080:8080 \
             -e DEPLOYMENT_MODE=Web \

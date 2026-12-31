@@ -18,6 +18,34 @@ const warnedHosts = new Set<string>()
 
 export const isAllowAnyHost = () => process.env[ALLOW_ANY_HOST_ENV] === "true"
 
+/** True for `localhost`, any `127.0.0.0/8` address and `::1`. */
+const isLoopbackBindHost = (bindHost: string) => {
+  const host = normalizeHost(bindHost.trim())
+  if (host === "localhost" || host === "::1") return true
+  return isIP(host) === 4 && host.startsWith("127.")
+}
+
+/**
+ * The startup warning for a Web server that listens on a non-loopback address
+ * with no origin allowlist, or undefined when no warning applies. The server
+ * cannot see the host address that `docker run -p` publishes, so the text
+ * says "if". An allowlist means that the operator put the server behind a
+ * proxy, so it turns the warning off.
+ */
+export const unauthenticatedExposureWarning = (
+  bindHost: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined => {
+  if (env.DEPLOYMENT_MODE === DEPLOYMENT_TYPE.ELECTRON) return undefined
+  if (isLoopbackBindHost(bindHost)) return undefined
+  if (parseConfiguredOrigins(env[ALLOWED_ORIGINS_ENV]).size > 0) return undefined
+  return `WARNING: The server listens on ${bindHost} and has no authentication. `
+    + "If its port is published on a routable interface (for example `docker run -p 8080:8080`), "
+    + "anyone who can reach that port can use it with any Valkey credentials they have. "
+    + "Publish the port on loopback (`-p 127.0.0.1:8080:8080`), or put an authenticating proxy in front "
+    + `and set ${ALLOWED_ORIGINS_ENV} to its origin.`
+}
+
 const normalizeHost = (hostname: string) => hostname.replace(/^\[|]$/g, "").toLowerCase()
 
 const isLoopbackHostname = (hostname: string) =>

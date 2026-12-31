@@ -1,7 +1,7 @@
 import { afterEach, describe, it } from "node:test"
 import assert from "node:assert"
 import { DEPLOYMENT_TYPE } from "valkey-common"
-import { isAllowedWebSocketOrigin, setInternalClientToken } from "../websocket-origin"
+import { isAllowedWebSocketOrigin, setInternalClientToken, unauthenticatedExposureWarning } from "../websocket-origin"
 import type { IncomingMessage } from "http"
 
 const makeRequest = ({ url, ...headers }: Record<string, string | undefined>) =>
@@ -280,5 +280,42 @@ describe("internal client token", () => {
       isAllowedWebSocketOrigin(makeRequest({ origin: "file://", host: "localhost:8080", url: "/?token=wrong" })),
       false,
     )
+  })
+})
+
+describe("unauthenticatedExposureWarning", () => {
+  const web = { DEPLOYMENT_MODE: DEPLOYMENT_TYPE.WEB }
+
+  it("warns for a Web server on all interfaces with no allowlist", () => {
+    for (const bindHost of ["0.0.0.0", "::", "10.0.0.5"]) {
+      const warning = unauthenticatedExposureWarning(bindHost, web)
+      assert.ok(warning, `${bindHost} should warn`)
+      assert.match(warning, new RegExp(`listens on ${bindHost.replace(/\./g, "\\.")} and has no authentication`))
+      assert.match(warning, /-p 127\.0\.0\.1:8080:8080/)
+      assert.match(warning, /VALKEY_ADMIN_ALLOWED_WS_ORIGINS/)
+    }
+  })
+
+  it("warns when DEPLOYMENT_MODE is unset", () => {
+    assert.ok(unauthenticatedExposureWarning("0.0.0.0", {}))
+  })
+
+  it("does not warn on a loopback bind", () => {
+    for (const bindHost of ["127.0.0.1", "127.0.0.2", "localhost", "::1", "[::1]"]) {
+      assert.strictEqual(unauthenticatedExposureWarning(bindHost, web), undefined, `${bindHost} should not warn`)
+    }
+  })
+
+  it("does not warn when an origin allowlist is set", () => {
+    const env = { ...web, VALKEY_ADMIN_ALLOWED_WS_ORIGINS: "https://valkey-admin.example.com" }
+    assert.strictEqual(unauthenticatedExposureWarning("0.0.0.0", env), undefined)
+  })
+
+  it("warns when the allowlist holds only separators", () => {
+    assert.ok(unauthenticatedExposureWarning("0.0.0.0", { ...web, VALKEY_ADMIN_ALLOWED_WS_ORIGINS: " , " }))
+  })
+
+  it("does not warn in Electron mode", () => {
+    assert.strictEqual(unauthenticatedExposureWarning("0.0.0.0", { DEPLOYMENT_MODE: DEPLOYMENT_TYPE.ELECTRON }), undefined)
   })
 })

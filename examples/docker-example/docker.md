@@ -11,11 +11,13 @@ services:
   valkey-admin:
     image: valkey/valkey-admin:latest
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       DEPLOYMENT_MODE: Web
     restart: unless-stopped
 ```
+
+Web mode has no authentication. `127.0.0.1:8080:8080` publishes the port on loopback only. Remove `127.0.0.1` only when an authenticating proxy or a network rule controls access to the host. See [Docker Deployment](https://valkey-admin.valkey.io/deployment/docker/).
 
 Start the service:
 
@@ -65,7 +67,7 @@ services:
   valkey-admin:
     image: valkey/valkey-admin:latest
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       DEPLOYMENT_MODE: Web
       CONFIG_PATH: /app/custom-config.yml

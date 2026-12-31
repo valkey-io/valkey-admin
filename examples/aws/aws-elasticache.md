@@ -8,13 +8,19 @@ If you already have an EC2 instance (or ECS, Fargate, etc.) with network access 
 
 ```bash
 docker run -d --name valkey-admin \
-  -p 8080:8080 \
+  -p 127.0.0.1:8080:8080 \
   -e DEPLOYMENT_MODE=Web \
   --restart unless-stopped \
   public.ecr.aws/valkey/valkey-admin:latest
 ```
 
-Open `http://<your-instance-ip>:8080` and add a connection to your ElastiCache endpoint through the UI.
+The port is published on the instance's loopback address only. Open an SSH tunnel from your machine, then open `http://localhost:8080` and add a connection to your ElastiCache endpoint through the UI:
+
+```bash
+ssh -L 8080:localhost:8080 ec2-user@<your-instance-ip>
+```
+
+Web mode has no authentication. Do not publish the port on a routable interface (`-p 8080:8080`): anyone who can reach `<your-instance-ip>:8080` can then access your ElastiCache cluster. For access without a tunnel, use the Production Deployment below.
 
 For IAM authentication, ensure the instance's IAM role has `elasticache:Connect` permission scoped to your replication group and user.
 
@@ -381,6 +387,8 @@ Resources:
           set -e
           yum install -y docker
           systemctl enable docker && systemctl start docker
+          # All interfaces: the ALB connects to the instance address. EC2SecurityGroup
+          # accepts port 8080 from the ALB only (published-port-check: allow).
           docker run -d --name valkey-admin \
             -p 8080:8080 \
             -e DEPLOYMENT_MODE=Web \
