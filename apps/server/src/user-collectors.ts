@@ -68,6 +68,14 @@ export type AccessDenied = { state: Exclude<FeatureAccess["state"], "allowed">; 
 /**
  * The access of a feature for a data action, or the denial to send. The
  * caller sends collector data only when `handle` is set.
+ *
+ * A connect can replace the connection's client while the access check waits
+ * (`commitReplacement`). The check then ran for the old collector and nonce,
+ * and its verdict says nothing about the new ones. So the gate keeps the
+ * verdict only when the collector and the nonce of the entry are the same
+ * after the wait. Else it answers `not-verified`, and the next request checks
+ * the new collector. The gate compares these fields, not the entry objects,
+ * because a reuse writes a new entry object for the same client.
  */
 export const featureGate = async (
   ws: WebSocket,
@@ -77,7 +85,12 @@ export const featureGate = async (
   nodeId?: string,
 ): Promise<{ handle: CollectorHandle } | { denied: AccessDenied }> => {
   if (!owner) return { denied: { state: "not-bound" } }
+  const before = owner.clients.get(connectionId)
   const access = await sessions.featureAccess(ws, owner, { connectionId, feature, nodeId })
+  const after = owner.clients.get(connectionId)
+  if (after?.collectorName !== before?.collectorName || after?.clientName !== before?.clientName) {
+    return { denied: { state: "not-verified" } }
+  }
   const handle = collectorOf(owner, connectionId)
   if (!access.allowed) {
     const { state, reason, node } = access

@@ -467,6 +467,8 @@ describe("replacing a connection's client", () => {
       topology: { name, mode: "standalone", nodes: [{ nodeId: `${name}-n`, host: name, port: 6379, collected: true, runId }] },
     }) as any
     let accessCalls: string[]
+    /** When set, collector `one`'s `/access` reply waits for this promise. */
+    let holdOne: Promise<void> | undefined
     const originalFetch = globalThis.fetch
 
     beforeEach(() => {
@@ -475,10 +477,12 @@ describe("replacing a connection's client", () => {
       setUserCollectorSupervisor({ get: (n) => ({ one, two } as any)[n], all: () => [one, two] })
       setCollectorDeps({ supervisor: { all: () => [one, two] } as any, bind: async () => ({ found: true, users: ["carol"] }) })
       accessCalls = []
+      holdOne = undefined
       // Collector `one` allows the feature, collector `two` denies it.
       globalThis.fetch = (async (url: any) => {
         const host = new URL(String(url)).host
         accessCalls.push(host)
+        if (host === "one.test" && holdOne) await holdOne
         const state = host === "one.test" ? "allowed" : "denied"
         const features = Object.fromEntries(["commandLogs", "bigKeys", "hotKeysSlots", "hotKeysMonitor", "monitor"].map((f) => [f, { state }]))
         return { ok: true, status: 200, json: async () => ({ binding: { bound: true, users: ["carol"] }, features }) } as any
@@ -521,6 +525,124 @@ describe("replacing a connection's client", () => {
       const callsBefore = accessCalls.length
       assert.ok("handle" in await gate(), "the old client and its verdict stay")
       assert.strictEqual(accessCalls.length - callsBefore, 0)
+    })
+
+    // A data request that already waits for the access check of the old
+    // collector when a connect commits a new client.
+    describe("a request that waits for the access check during a connect", () => {
+      /** Start a gate on collector `one` and hold its access reply. Returns the gate and the release. */
+      const waitingGate = async () => {
+        const held = deferred()
+        holdOne = held.promise
+        const pending = gate()
+        await flush()
+        assert.ok(accessCalls.includes("one.test"), "the check on collector one started")
+        return { pending, release: () => { holdOne = undefined; held.resolve() } }
+      }
+
+      for (const isRetry of [false, true]) {
+        it(`refuses the verdict of the old collector when ${isRetry ? "a retry" : "a moved connect"} commits another one`, async () => {
+          await first()
+          const { pending, release } = await waitingGate()
+          node = { ...nodeB(), ...(isRetry && { peer: PEER_A }) }
+          await connect({}, { isRetry })
+          assert.strictEqual(owner.clients.get(CONN)?.collectorName, "two")
+          release()
+          assert.deepStrictEqual(await pending, { denied: { state: "not-verified" } }, "no data with collector one's verdict")
+          assert.deepStrictEqual(await gate(), { denied: { state: "denied" } }, "the next request checks collector two")
+        })
+      }
+
+      it("refuses the verdict when a retry keeps the collector but makes a new client (new nonce)", async () => {
+        await first()
+        const oldNonce = owner.clients.get(CONN)!.clientName
+        const { pending, release } = await waitingGate()
+        await connect({}, { isRetry: true })
+        assert.strictEqual(owner.clients.get(CONN)?.collectorName, "one", "the same collector")
+        assert.notStrictEqual(owner.clients.get(CONN)?.clientName, oldNonce, "a new nonce")
+        release()
+        assert.deepStrictEqual(await pending, { denied: { state: "not-verified" } })
+        assert.ok("handle" in await gate(), "the next request checks the new client and allows it")
+      })
+
+      it("refuses the verdict when the connection is torn down during the wait", async () => {
+        await first()
+        const { pending, release } = await waitingGate()
+        teardownConnection(owner, CONN)
+        release()
+        assert.deepStrictEqual(await pending, { denied: { state: "not-verified" } })
+      })
+
+      it("keeps the verdict when a connect reuses the client during the wait", async () => {
+        await first()
+        const { pending, release } = await waitingGate()
+        await connect()
+        release()
+        const result = await pending
+        assert.ok("handle" in result, "allowed")
+        assert.strictEqual((result as any).handle.name, "one")
+      })
+
+      it("keeps the verdict when nothing changes during the wait", async () => {
+        await first()
+        const { pending, release } = await waitingGate()
+        release()
+        const result = await pending
+        assert.ok("handle" in result)
+        assert.strictEqual((result as any).handle.name, "one")
+      })
+
+      it("keeps the verdict when a failed replacement leaves the entry as it was", async () => {
+        await first()
+        const { pending, release } = await waitingGate()
+        node = { ...nodeB(), failStandaloneCreate: standaloneCalls + 1 }
+        await connect()
+        release()
+        assert.ok("handle" in await pending)
+      })
+    })
+  })
+
+  describe("a cluster reuse during an access check", () => {
+    const CLUSTER_COLLECTOR = {
+      name: "prod", state: "ready", metricsURI: "http://prod.test", key: "k".repeat(64), pid: 1, lastSeen: 0, config: {},
+      topology: {
+        name: "prod", mode: "cluster",
+        nodes: [{ nodeId: "prod-n", host: "10.0.0.7", port: 6379, collected: true, valkeyNodeId: NODE_A }],
+      },
+    } as any
+    const originalFetch = globalThis.fetch
+    let holdProd: Promise<void> | undefined
+
+    beforeEach(() => {
+      setUserCollectorSupervisor({ get: (n) => (n === "prod" ? CLUSTER_COLLECTOR : undefined), all: () => [CLUSTER_COLLECTOR] })
+      setCollectorDeps({ supervisor: { all: () => [CLUSTER_COLLECTOR] } as any, bind: async () => ({ found: true, users: ["carol"] }) })
+      holdProd = undefined
+      globalThis.fetch = (async () => {
+        if (holdProd) await holdProd
+        const features = Object.fromEntries(
+          ["commandLogs", "bigKeys", "hotKeysSlots", "hotKeysMonitor", "monitor"].map((f) => [f, { state: "allowed" }]),
+        )
+        return { ok: true, status: 200, json: async () => ({ binding: { bound: true, users: ["carol"] }, features }) } as any
+      }) as any
+    })
+
+    afterEach(() => { globalThis.fetch = originalFetch })
+
+    it("keeps the verdict when a cluster reuse writes a new entry object for the same client", async () => {
+      const old = await first({ cluster: true })
+      assert.strictEqual(old.collectorName, "prod")
+      const held = deferred()
+      holdProd = held.promise
+      const pending = featureGate(ws, owner, CONN, "commandLogs")
+      await flush()
+      await connect()
+      const now = owner.clients.get(CONN)!
+      assert.notStrictEqual(now, old, "the reuse wrote a new entry object")
+      assert.strictEqual(now.client, old.client, "for the same client")
+      held.resolve()
+      const result = await pending
+      assert.ok("handle" in result, "a reuse does not refuse the waiting request")
     })
   })
 
