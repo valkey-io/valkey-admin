@@ -1146,6 +1146,103 @@ describe("connectToValkey", () => {
     })
   })
 
+  describe("the address of the working client", () => {
+    // The probe's socket reached `peer`. Glide gets that address, so a later
+    // DNS answer cannot send the client and the password to another node.
+    const NAME = { ...DEFAULT_PAYLOAD.connectionDetails, host: "cache.internal" }
+    const PEER = { address: "10.0.0.7", port: 6379 }
+
+    /** Run `fn` with the probe reporting `peer`, and the Glide factories mocked. */
+    const withPeer = async <T>(peer: { address: string; port: number }, fn: () => Promise<T>, cluster: unknown = null) => {
+      const working = buildStandaloneMock({ clusterEnabled: cluster ? "1" : "0" })
+      const originalCreate = GlideClient.createClient
+      const originalCluster = GlideClusterClient.createClient
+      GlideClient.createClient = mock.fn(async () => working) as any
+      if (cluster) GlideClusterClient.createClient = mock.fn(async () => cluster) as any
+      const answers = buildStandaloneMock({ clusterEnabled: cluster ? "1" : "0" }) as any
+      const probe = mockAuthProbe(() => ({ info: answers.info, customCommand: answers.customCommand }), () => peer)
+      try {
+        return await fn()
+      } finally {
+        probe.restore()
+        GlideClient.createClient = originalCreate
+        GlideClusterClient.createClient = originalCluster
+      }
+    }
+    const glideAddresses = () => (GlideClient.createClient as any).mock.calls.map((c: any) => c.arguments[0].addresses)
+
+    it("gives a plain TCP client the proven address, and keeps the address in the entry", async () => {
+      await withPeer(PEER, async () => {
+        await connectToValkey(ctx(), mockWs, { connectionDetails: NAME, connectionId: "conn-A" })
+        assert.deepStrictEqual(glideAddresses(), [[{ host: "10.0.0.7", port: 6379 }]])
+      })
+      assert.deepStrictEqual(clients.get("conn-A")?.address, { host: "10.0.0.7", port: 6379 })
+    })
+
+    it("gives an unverified TLS client the proven address", async () => {
+      await withPeer(PEER, async () => {
+        await connectToValkey(ctx(), mockWs, {
+          connectionDetails: { ...NAME, tls: true, verifyTlsCertificate: false }, connectionId: "conn-A",
+        })
+        assert.deepStrictEqual(glideAddresses(), [[{ host: "10.0.0.7", port: 6379 }]])
+      })
+    })
+
+    it("gives a verified TLS client the host name, so Glide checks the certificate against it", async () => {
+      owner = createOwnerState("password~user0")
+      clients = owner.clients
+      await withPeer(PEER, async () => {
+        await connectToValkey(ctx(), mockWs, {
+          connectionDetails: { ...NAME, tls: true, verifyTlsCertificate: true }, connectionId: "conn-A",
+        })
+        assert.deepStrictEqual(glideAddresses(), [[{ host: "cache.internal", port: 6379 }]])
+      })
+      assert.deepStrictEqual(clients.get("conn-A")?.address, { host: "cache.internal", port: 6379 })
+    })
+
+    it("gives a bare IPv6 address with its zone id to Glide", async () => {
+      await withPeer({ address: "fe80::1%eth0", port: 6379 }, async () => {
+        await connectToValkey(ctx(), mockWs, { connectionDetails: NAME, connectionId: "conn-A" })
+        assert.deepStrictEqual(glideAddresses(), [[{ host: "fe80::1%eth0", port: 6379 }]])
+      })
+    })
+
+    it("gives a cluster client the proven seed address, and sends the browser the host name", async () => {
+      const cluster = buildClusterMock()
+      await withPeer(PEER, async () => {
+        await connectToValkey(ctx(), mockWs, { connectionDetails: NAME, connectionId: "conn-C" })
+        const config = (GlideClusterClient.createClient as any).mock.calls[0].arguments[0]
+        assert.deepStrictEqual(config.addresses, [{ host: "10.0.0.7", port: 6379 }])
+      }, cluster)
+      const fulfilled = messages.map((m) => JSON.parse(m)).find((m) => m.type === VALKEY.CONNECTION.clusterConnectFulfilled)
+      assert.deepStrictEqual(fulfilled.payload.address, { host: "cache.internal", port: 6379 })
+      assert.deepStrictEqual(clients.get("conn-C")?.address, { host: "10.0.0.7", port: 6379 })
+    })
+
+    it("reuses the client when the probe reaches the same address", async () => {
+      const existing = buildStandaloneMock()
+      clients.set("conn-A", { client: existing, address: { host: "10.0.0.7", port: 6379 } })
+      await withPeer(PEER, async () => {
+        const result = await connectToValkey(ctx(), mockWs, { connectionDetails: NAME, connectionId: "conn-A" })
+        assert.strictEqual(result, existing)
+        assert.strictEqual(glideAddresses().length, 0, "no new working client")
+      })
+    })
+
+    it("replaces the client when the host name now reaches another address", async () => {
+      // A real prototype: the stale-client code closes only Glide clients.
+      const existing = Object.assign(Object.create(GlideClient.prototype), { close: mock.fn() }) as GlideClient
+      clients.set("conn-A", { client: existing, address: { host: "10.0.0.7", port: 6379 } })
+      await withPeer({ address: "10.0.0.8", port: 6379 }, async () => {
+        const result = await connectToValkey(ctx(), mockWs, { connectionDetails: NAME, connectionId: "conn-A" })
+        assert.notStrictEqual(result, existing, "the client of the old address is not handed over")
+        assert.deepStrictEqual(glideAddresses(), [[{ host: "10.0.0.8", port: 6379 }]])
+      })
+      assert.strictEqual((existing.close as any).mock.calls.length, 1, "the client of the old address is closed")
+      assert.deepStrictEqual(clients.get("conn-A")?.address, { host: "10.0.0.8", port: 6379 })
+    })
+  })
+
   it("skips the proactive range check when CONFIG GET is denied and still connects", async () => {
     await withMockedClients(buildStandaloneMock({ configGetError: true }), null, async () => {
       const connectionId = buildConnectionId("127.0.0.1", "6379", 20)

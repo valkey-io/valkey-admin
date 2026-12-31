@@ -8,6 +8,7 @@ import {
   AuthLockedError,
   authLimitKey,
   isAuthError,
+  peerKeyOf,
   withAuthLimit,
   _resetAuthLimiter
 } from "../auth-limiter"
@@ -85,15 +86,45 @@ describe("auth-limiter", () => {
     assert.strictEqual(isAuthError(new Error("PermissionDenied: User x has no permissions to run the 'info' command")), false)
   })
 
-  it("keys by normalized host:port and identity, not by connectionId, db or spelling", () => {
-    const ep = (host: string, port: string | number) => normalizeEndpoint(host, port)
-    const base = authLimitKey(DETAILS, ep(DETAILS.host, DETAILS.port))
-    assert.strictEqual(authLimitKey(DETAILS, ep(DETAILS.host, DETAILS.port)), base)
-    assert.notStrictEqual(authLimitKey({ ...DETAILS, username: "bob" }, ep(DETAILS.host, DETAILS.port)), base)
-    assert.notStrictEqual(authLimitKey(DETAILS, ep(DETAILS.host, "6380")), base)
-    // Other spellings of one endpoint must share the bucket.
-    assert.strictEqual(authLimitKey(DETAILS, ep("Cache.internal", "6379")), authLimitKey(DETAILS, ep("cache.internal.", "6379")))
-    assert.throws(() => ep("cache.internal", "06379"), EndpointError)
+  it("keys by peer address, port and identity, not by connectionId, db or host text", () => {
+    const peer = (address: string, port = 6379) => ({ address, port })
+    const base = authLimitKey(DETAILS, peer("10.0.0.5"))
+    assert.strictEqual(authLimitKey(DETAILS, peer("10.0.0.5")), base)
+    assert.notStrictEqual(authLimitKey({ ...DETAILS, username: "bob" }, peer("10.0.0.5")), base)
+    assert.notStrictEqual(authLimitKey(DETAILS, peer("10.0.0.5", 6380)), base)
+    assert.notStrictEqual(authLimitKey(DETAILS, peer("10.0.0.6")), base)
+    // The socket's forms of one address share the bucket.
+    assert.strictEqual(authLimitKey(DETAILS, peer("::ffff:10.0.0.5")), base)
+    // A non-canonical port is still refused before any probe runs.
+    assert.throws(() => normalizeEndpoint("cache.internal", "06379"), EndpointError)
+  })
+
+  it("gives one key to every form of a node address", () => {
+    for (const address of ["127.0.0.1", "127.200.1.9", "127.255.255.254", "::1", "0:0:0:0:0:0:0:1", "::ffff:127.0.0.1", "::ffff:7f00:1"]) {
+      assert.strictEqual(peerKeyOf(address), "loopback", address)
+    }
+    assert.strictEqual(peerKeyOf("::FFFF:10.0.0.1"), "10.0.0.1")
+    assert.strictEqual(peerKeyOf("10.0.0.1"), "10.0.0.1")
+    assert.strictEqual(peerKeyOf("FE80::1%eth0"), "fe80::1")
+    assert.strictEqual(peerKeyOf("2001:DB8:0::1"), "2001:db8::1")
+    assert.throws(() => peerKeyOf("localhost"), "only a socket address is a key")
+  })
+
+  it("is not bypassed by another spelling or DNS name of the same node", async () => {
+    // Every host text below reaches the node at 10.0.0.5 (H1).
+    probe.restore()
+    probe = mockAuthProbe(() => {
+      createCalls++
+      return probeFails()
+    }, (options) => ({ address: options.host === "other.example" ? "10.0.0.6" : "10.0.0.5", port: options.port }))
+    const hosts = ["10.0.0.5", "10.5", "0xa.0.0.5", "167772165", "cache.internal", "a.10.0.0.5.nip.io"]
+    for (let i = 0; i < AUTH_FAILURE_LIMIT * 2; i++) {
+      await connect({ ...DETAILS, host: hosts[i % hosts.length] }, `conn-${i}`)
+    }
+    assert.strictEqual(createCalls, AUTH_FAILURE_LIMIT, "the node gets no more than the limit")
+    assert.match(lastPayload().errorMessage, /Too many failed authentication attempts/)
+    await connect({ ...DETAILS, host: "other.example" }, "conn-other")
+    assert.strictEqual(createCalls, AUTH_FAILURE_LIMIT + 1, "another node has its own count")
   })
 
   it(`rejects without contacting Valkey after ${AUTH_FAILURE_LIMIT} failures`, async () => {
@@ -172,9 +203,9 @@ describe("auth-limiter", () => {
 })
 
 describe("withAuthLimit", () => {
-  const endpoint = normalizeEndpoint(DETAILS.host, DETAILS.port)
+  const peer = { address: DETAILS.host, port: Number(DETAILS.port) }
   const authFail = async () => { throw wrongPass() }
-  const attempt = (fn: () => Promise<unknown>) => withAuthLimit(DETAILS, endpoint, fn).then(() => "ok", (err) => err)
+  const attempt = (fn: () => Promise<unknown>) => withAuthLimit(DETAILS, peer, fn).then(() => "ok", (err) => err)
   let realNow: () => number
   let now: number
 

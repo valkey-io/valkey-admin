@@ -1,7 +1,9 @@
 import tls from "node:tls"
 import Valkey from "iovalkey"
 import { readCaCertificate, warnIfTlsUnverified } from "./valkey-client"
+import type { Socket } from "node:net"
 import type { InfoOptions } from "@valkey/valkey-glide"
+import type { PeerAddress } from "./auth-limiter"
 
 /**
  * Short-lived AUTH probe on iovalkey.
@@ -45,10 +47,20 @@ export type AuthProbeOptions = {
 
 /** The commands the server runs on a probe after Valkey accepts the credentials. */
 export type AuthProbe = {
+  /** The address and port that the probe's socket is connected to, from the socket itself. */
+  peer: PeerAddress
   info: (sections: InfoOptions[]) => Promise<string>
   customCommand: (args: string[]) => Promise<unknown>
   close: () => void
 }
+
+/**
+ * Runs `authenticate` (the AUTH command, or PING without credentials) for a
+ * socket that is connected to `peer`. The caller puts the failed-AUTH limit
+ * here (`withAuthLimit`), because only the socket knows which node the host
+ * resolved to.
+ */
+export type AuthGate = (peer: PeerAddress, authenticate: () => Promise<unknown>) => Promise<unknown>
 
 // Same limits as the Glide clients (`buildSharedOptions` in valkey-client.ts).
 const CONNECT_TIMEOUT_MS = 30_000
@@ -83,14 +95,20 @@ const tlsOptions = ({ useTLS, verifyTlsCertificate, caCertPath }: AuthProbeOptio
 const socketHost = (host: string): string => host.replace(/^\[(.*)\]$/, "$1")
 
 /**
- * Open a socket to the node and authenticate. Resolves with a probe that can
- * run commands, or rejects with Valkey's reply (WRONGPASS, NOAUTH) or the
- * socket error. On rejection the socket is already closed.
+ * Open a socket to the node, then authenticate through `gate`. Resolves with a
+ * probe that can run commands, or rejects with Valkey's reply (WRONGPASS,
+ * NOAUTH), the gate's error or the socket error. On rejection the socket is
+ * already closed.
+ *
+ * The socket connects before the gate runs, and the probe sends no bytes
+ * until the gate calls `authenticate` (no ready check, no SELECT, and no AUTH
+ * from the client options). Node tries each address of the host in turn, so a
+ * name with an IPv6 and an IPv4 address works as before.
  *
  * Without credentials the probe sends PING, so a node that requires a
  * password rejects the attempt here with NOAUTH, inside the failed-AUTH limit.
  */
-async function connect(options: AuthProbeOptions): Promise<AuthProbe> {
+async function connect(options: AuthProbeOptions, gate: AuthGate): Promise<AuthProbe> {
   const client = new Valkey({
     host: socketHost(options.host),
     port: options.port,
@@ -112,27 +130,50 @@ async function connect(options: AuthProbeOptions): Promise<AuthProbe> {
   client.on("error", (err: Error) => { socketError ??= err })
 
   const close = () => client.disconnect()
+  let peer: PeerAddress
   try {
     await client.connect()
+    peer = peerOf(client.stream)
+  } catch (err) {
+    close()
+    throw socketError ?? err
+  }
+  try {
     const { credentials } = options
-    if (!credentials) await client.call("PING")
-    else if (credentials.username) await client.call("AUTH", credentials.username, credentials.password)
-    else await client.call("AUTH", credentials.password)
+    await gate(peer, () => {
+      if (!credentials) return client.call("PING")
+      if (credentials.username) return client.call("AUTH", credentials.username, credentials.password)
+      return client.call("AUTH", credentials.password)
+    })
   } catch (err) {
     close()
     throw socketError ?? err
   }
 
   return {
+    peer,
     info: async (sections) => String(await client.call("INFO", ...sections)),
     customCommand: ([command, ...args]) => client.call(command, ...args),
     close,
   }
 }
 
+/** The socket's remote address and port. A connected socket always has both. */
+const peerOf = (stream: Socket): PeerAddress => {
+  const { remoteAddress, remotePort } = stream
+  if (remoteAddress === undefined || remotePort === undefined) {
+    throw new Error("The AUTH probe socket has no remote address")
+  }
+  return { address: remoteAddress, port: remotePort }
+}
+
 const internals = { connect }
 
-/** Prove the credentials in `options` on one node. See the module comment for why this is not Glide. */
-export const openAuthProbe = (options: AuthProbeOptions): Promise<AuthProbe> => internals.connect(options)
+/**
+ * Prove the credentials in `options` on one node, with the AUTH command run
+ * through `gate`. See the module comment for why this is not Glide.
+ */
+export const openAuthProbe = (options: AuthProbeOptions, gate: AuthGate): Promise<AuthProbe> =>
+  internals.connect(options, gate)
 
 export { internals as __test__ }

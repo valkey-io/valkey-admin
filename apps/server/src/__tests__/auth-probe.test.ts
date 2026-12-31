@@ -2,8 +2,8 @@ import { after, before, describe, it } from "node:test"
 import assert from "node:assert"
 import net from "node:net"
 import { InfoOptions } from "@valkey/valkey-glide"
-import { openAuthProbe } from "../auth-probe"
-import { isAuthError } from "../auth-limiter"
+import { openAuthProbe, type AuthGate } from "../auth-probe"
+import { AuthLockedError, isAuthError } from "../auth-limiter"
 
 /**
  * The AUTH probe against a minimal RESP server. The server accepts the
@@ -71,6 +71,9 @@ const startFakeServer = (): Promise<FakeServer> => new Promise((resolve) => {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
+/** A gate that lets every attempt through. */
+const passGate: AuthGate = (_peer, authenticate) => authenticate()
+
 describe("openAuthProbe", () => {
   let server: FakeServer
   const options = (credentials?: { username?: string; password: string }) =>
@@ -80,7 +83,7 @@ describe("openAuthProbe", () => {
   after(async () => { await server.close() })
 
   it("authenticates and runs commands as the probed user", async () => {
-    const probe = await openAuthProbe(options({ username: "alice", password: "right" }))
+    const probe = await openAuthProbe(options({ username: "alice", password: "right" }), passGate)
     try {
       assert.match(await probe.info([InfoOptions.Cluster]), /cluster_enabled:0/)
     } finally {
@@ -91,13 +94,13 @@ describe("openAuthProbe", () => {
 
   it("sends AUTH with only the password when there is no username", async () => {
     server.commands.length = 0
-    const probe = await openAuthProbe(options({ password: "right" }))
+    const probe = await openAuthProbe(options({ password: "right" }), passGate)
     probe.close()
     assert.deepStrictEqual(server.commands[0], ["AUTH", "right"])
   })
 
   it("rejects a wrong password with WRONGPASS, which the failed-AUTH limit counts", async () => {
-    await assert.rejects(openAuthProbe(options({ username: "alice", password: "wrong" })), (err) => {
+    await assert.rejects(openAuthProbe(options({ username: "alice", password: "wrong" }), passGate), (err) => {
       assert.match((err as Error).message, /^WRONGPASS/)
       assert.strictEqual(isAuthError(err), true)
       return true
@@ -105,12 +108,12 @@ describe("openAuthProbe", () => {
   })
 
   it("rejects with NOAUTH when no credentials are sent to a node that needs them", async () => {
-    await assert.rejects(openAuthProbe(options()), (err) => isAuthError(err) && /NOAUTH/.test((err as Error).message))
+    await assert.rejects(openAuthProbe(options(), passGate), (err) => isAuthError(err) && /NOAUTH/.test((err as Error).message))
   })
 
   it("opens no further connection after Valkey rejects the credentials", async () => {
     const before = server.connections()
-    await Promise.allSettled(Array.from({ length: 20 }, () => openAuthProbe(options({ username: "alice", password: "wrong" }))))
+    await Promise.allSettled(Array.from({ length: 20 }, () => openAuthProbe(options({ username: "alice", password: "wrong" }), passGate)))
     assert.strictEqual(server.connections() - before, 20, "one connection per probe")
     await sleep(500)
     assert.strictEqual(server.connections() - before, 20, "no reconnect after the rejection")
@@ -120,7 +123,7 @@ describe("openAuthProbe", () => {
     const closed = net.createServer()
     const port = await new Promise<number>((r) => closed.listen(0, "127.0.0.1", () => r((closed.address() as net.AddressInfo).port)))
     await new Promise((r) => closed.close(r))
-    await assert.rejects(openAuthProbe({ ...options({ password: "right" }), port }), (err) => {
+    await assert.rejects(openAuthProbe({ ...options({ password: "right" }), port }, passGate), (err) => {
       assert.strictEqual((err as NodeJS.ErrnoException).code, "ECONNREFUSED")
       assert.strictEqual(isAuthError(err), false)
       return true
@@ -130,9 +133,33 @@ describe("openAuthProbe", () => {
   it("refuses a CA path that is not a regular file before it connects", async () => {
     const before = server.connections()
     await assert.rejects(
-      openAuthProbe({ ...options({ password: "right" }), useTLS: true, verifyTlsCertificate: true, caCertPath: "/" }),
+      openAuthProbe({ ...options({ password: "right" }), useTLS: true, verifyTlsCertificate: true, caCertPath: "/" }, passGate),
       /not a regular file/,
     )
     assert.strictEqual(server.connections(), before)
+  })
+
+  it("runs AUTH inside the gate, with the address the socket connected to", async () => {
+    server.commands.length = 0
+    const seen: { peer: unknown; commandsBefore: number }[] = []
+    const gate: AuthGate = (peer, authenticate) => {
+      seen.push({ peer, commandsBefore: server.commands.length })
+      return authenticate()
+    }
+    const probe = await openAuthProbe({ ...options({ username: "alice", password: "right" }), host: "localhost" }, gate)
+    probe.close()
+    assert.strictEqual(seen.length, 1)
+    assert.strictEqual(seen[0].commandsBefore, 0, "no command reaches the node before the gate")
+    // The fake server listens on 127.0.0.1 only, so `localhost` reaches it there.
+    assert.deepStrictEqual(seen[0].peer, { address: "127.0.0.1", port: server.port })
+    assert.deepStrictEqual(probe.peer, seen[0].peer)
+  })
+
+  it("sends nothing and closes the socket when the gate refuses", async () => {
+    server.commands.length = 0
+    const refuse: AuthGate = async () => { throw new AuthLockedError() }
+    await assert.rejects(openAuthProbe(options({ username: "alice", password: "right" }), refuse), AuthLockedError)
+    await sleep(100)
+    assert.deepStrictEqual(server.commands, [], "a refused attempt sends no AUTH")
   })
 })

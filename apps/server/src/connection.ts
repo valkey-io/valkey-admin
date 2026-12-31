@@ -22,7 +22,7 @@ import { getCollectorDeps, resolveClusterId, resolveStandaloneCollector } from "
 import { clusterRecordOf, joinRecord, leaveRecord } from "./cluster-records"
 import { accessSessions } from "./user-collectors"
 import { openAuthProbe, type AuthProbe, type AuthProbeOptions, type ProbeCredentials } from "./auth-probe"
-import { withAuthLimit } from "./auth-limiter"
+import { withAuthLimit, type PeerAddress } from "./auth-limiter"
 import { removeOwnerStateIfUnused, valkeyUserOf, type ClientEntry, type OwnerState } from "./owner"
 import { clientProfileOf, profileKeyOf, serverCaCertPath, type ClientProfile } from "./client-profile"
 import type { ClusterNodeMap, NodeInfo } from "./cluster-records"
@@ -34,7 +34,10 @@ type ClusterCommit = {
   clusterClient: GlideClusterClient
   clusterId: string
   connectionId: string
+  /** The endpoint the user entered, sent to the browser. */
   seedAddress: { host: string; port: number }
+  /** The address the cluster client connects to (`clientAddressOf`). */
+  clientAddress: { host: string; port: number }
   discoveredClusterNodes: ClusterNodeMap
   clientName: string | undefined
   collectorName: string | undefined
@@ -169,11 +172,36 @@ async function buildProbeCredentials(details: ConnectionDetails, profile: Client
   return password ? { username, password } : undefined
 }
 
-/** What the AUTH probe learned about the node: standalone, or a cluster with its topology. */
-export type ProbedTopology =
+/**
+ * What the AUTH probe learned about the node: standalone, or a cluster with
+ * its topology. `peer` is the address and port that the probe's socket was
+ * connected to when Valkey accepted the credentials.
+ */
+export type ProbedTopology = { peer: PeerAddress } & (
   /** `runId` is the validated `run_id` of the node, or undefined when the node reports none. */
   | { cluster: false; runId?: string }
   | { cluster: true; discoveredClusterNodes: ClusterNodeMap }
+)
+
+/**
+ * The address that the working Glide client connects to.
+ *
+ * The probe proved the credentials on one address (`peer`). Glide resolves a
+ * host name again at connect and at every reconnect, so a name whose DNS
+ * answer changes could send the client, and the user's password, to another
+ * node outside the failed-AUTH limit. So the client gets the proven address.
+ *
+ * With TLS certificate verification, Glide checks the certificate against
+ * the address it is given and has no option to check a host name on a fixed
+ * address. So a verified TLS client keeps the host name, and the certificate
+ * check stops a redirect to a node that does not hold the name's certificate.
+ */
+export const clientAddressOf = (
+  endpoint: Endpoint,
+  peer: PeerAddress,
+  profile: ClientProfile,
+): { host: string; port: number } =>
+  profile.verifyTlsCertificate ? endpoint : { host: peer.address, port: peer.port }
 
 /**
  * Prove that Valkey accepts `details`' credentials on `endpoint`, and learn
@@ -197,17 +225,22 @@ export async function proveCredentials(
     credentials,
     ...profile,
   }, async (probe) => {
-    if (!(await belongsToCluster(probe))) return { cluster: false, runId: await readRunId(probe) }
+    const { peer } = probe
+    if (!(await belongsToCluster(probe))) return { peer, cluster: false, runId: await readRunId(probe) }
     const { discoveredClusterNodes } = await discoverCluster(probe, { connectionDetails: details })
-    return { cluster: true, discoveredClusterNodes }
+    return { peer, cluster: true, discoveredClusterNodes }
   })
 }
 
 /**
  * Prove that Valkey accepts `details`' credentials on this node: open a
  * short-lived probe (`openAuthProbe`), run `inspect` on it, then close it.
- * Throws on rejection. Counted by the failed-AUTH limit. Valkey Admin does not
- * compare secrets itself, and it keeps no user password after the connect.
+ * Throws on rejection. Valkey Admin does not compare secrets itself, and it
+ * keeps no user password after the connect.
+ *
+ * The failed-AUTH limit is keyed on the address that the probe's socket
+ * connected to, so the probe opens the socket first and runs AUTH inside
+ * `withAuthLimit`.
  *
  * Every connect and discovery runs this first. The working clients use
  * static node discovery, which does not reject bad credentials at creation.
@@ -217,7 +250,7 @@ async function verifyCredentials<T>(
   options: AuthProbeOptions,
   inspect: (probe: AuthProbe) => Promise<T>,
 ): Promise<T> {
-  const probe = await withAuthLimit(details, { host: options.host, port: options.port }, () => openAuthProbe(options))
+  const probe = await openAuthProbe(options, (peer, authenticate) => withAuthLimit(details, peer, authenticate))
   try {
     return await inspect(probe)
   } finally {
@@ -299,7 +332,6 @@ async function connectToValkeyLocked(
   const { connectionId } = payload
   const endpoint = options.endpoint
     ?? { host: payload.connectionDetails.host, port: Number(payload.connectionDetails.port) }
-  const addresses = [endpoint]
   let standaloneClient: GlideClient | undefined
 
   try {
@@ -322,13 +354,22 @@ async function connectToValkeyLocked(
     // The caller may already have proven them (connectPending does, before it
     // picks the owner's state).
     const probed = options.probed ?? await proveCredentials(payload.connectionDetails, endpoint, profile)
+    const clientAddress = clientAddressOf(endpoint, probed.peer, profile)
+    const addresses = [clientAddress]
+
+    // A client of this connectionId that connects to another address than the
+    // one just proved is stale: the host name now resolves to another node.
+    // Replace it like a retry, and never hand it over.
+    const current = clients.get(connectionId)
+    const moved = current?.address !== undefined && !sameAddress(current.address, clientAddress)
+    const replacesClient = payload.isRetry === true || moved
 
     // A retry replaces the stale client only after the new client exists, so a
     // failed retry cannot close a client that works. A standalone client is
     // replaced before the new one is stored (replaceStaleStandalone); a cluster
     // client is closed after commitClusterConnection has replaced the map entry
     // (closeStaleCluster).
-    const staleClient = payload.isRetry ? clients.get(connectionId)?.client : undefined
+    const staleClient = replacesClient ? current?.client : undefined
     const staleStandalone = staleClient instanceof GlideClient ? staleClient : undefined
     const staleCluster = staleClient instanceof GlideClusterClient ? staleClient : undefined
     const replaceStaleStandalone = () => {
@@ -350,7 +391,7 @@ async function connectToValkeyLocked(
       }
     }
 
-    const existingConnection = getExistingConnection(payload, clients)
+    const existingConnection = moved ? undefined : getExistingConnection(payload, clients)
     if (existingConnection) {
       if (existingConnection.clusterId) {
         const clusterClient = existingConnection.client as GlideClusterClient
@@ -364,7 +405,8 @@ async function connectToValkeyLocked(
           clusterClient,
           clusterId,
           connectionId,
-          seedAddress: addresses[0],
+          seedAddress: endpoint,
+          clientAddress: existingConnection.address ?? clientAddress,
           discoveredClusterNodes,
           clientName: existingConnection.clientName,
           collectorName,
@@ -412,7 +454,9 @@ async function connectToValkeyLocked(
     })
     replaceStaleStandalone()
 
-    clients.set(connectionId, { client: standaloneClient, valkeyUser, ...(db === 0 && { clientName: standaloneNonce }) })
+    clients.set(connectionId, {
+      client: standaloneClient, valkeyUser, address: clientAddress, ...(db === 0 && { clientName: standaloneNonce }),
+    })
 
     // The AUTH probe already decided standalone or cluster and fetched the
     // topology. Read the Server_Version on this client BEFORE issuing any
@@ -482,7 +526,8 @@ async function connectToValkeyLocked(
           clusterClient,
           clusterId,
           connectionId,
-          seedAddress: addresses[0],
+          seedAddress: endpoint,
+          clientAddress,
           discoveredClusterNodes: record.topology,
           clientName,
           collectorName,
@@ -536,7 +581,7 @@ async function connectToValkeyLocked(
         databaseId: db,
         clientName: standaloneNonce,
       })
-      clients.set(connectionId, { client: standaloneClient, clientName: standaloneNonce, valkeyUser, db })
+      clients.set(connectionId, { client: standaloneClient, clientName: standaloneNonce, valkeyUser, db, address: clientAddress })
     }
 
     console.log("Connected to standalone")
@@ -664,7 +709,9 @@ async function commitClusterConnection(
   commit: ClusterCommit,
 ): Promise<GlideClusterClient> {
   const { clients } = ctx
-  const { clusterClient, clusterId, connectionId, seedAddress, discoveredClusterNodes, clientName, collectorName, valkeyUser, db } = commit
+  const {
+    clusterClient, clusterId, connectionId, seedAddress, clientAddress, discoveredClusterNodes, clientName, collectorName, valkeyUser, db,
+  } = commit
 
   const [keyEvictionPolicy, jsonModuleAvailable, databasesCount] = await Promise.all([
     getKeyEvictionPolicy(clusterClient),
@@ -672,7 +719,7 @@ async function commitClusterConnection(
     getDatabasesCount(clusterClient, ["cluster-databases", "databases"]),
   ])
 
-  clients.set(connectionId, { client: clusterClient, clusterId, clientName, collectorName, valkeyUser, db })
+  clients.set(connectionId, { client: clusterClient, clusterId, clientName, collectorName, valkeyUser, db, address: clientAddress })
 
   subscribe(scopedId(ctx.ownerKey, connectionId), ws)
 
@@ -825,6 +872,9 @@ function sendClusterConnectFulfilled(ws: WebSocket, payload: ClusterConnectFulfi
  * is a client this identity already opened to this deployment. Reuse is by id
  * only; the caller proved the credentials with a fresh AUTH first.
  */
+const sameAddress = (a: { host: string; port: number }, b: { host: string; port: number }): boolean =>
+  a.host === b.host && a.port === b.port
+
 export function getExistingConnection(
   payload: { connectionId: string, isRetry?: boolean },
   clients: OwnerState["clients"],
