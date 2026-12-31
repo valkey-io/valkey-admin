@@ -189,6 +189,7 @@ export default function KeyDetails({ selectedKey, selectedKeyInfo, connectionId,
                   {selectedKeyInfo.type === "hash" && (
                     <KeyDetailsHash
                       connectionId={connectionId}
+                      key={`${connectionId}:${selectedKey}`}
                       readOnly={readOnly}
                       selectedKey={selectedKey}
                       selectedKeyInfo={selectedKeyInfo}
@@ -208,6 +209,7 @@ export default function KeyDetails({ selectedKey, selectedKeyInfo, connectionId,
                   {selectedKeyInfo.type === "set" && (
                     <KeyDetailsSet
                       connectionId={connectionId}
+                      key={`${connectionId}:${selectedKey}`}
                       readOnly={readOnly}
                       selectedKey={selectedKey}
                       selectedKeyInfo={selectedKeyInfo}
@@ -217,6 +219,7 @@ export default function KeyDetails({ selectedKey, selectedKeyInfo, connectionId,
                   {selectedKeyInfo.type === "zset" && (
                     <KeyDetailsZSet
                       connectionId={connectionId}
+                      key={`${connectionId}:${selectedKey}`}
                       readOnly={readOnly}
                       selectedKey={selectedKey}
                       selectedKeyInfo={selectedKeyInfo}
@@ -226,6 +229,7 @@ export default function KeyDetails({ selectedKey, selectedKeyInfo, connectionId,
                   {selectedKeyInfo.type === "stream" && (
                     <KeyDetailsStream
                       connectionId={connectionId}
+                      key={`${connectionId}:${selectedKey}`}
                       readOnly={readOnly}
                       selectedKey={selectedKey}
                       selectedKeyInfo={selectedKeyInfo}
@@ -235,6 +239,7 @@ export default function KeyDetails({ selectedKey, selectedKeyInfo, connectionId,
                   {selectedKeyInfo.type === "ReJSON-RL" && (
                     <KeyDetailsJson
                       connectionId={connectionId}
+                      key={`${connectionId}:${selectedKey}`}
                       readOnly={readOnly}
                       selectedKey={selectedKey}
                       selectedKeyInfo={selectedKeyInfo}
