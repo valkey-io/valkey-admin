@@ -20,6 +20,11 @@ export function isHiddenCharacterCode(code: number): boolean {
     code === 0x034f ||
     code === 0x061c ||
     code === 0x180e ||
+    // Hangul fillers, which render blank.
+    code === 0x115f ||
+    code === 0x1160 ||
+    code === 0x3164 ||
+    code === 0xffa0 ||
     (code >= 0x200b && code <= 0x200f) ||
     (code >= 0x202a && code <= 0x202e) ||
     (code >= 0x2060 && code <= 0x2064) ||

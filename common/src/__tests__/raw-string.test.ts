@@ -84,6 +84,16 @@ describe("raw string", () => {
     })
   })
 
+  describe("hasHiddenCharacters", () => {
+    it("flags Hangul filler characters, which render blank", () => {
+      assert.strictEqual(hasHiddenCharacters("a\u3164b"), true)
+      assert.strictEqual(encodeRawString("a\u115Fb\u1160c\uFFA0d"), "a\\u{115f}b\\u{1160}c\\u{ffa0}d")
+      assert.strictEqual(decoded(encodeRawString("a\u3164b")), "a\u3164b")
+      assert.strictEqual(escapeRawInsertion("a\\", "\u3164"), "\\\\u{3164}")
+      assert.strictEqual(hasHiddenCharacters("한국어 😀 👍🏽"), false)
+    })
+  })
+
   describe("escapeRawInsertion", () => {
     // [before, inserted text, expected insertion, expected decoded before + insertion]
     const cases: [string, string, string, string][] = [
