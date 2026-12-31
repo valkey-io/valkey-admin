@@ -461,7 +461,8 @@ export async function getKeyInfo(
       return keyInfo
     }
 
-    if (memoryUsage > keyValueSizeLimitBytes) {
+    // `MEMORY USAGE` can fail (null). An unknown size does not stop the elements read.
+    if (memoryUsage !== null && memoryUsage > keyValueSizeLimitBytes) {
       if (commands.sizeCmd){
         keyInfo.collectionSize = await (client.customCommand([commands.sizeCmd, key])) as number
       }
