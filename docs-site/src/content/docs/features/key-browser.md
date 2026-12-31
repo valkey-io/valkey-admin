@@ -100,17 +100,19 @@ Saving a string value keeps its line breaks. If you save without changing anythi
 
 When a value uses CRLF (`\r\n`) or CR (`\r`) line breaks, the header shows **Line breaks: CRLF** or **Line breaks: CR**, and new lines you add use the same style. A value that uses more than one style shows **Line breaks: mixed**.
 
-Turn on **Raw** to see the value with `valkey-cli` style escapes: `\n`, `\r\n` and `\r` for line breaks, `\t` for tabs, `\\` for a backslash, and `\xHH` for other control characters such as NUL (`\x00`). Other text, including non-ASCII characters, is shown as-is.
+Turn on **Raw** to see the value with `valkey-cli` style escapes: `\n`, `\r\n` and `\r` for line breaks, `\t` for tabs, `\\` for a backslash, and `\xHH` for other control characters such as NUL (`\x00`). A curated set of invisible Unicode characters — for example a byte order mark (`\u{feff}`), zero-width spaces and joiners (`\u{200b}`, `\u{200d}`), bidi formatting marks, and tag characters — is shown as `\u{...}` escapes with the character's code point in hex. Other text, including other non-ASCII characters, is shown as-is.
+
+When a string value contains hidden control characters or invisible Unicode characters, the header shows a **Hidden characters** indicator. Turn on **Raw** to see those characters as `\xHH` and `\u{...}` escapes instead of not seeing them at all.
 
 Editing in Raw mode works on the escaped text:
 
 - Pressing **Enter** inserts the value's line break style as an escape, for example `\r\n`. Values with mixed line breaks use `\n`. To add a different line break, type its escape.
-- Pasted text is read as Raw text, so escapes such as `\r\n` in it are kept as escapes. Line breaks in pasted text are kept as pasted, so pasting LF text into a CRLF value inserts `\n`, not `\r\n`. Tabs and other control characters are converted to their escapes, such as `\t`. A pasted backslash starts an escape, so pasting `C:\temp` inserts a tab; paste `C:\\temp` to keep the backslash.
-- A backslash directly before a line break or control character can't start an escape, so it's kept as a literal backslash (`\\`). For example, typing `\` and pressing **Enter** inserts `\\\n`: the backslash, then the line break.
-- `\n`, `\r`, `\t`, `\a`, `\b`, `\\`, `\"` and `\xHH` are the supported escapes. Any other escape, or `\x` without two hex digits, is an error and **Save** is disabled until you fix it.
+- Pasted text is read as Raw text, so escapes such as `\r\n` in it are kept as escapes. Line breaks in pasted text are kept as pasted, so pasting LF text into a CRLF value inserts `\n`, not `\r\n`. Tabs, other control characters, and invisible Unicode characters are converted to their escapes, such as `\t` and `\u{200b}`. A pasted backslash starts an escape, so pasting `C:\temp` inserts a tab; paste `C:\\temp` to keep the backslash.
+- A backslash directly before a line break, control character, or invisible Unicode character can't start an escape, so it's kept as a literal backslash (`\\`). For example, typing `\` and pressing **Enter** inserts `\\\n`: the backslash, then the line break.
+- `\n`, `\r`, `\t`, `\a`, `\b`, `\\`, `\"`, `\xHH` and `\u{...}` are the supported escapes. `\u{...}` takes 1 to 6 hex digits and must be a valid Unicode code point, so `\u{d800}` and `\u{110000}` are errors. Any other escape, or `\x` without two hex digits, is also an error and **Save** is disabled until you fix it.
 - Escapes that produce bytes that aren't valid UTF-8 (for example `\xff`) can't be saved yet.
 
-Values with mixed line breaks always open in Raw mode, so every line break is saved exactly as stored. Turn Raw on or off before you start editing; it can't be switched while editing.
+Values with mixed line breaks always open in Raw mode when edited, so every line break is saved exactly as stored. Values with hidden characters do the same, so invisible characters aren't accidentally deleted while editing. Turn Raw on or off before you start editing; it can't be switched while editing.
 
 ## Key Details Panel
 
@@ -123,7 +125,7 @@ Click any key to view detailed information:
 
 ### Value Viewer
 
-- **Raw View**: Display raw value for String types, with **Raw** showing line breaks and control characters as escapes
+- **Raw View**: Display raw value for String types, with **Raw** showing line breaks, control characters, and invisible Unicode characters as escapes
 - **Table View**: Hash, List, Set, Stream, and Zset types
 - **Json View**: JSON data
 
