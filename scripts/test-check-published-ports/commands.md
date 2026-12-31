@@ -77,6 +77,66 @@ docker run -p ${HOST_IP}:8080:8080 valkey/valkey-admin  # expect: report
 docker run -p "${HOST_IP:-0.0.0.0}:8080:8080" valkey/valkey-admin  # expect: report
 ```
 
+A variable as the container port can be 8080, so it counts as 8080. A
+variable as the host address can be any address, also when its default is
+loopback. These are the cases of the review by CodingDutchman and the forms
+near them:
+
+```bash
+docker run -p 8080:${PORT:-8080} valkey/valkey-admin  # expect: report
+docker run -p ${P:-8080}:${C:-8080} valkey/valkey-admin  # expect: report
+docker run -p 8080:${C-8080} valkey/valkey-admin  # expect: report
+docker run -p 8080:$C valkey/valkey-admin  # expect: report
+docker run -p 8080:${C} valkey/valkey-admin  # expect: report
+docker run -p 4318:${OTEL_PORT} valkey/valkey-admin  # expect: report
+docker run -p ${C:-8080} valkey/valkey-admin  # expect: report
+docker run -p $C valkey/valkey-admin  # expect: report
+docker run -p$C valkey/valkey-admin  # expect: report
+docker run -p "${C:-8080}/tcp" valkey/valkey-admin  # expect: report
+docker run -p ${HOST:-127.0.0.1}:8080:8080 valkey/valkey-admin  # expect: report
+docker run -p ${HOST:+0.0.0.0}:8080:8080 valkey/valkey-admin  # expect: report
+docker run -p ${HOST}::8080 valkey/valkey-admin  # expect: report
+```
+
+Variables that do not publish on all interfaces:
+
+```bash
+docker run -p 127.0.0.1:${PORT:-8080}:8080 valkey/valkey-admin
+docker run -p 127.0.0.1:${P}:${C} valkey/valkey-admin
+docker run -p 127.0.0.1:8080:${C:-8080} valkey/valkey-admin
+docker run -p [::1]:$P:$C valkey/valkey-admin
+docker run -e PORT=$PORT valkey/valkey-admin
+echo $PORT
+echo "${PORT:-8080}"
+```
+
+A word with many colons is reported only when its first parts look like an
+IPv6 address:
+
+```bash
+docker run -p ::ffff:10.0.0.1:8080:8080 valkey/valkey-admin  # expect: report
+docker run -p fe80::1:8080:8080 valkey/valkey-admin  # expect: report
+```
+
+```yaml
+Resource:
+  - !Sub "arn:aws:elasticache:${AWS::Region}:${AWS::AccountId}:user:${ValkeyIAMUser}"
+  - !Sub "arn:aws:elasticache:${AWS::Region}:${AWS::AccountId}:replicationgroup:${ValkeyCluster}"
+  - arn:aws:elasticache:us-east-1:123456789012:user:8080
+  - arn:aws:service:us-east-1:123456789012:8080
+```
+
+A variable alone on a line that is not a list item is not a mapping:
+
+```yaml
+services:
+  valkey-admin:
+    command:
+      $START_COMMAND
+    entrypoint:
+      ${ENTRYPOINT}
+```
+
 A command on many lines. The check reports the line with the mapping. A
 comment after `\` ends the command, so the marker can only be on the last
 line, and the mapping is on that line here:

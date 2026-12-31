@@ -17,8 +17,15 @@
 #   `-p 8080:8080` in a sentence is not reported.
 # - removes # comments and <!-- --> comments.
 # - replaces ${...} and $NAME with a placeholder, so a colon in
-#   ${PORT:-8080} does not split the mapping. A variable as the host address
-#   is not loopback, so `${HOST_IP}:8080:8080` is reported.
+#   ${PORT:-8080} does not split the mapping. A user can set the variable
+#   to any value, so the check does not use a default:
+#   - a variable as the host address is not loopback, so
+#     `${HOST_IP:-127.0.0.1}:8080:8080` is reported.
+#   - a variable as the container port counts as 8080, so
+#     `8080:${PORT:-8080}` and `-p $PORT` are reported. A variable alone on
+#     a line does not count.
+#   - a variable as the host port is a port, so
+#     `127.0.0.1:${PORT:-8080}:8080` is not reported.
 # - joins a line that ends in \ with the next line.
 #
 # It reports these words. "8080" also means a range that holds 8080, and a
@@ -88,19 +95,29 @@ matches=$(awk '
   # A host port: a number, a range, a variable or empty.
   function is_port(p) { return p ~ /^[0-9]+(-[0-9]+)?$/ || p == "VAR" || p == "" }
 
+  # 1 when the container port p can be 8080: 8080, a range that holds 8080,
+  # or a variable. A variable can have any value, so it counts as 8080.
   function has_8080(p,   r) {
+    if (p == "VAR") return 1
     if (p ~ /^[0-9]+$/) return p + 0 == 8080
     if (p ~ /^[0-9]+-[0-9]+$/) { split(p, r, "-"); return r[1] + 0 <= 8080 && r[2] + 0 >= 8080 }
     return 0
   }
 
-  # A container port alone: 8080, a range that holds 8080, with a protocol.
-  # A leading colon is an empty host port (-p :8080), which is the same.
-  function bare_8080(t) { sub(/^:/, "", t); sub(/\/(tcp|udp|sctp)$/, "", t); return has_8080(t) }
+  # A container port alone: 8080, a range that holds 8080, or a variable,
+  # with a protocol. A leading colon is an empty host port (-p :8080), which
+  # is the same. With novar, a variable does not count: a word alone on a
+  # line that is not a list item, such as `echo $PORT` split to $PORT, is
+  # not a mapping.
+  function bare_8080(t, novar) {
+    sub(/^:/, "", t); sub(/\/(tcp|udp|sctp)$/, "", t)
+    if (novar && t == "VAR") return 0
+    return has_8080(t)
+  }
 
   # 1 when the word publishes container port 8080 on an address that is not
   # loopback.
-  function bad_mapping(t,   n, f) {
+  function bad_mapping(t,   n, f, k) {
     if (t ~ /^-[a-zA-Z]*p[0-9:VL]/) sub(/^-[a-zA-Z]*p/, "", t)
     sub(/\/(tcp|udp|sctp)$/, "", t)
     n = split(t, f, ":")
@@ -115,8 +132,15 @@ matches=$(awk '
     if (n == 3) return is_port(f[2]) ? !is_loopback(f[1]) : 0
     # ip:port:name:8080 is the ssh -L form with a bind address.
     if (n == 4 && is_port(f[2]) && !is_port(f[3])) return !is_loopback(f[1])
-    # Any other form, for example an IPv6 address with no brackets.
-    return 1
+    # An IPv6 address with no brackets, for example ::ffff:1.2.3.4:8080:8080,
+    # which Docker refuses. Report it only when the parts before the ports
+    # look like an IPv6 address, so a word such as an ARN with ${...} parts
+    # (arn:aws:elasticache:${AWS::Region}:...) is not reported.
+    if (n > 3 && is_port(f[n - 1])) {
+      for (k = 1; k <= n - 2; k++) if (f[k] !~ /^[0-9A-Fa-f.]*$/) return 0
+      return 1
+    }
+    return 0
   }
 
   # Remove a # comment: a # at the start of the line, or after a space or
@@ -136,7 +160,7 @@ matches=$(awk '
 
   function clear_line() {
     split("", w); split("", wl); split("", wf); split("", lfile); split("", lnum)
-    split("", ltext); split("", lcnt); split("", lword); split("", rep)
+    split("", ltext); split("", lcnt); split("", lword); split("", litem); split("", rep)
     nw = 0; nl = 0; self_allow = 0
   }
 
@@ -157,13 +181,13 @@ matches=$(awk '
         for (i = 1; i <= nw; i++) {
           if (bad_mapping(w[i])) rep[wl[i]] = 1
           if ((w[i] ~ /^-[a-zA-Z]*p$/ || w[i] == "--publish") && (docker || wf[i]) && i < nw && bare_8080(w[i + 1])) rep[wl[i + 1]] = 1
-          if (w[i] ~ /^-[a-zA-Z]*p[0-9]/ && (docker || wf[i])) { t = w[i]; sub(/^-[a-zA-Z]*p/, "", t); if (bare_8080(t)) rep[wl[i]] = 1 }
+          if (w[i] ~ /^-[a-zA-Z]*p([0-9]|VAR)/ && (docker || wf[i])) { t = w[i]; sub(/^-[a-zA-Z]*p/, "", t); if (bare_8080(t)) rep[wl[i]] = 1 }
           if (docker && w[i] ~ /^-[a-zA-Z]*P[a-zA-Z]*$/) rep[wl[i]] = 1
           if (w[i] == "--publish-all" && !(i < nw && w[i + 1] ~ /^(false|0)$/)) rep[wl[i]] = 1
           if (w[i] == "target:" && i < nw && bare_8080(w[i + 1])) rep[wl[i]] = 1
           if (w[i] == "ports:") for (k = i + 1; k <= nw; k++) if (bare_8080(w[k])) rep[wl[k]] = 1
         }
-        for (j = 1; j <= nl; j++) if (lcnt[j] == 1 && bare_8080(lword[j])) rep[lnum[j]] = 1
+        for (j = 1; j <= nl; j++) if (lcnt[j] == 1 && bare_8080(lword[j], !litem[j])) rep[lnum[j]] = 1
       }
     }
     for (j = 1; j <= nl; j++) if (rep[lnum[j]]) printf "%s:%d: %s\n", lfile[j], lnum[j], ltext[j]
@@ -193,6 +217,7 @@ matches=$(awk '
 
     nl++
     lfile[nl] = FILENAME; lnum[nl] = FNR; ltext[nl] = raw; lcnt[nl] = 0; lword[nl] = ""
+    litem[nl] = s ~ /^[ \t]*-[ \t]/
     m = split(s, parts, " ")
     first = 1
     for (i = 1; i <= m; i++) {

@@ -18,6 +18,14 @@ services:
       - "8080-8081:8080-8081"  # expect: report
       - "${PORT:-8080}:8080"  # expect: report
       - "${HOST_IP:-0.0.0.0}:8080:8080"  # expect: report
+      - "8080:${PORT:-8080}"  # expect: report
+      - "${P:-8080}:${C:-8080}"  # expect: report
+      - "8080:${C-8080}"  # expect: report
+      - "8080:$C"  # expect: report
+      - "${C:-8080}"  # expect: report
+      - "$C"  # expect: report
+      - "${C:-8080}/tcp"  # expect: report
+      - "${HOST:-127.0.0.1}:8080:8080"  # expect: report
       -   "8080:8080"  # expect: report
       # A comment inside the list
       - "127.0.0.1:8080:8080"
@@ -26,6 +34,8 @@ services:
       - "127.0.0.1::8080"
       - "127.0.0.1:${PORT:-8080}:8080"
       - "127.0.0.1:${PORT}:8080"
+      - "127.0.0.1:8080:${C:-8080}"
+      - "127.0.0.1:${P}:${C}"
       - "4318:4318"
       - "8080:80"
   indent:
@@ -33,6 +43,11 @@ services:
     ports:
     - "8080:8080"  # expect: report
     - "127.0.0.1:8080:8080"
+  long_variable:
+    image: valkey/valkey-admin
+    ports:
+      - target: ${C:-8080}  # expect: report
+        published: "8080"
   long:
     image: valkey/valkey-admin
     ports:
@@ -95,11 +110,14 @@ services:
     environment:
       PORT: 8080
       VALKEY_ADMIN_URL: ws://localhost:8080
+      APP_PORT: $PORT
+      OTHER_PORT: "${PORT:-8080}"
 x-reported-on-purpose:
   # The check does not know the parent key. These lines do not publish the
   # port, but a wrong report is safer than a missed one.
   environment:
     - "8080:8080"  # expect: report
+    - $PORT  # expect: report
   long_loopback:
     - target: 8080  # expect: report
       host_ip: 127.0.0.1
