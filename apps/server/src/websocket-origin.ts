@@ -1,6 +1,6 @@
 import { DEPLOYMENT_TYPE } from "valkey-common"
 import { timingSafeEqual } from "crypto"
-import { isIP } from "net"
+import { BlockList, isIP } from "net"
 import type { IncomingMessage } from "http"
 
 const LOCALHOST_HOSTNAMES = new Set(["localhost", "127.0.0.1", "::1", "[::1]"])
@@ -18,11 +18,23 @@ const warnedHosts = new Set<string>()
 
 export const isAllowAnyHost = () => process.env[ALLOW_ANY_HOST_ENV] === "true"
 
-/** True for `localhost`, any `127.0.0.0/8` address and `::1`. */
+// The loopback ranges. BlockList compares addresses, so every spelling of
+// an address matches: `0:0:0:0:0:0:0:1` is `::1`, and `::ffff:127.0.0.1`
+// is in 127.0.0.0/8.
+const LOOPBACK = new BlockList()
+LOOPBACK.addSubnet("127.0.0.0", 8, "ipv4")
+LOOPBACK.addAddress("::1", "ipv6")
+
+/**
+ * True for `localhost` and for any IP literal in 127.0.0.0/8 or `::1`.
+ * A name other than `localhost`, or a short IPv4 form such as `127.1`,
+ * returns false, so the caller warns.
+ */
 const isLoopbackBindHost = (bindHost: string) => {
   const host = normalizeHost(bindHost.trim())
-  if (host === "localhost" || host === "::1") return true
-  return isIP(host) === 4 && host.startsWith("127.")
+  if (host === "localhost") return true
+  const family = isIP(host)
+  return family !== 0 && LOOPBACK.check(host, family === 6 ? "ipv6" : "ipv4")
 }
 
 /**

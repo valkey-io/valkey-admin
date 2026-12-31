@@ -14,6 +14,8 @@ on:
       - 'apps/mcp/README.md'
       - 'scripts/check-collector-docs.sh'
       - 'scripts/check-published-ports.sh'
+      - 'scripts/test-check-published-ports.sh'
+      - 'scripts/test-check-published-ports/**'
       - '.github/workflows/docs-site.yml'
 
 permissions:
@@ -35,7 +37,7 @@ jobs:
         run: sh scripts/check-collector-docs.sh
       - name: Check that the examples publish port 8080 on loopback
         working-directory: .
-        run: sh scripts/check-published-ports.sh
+        run: sh scripts/test-check-published-ports.sh && sh scripts/check-published-ports.sh
       - name: Set up Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:

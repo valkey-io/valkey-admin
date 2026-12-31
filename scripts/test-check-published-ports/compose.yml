@@ -1,0 +1,62 @@
+# Compose cases. A line that the check must report ends with the report marker (see the test script).
+services:
+  short:
+    image: valkey/valkey-admin
+    ports:
+      - "8080:8080"  # expect: report
+      - '8080:8080'  # expect: report
+      - 8080:8080  # expect: report
+      - "8080:8080/tcp"  # expect: report
+      - 8080:8080/udp  # expect: report
+      - "8080"  # expect: report
+      - 8080  # expect: report
+      - "9090:8080"  # expect: report
+      - "0.0.0.0:8080:8080"  # expect: report
+      - "[::]:8080:8080"  # expect: report
+      - "8080-8081:8080-8081"  # expect: report
+      # A comment inside the list
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8080:8080/tcp"
+      - "[::1]:8080:8080"
+      - "127.0.0.1::8080"
+      - "4318:4318"
+      - "8080:80"
+    environment:
+      - "8080:8080"
+  same_indent:
+    image: valkey/valkey-admin
+    ports:
+    - "8080:8080"  # expect: report
+    - "127.0.0.1:8080:8080"
+    environment:
+    - "8080:8080"
+  long:
+    image: valkey/valkey-admin
+    ports:
+      - target: 8080  # expect: report
+        published: "8080"
+      - published: 8080  # expect: report
+        target: 8080
+        protocol: tcp
+      - target: 8080  # expect: report
+        host_ip: 0.0.0.0
+      - target: 8080
+        published: "8080"
+        host_ip: 127.0.0.1
+      - target: 8080
+        host_ip: "::1"
+      - target: 4318
+        published: "4318"
+  flow_bad:
+    image: valkey/valkey-admin
+    ports: ["8080:8080"]  # expect: report
+  flow_bad_quoted:
+    image: valkey/valkey-admin
+    ports: ['127.0.0.1:4318:4318', '8080:8080/tcp']  # expect: report
+  flow_good:
+    image: valkey/valkey-admin
+    ports: ["127.0.0.1:8080:8080", "4318:4318"]
+  last:
+    image: valkey/valkey-admin
+    ports:
+      - target: 8080  # expect: report
