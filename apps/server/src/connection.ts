@@ -361,10 +361,10 @@ async function connectToValkeyLocked(
         const discoveredClusterNodes =
           clusterRecordOf(ctx.recordScope, existingConnection.clusterId)?.topology ??
           (await discoverCluster(clusterClient, payload)).discoveredClusterNodes
+        const reply = await readConnectReply(clusterClient, connectionId, ["cluster-databases", "databases"])
         const { clusterId, collectorName } = await bindAgain(ctx, connectionId, existingConnection, {
           seed: endpoint, topology: discoveredClusterNodes, valkeyUser,
         })
-        const reply = await readConnectReply(clusterClient, connectionId, ["cluster-databases", "databases"])
         commitReplacement(ctx, connectionId, undefined, {
           client: clusterClient,
           clusterId,
@@ -471,8 +471,17 @@ async function connectToValkeyLocked(
 
       let committed = false
       try {
+        // Read the connect reply first. The reads catch their own errors, so
+        // they cannot fail the connect, but they wait on the network.
+        const reply = await readConnectReply(clusterClient, connectionId, ["cluster-databases", "databases"])
+
         // The cluster id: the collector that finds the nonce, an open
-        // record of this user with a proof, or a new server id.
+        // record of this user with a proof, or a new server id. The record is
+        // chosen with no wait after the collector checks, and the commit joins
+        // it with no `await` in between. A record that waits for its first
+        // member is invisible to `findRecord`, and a record whose last member
+        // leaves is removed, so a wait here would split one cluster into two
+        // ids, or join a removed record.
         const { clusterId, collectorName, record } = await resolveClusterId({
           scope: ctx.recordScope,
           valkeyUser,
@@ -480,8 +489,6 @@ async function connectToValkeyLocked(
           topology: discoveredClusterNodes,
           nonce: clientName,
         }, getCollectorDeps())
-
-        const reply = await readConnectReply(clusterClient, connectionId, ["cluster-databases", "databases"])
 
         commitReplacement(ctx, connectionId, replaced, {
           client: clusterClient, clusterId, clientName, collectorName, valkeyUser, db: clusterDatabaseId, address: clientAddress,

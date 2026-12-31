@@ -59,6 +59,8 @@ type Node = {
   failClusterCreate?: boolean
   /** Throws from the probe's AUTH. */
   wrongPassword?: boolean
+  /** A cluster client's first `INFO memory` (the first connect reply read) waits for this promise. */
+  holdReply?: Promise<void>
 }
 
 const nodeA = (): Node => ({ peer: PEER_A, cluster: false, nodeId: NODE_A, runId: "1".repeat(40), databases: "16", version: "9.0.0" })
@@ -67,23 +69,38 @@ const nodeB = (): Node => ({ peer: PEER_B, cluster: false, nodeId: NODE_B, runId
 type Made = { client: any; kind: "standalone" | "cluster"; config: any }
 
 /** A Glide client mock of the right class, so `instanceof` checks in the code see it as Glide. */
-const glideClient = (kind: "standalone" | "cluster", node: () => Node) => Object.assign(
-  Object.create(kind === "cluster" ? GlideClusterClient.prototype : GlideClient.prototype),
-  {
-    close: mock.fn(),
-    info: mock.fn(async (sections: string[]) => {
-      const n = node()
-      if (String(sections).toLowerCase().includes("server")) return `valkey_version:${n.version}\r\nrun_id:${n.runId}\r\n`
-      return kind === "cluster" ? { a: "maxmemory_policy:allkeys-lru" } : "maxmemory_policy:allkeys-lru"
-    }),
-    customCommand: mock.fn(async (args: string[]) => {
-      if (args[0] === "CLUSTER" && args[1] === "SLOTS") return [[0, 16383, [node().peer.address, 6379, node().nodeId]]]
-      if (args[0] === "COMMAND") return [null]
-      throw new Error("not available")
-    }),
-    configGet: mock.fn(async (keys: string[]) => (keys.includes("cluster-databases") ? {} : { databases: node().databases })),
-  },
-)
+const glideClient = (kind: "standalone" | "cluster", node: () => Node) => {
+  // Each client keeps the hold of the node at its creation, so a later client does not wait on it.
+  const hold = kind === "cluster" ? node().holdReply : undefined
+  return Object.assign(
+    Object.create(kind === "cluster" ? GlideClusterClient.prototype : GlideClient.prototype),
+    {
+      close: mock.fn(),
+      info: mock.fn(async (sections: string[]) => {
+        const n = node()
+        if (String(sections).toLowerCase().includes("server")) return `valkey_version:${n.version}\r\nrun_id:${n.runId}\r\n`
+        if (hold) await hold
+        return kind === "cluster" ? { a: "maxmemory_policy:allkeys-lru" } : "maxmemory_policy:allkeys-lru"
+      }),
+      customCommand: mock.fn(async (args: string[]) => {
+        if (args[0] === "CLUSTER" && args[1] === "SLOTS") return [[0, 16383, [node().peer.address, 6379, node().nodeId]]]
+        if (args[0] === "COMMAND") return [null]
+        throw new Error("not available")
+      }),
+      configGet: mock.fn(async (keys: string[]) => (keys.includes("cluster-databases") ? {} : { databases: node().databases })),
+    },
+  )
+}
+
+/** A promise and the function that resolves it. */
+const deferred = () => {
+  let resolve!: () => void
+  const promise = new Promise<void>((r) => { resolve = r })
+  return { promise, resolve }
+}
+
+/** Let pending promise callbacks run. */
+const flush = async () => { for (let i = 0; i < 50; i++) await Promise.resolve() }
 
 describe("replacing a connection's client", () => {
   let owner: OwnerState
@@ -504,6 +521,86 @@ describe("replacing a connection's client", () => {
       const callsBefore = accessCalls.length
       assert.ok("handle" in await gate(), "the old client and its verdict stay")
       assert.strictEqual(accessCalls.length - callsBefore, 0)
+    })
+  })
+
+  // ---------------------------------------------------------------- the cluster record and slow reply reads
+
+  describe("the cluster record, when the connect reply reads are slow", () => {
+    const OTHER = "cache-internal-6379-other"
+    const registered = (id: string | undefined) => id !== undefined && clusterRecordOf(owner.recordScope, id) !== undefined
+    const isMember = (id: string | undefined, connectionId: string) =>
+      id !== undefined && clusterRecordOf(owner.recordScope, id)?.members.has(`${owner.ownerKey}|${connectionId}`) === true
+
+    for (const replace of [false, true]) {
+      const how = replace ? "a replacement" : "a new connection"
+
+      it(`joins a registered record when the record's last member leaves during the reads (${how})`, async () => {
+        // The other connection is the record's only member.
+        node = { ...nodeA(), cluster: true }
+        await connect({}, { connectionId: OTHER })
+        const id = owner.clients.get(OTHER)!.clusterId
+        if (replace) {
+          // This connection starts on a standalone node, then a retry makes it a cluster connection.
+          node = { ...nodeA(), cluster: false }
+          await connect()
+        }
+        const held = deferred()
+        node = { ...nodeA(), cluster: true, holdReply: held.promise }
+        const connecting = connect({}, replace ? { isRetry: true } : {})
+        await flush()
+        teardownConnection(owner, OTHER)
+        assert.strictEqual(registered(id), false, "the record went with its last member")
+        held.resolve()
+        await connecting
+        const entry = owner.clients.get(CONN)!
+        assert.ok(entry.clusterId)
+        assert.ok(registered(entry.clusterId), "the connection's record is in the registry")
+        assert.ok(isMember(entry.clusterId, CONN), "and the connection is its member")
+        assert.ok(clusterRecordOf(owner.recordScope, entry.clusterId)?.topology, "so node pages find the topology")
+      })
+
+      it(`gives two connects to one cluster one cluster id when the first one's reads are slow (${how})`, async () => {
+        if (replace) {
+          node = { ...nodeA(), cluster: false }
+          await connect()
+        }
+        const held = deferred()
+        node = { ...nodeA(), cluster: true, holdReply: held.promise }
+        const slow = connect({}, replace ? { isRetry: true } : {})
+        await flush()
+        // The second connect starts while the first one waits for its reply reads.
+        node = { ...nodeA(), cluster: true }
+        const fast = connect({}, { connectionId: OTHER })
+        await flush()
+        held.resolve()
+        await Promise.all([slow, fast])
+        const ids = [owner.clients.get(CONN)?.clusterId, owner.clients.get(OTHER)?.clusterId]
+        assert.ok(ids[0] && ids[1])
+        assert.strictEqual(ids[0], ids[1], "one cluster, one id")
+        assert.strictEqual(allClusterRecords().length, 1, "one record")
+        assert.ok(isMember(ids[0], CONN) && isMember(ids[0], OTHER), "both are members")
+      })
+    }
+
+    it("reuses a cluster client and keeps it in its record when the record's other member leaves during the reads", async () => {
+      node = { ...nodeA(), cluster: true }
+      await connect()
+      await connect({}, { connectionId: OTHER })
+      const id = owner.clients.get(CONN)!.clusterId
+      const entry = owner.clients.get(CONN)!
+      // The reuse reads the reply on the existing client. Hold that read.
+      const held = deferred()
+      const realInfo = entry.client.info
+      ;(entry.client as any).info = async (sections: unknown) => { await held.promise; return realInfo(sections as any) }
+      const reusing = connect()
+      await flush()
+      teardownConnection(owner, OTHER)
+      held.resolve()
+      await reusing
+      assert.strictEqual(owner.clients.get(CONN)?.clusterId, id)
+      assert.ok(registered(id), "the record stays, because this connection is still a member")
+      assert.ok(isMember(id, CONN))
     })
   })
 
